@@ -80,6 +80,8 @@ private fun RepostSettingsSheetContent(
     val haptic = LocalHapticFeedback.current
 
     val repostsEnabled by app.settingsManager.repostsEnabled.collectAsStateWithLifecycle()
+    val bgIndexEnabled by app.settingsManager.repostsBackgroundIndexEnabled.collectAsStateWithLifecycle()
+    val bgIntervalMin by app.settingsManager.repostsBackgroundIntervalMin.collectAsStateWithLifecycle()
     val reuseArchives by app.settingsManager.repostsReuseArchives.collectAsStateWithLifecycle()
     val cacheOnOpen by app.settingsManager.repostsCacheOnOpen.collectAsStateWithLifecycle()
     val cacheMaxMb by app.settingsManager.repostsCacheMaxMb.collectAsStateWithLifecycle()
@@ -100,6 +102,8 @@ private fun RepostSettingsSheetContent(
         label = "repost_cache_usage_bar"
     )
 
+    val intervalOptions = remember { listOf(5, 15, 30, 60) }
+    val intervalSelectedIdx = intervalOptions.indexOfFirst { it == bgIntervalMin }.takeIf { it >= 0 } ?: 1
     val sizeOptions = remember { listOf(100, 250, 500) }
     val dayOptions = remember { listOf(7, 30, 90) }
     val sizeSelectedIdx = sizeOptions.indexOfFirst { it == cacheMaxMb }.takeIf { it >= 0 } ?: 1
@@ -197,6 +201,74 @@ private fun RepostSettingsSheetContent(
             exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                // Background Incremental Indexing Card
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = ShapeTokens.LargeShape,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        RepostToggleItem(
+                            icon = Icons.Default.Sync,
+                            iconTint = AccentBlue,
+                            title = stringResource(R.string.reposts_bg_index_title),
+                            subtitle = stringResource(R.string.reposts_bg_index_desc),
+                            checked = bgIndexEnabled,
+                            onCheckedChange = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                app.settingsManager.setRepostsBackgroundIndexEnabled(it)
+                            },
+                            testTag = "repost_toggle_bg_index"
+                        )
+
+                        AnimatedVisibility(
+                            visible = bgIndexEnabled,
+                            enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+                            exit = shrinkVertically(tween(180)) + fadeOut(tween(120))
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                HorizontalDivider(
+                                    thickness = 0.7.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                )
+                                Text(
+                                    text = stringResource(R.string.reposts_bg_interval_title),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = stringResource(R.string.reposts_bg_interval_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                AnimatedSegmentedSelector(
+                                    options = intervalOptions.map { mins ->
+                                        val label = if (mins >= 60) {
+                                            stringResource(R.string.reposts_interval_hour, mins / 60)
+                                        } else {
+                                            stringResource(R.string.reposts_interval_min, mins)
+                                        }
+                                        SegmentedOption(label)
+                                    },
+                                    selectedIndex = intervalSelectedIdx,
+                                    onSelected = { idx ->
+                                        app.settingsManager.setRepostsBackgroundIntervalMin(intervalOptions[idx])
+                                    },
+                                    height = 40.dp,
+                                    accentColor = AccentBlue
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Smart Behavior Card
                 Surface(
                     modifier = Modifier.fillMaxWidth(),

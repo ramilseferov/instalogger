@@ -831,4 +831,20 @@
     <string name="reposts_private_desc">Reposts cannot be viewed while this account is private. The moment it becomes public, InstaLogger will index them automatically.</string>
     <string name="reposts_empty_title">No Reposts Found</string>
     <string name="reposts_empty_desc">When this profile shares reposts, they will appear here without filling your storage until you tap to open them.</string>
+    <string name="reposts_bg_index_title">Background Auto-Indexing</string>
+    <string name="reposts_bg_index_desc">Continuously indexes reposts in the background and reveals each item live as it is found</string>
+    <string name="reposts_bg_interval_title">Background Check Interval</string>
+    <string name="reposts_bg_interval_desc">How often reposts are checked automatically in the background</string>
+    <string name="reposts_interval_min">%1$d min</string>
+    <string name="reposts_interval_hour">%1$d hr</string>
+    <string name="reposts_indexing_live">Indexing in background… %1$d found</string>
+    <string name="reposts_indexing_starting">Indexing reposts in background…</string>
+    <string name="notif_badge_follower_gained">New Follower</string>
+    <string name="notif_badge_follower_lost">Unfollowed</string>
+    <string name="notif_badge_following_gained">Followed</string>
+    <string name="notif_badge_following_lost">Unfollowed User</string>
+    <string name="notif_badge_repost">Repost</string>
+    <string name="notif_badge_highlight">Highlight</string>
+    <string name="audit_diff_before">Before</string>
+    <string name="audit_diff_after">After</string>
 </resources>

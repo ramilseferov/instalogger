@@ -154,6 +154,16 @@ class InstagramEngine(private val context: Context? = null) {
         .followSslRedirects(true)
         .build()
 
+    // Dedicated CDN media download client with generous timeouts to avoid highlight/story timeout storms
+    private val mediaDownloadClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
     private val gson = Gson()
 
     private fun extractCsrfToken(cookieString: String?): String? {
@@ -952,29 +962,36 @@ class InstagramEngine(private val context: Context? = null) {
         return 0L
     }
 
-    private fun fetchFriendshipListPaginated(
+    data class FriendshipListResult(
+        val users: List<InstagramUserSummary>,
+        val reachedEnd: Boolean,
+        val rateLimited: Boolean = false
+    )
+
+    private fun fetchFriendshipListPaginatedDetailed(
         userId: String,
         kind: String, // "followers" or "following"
         cookieString: String?,
         limit: Int = 500
-    ): List<InstagramUserSummary> {
+    ): FriendshipListResult {
         val cleanId = userId.trim()
         if (cleanId.isBlank() || !cleanId.all { it.isDigit() }) {
             AppLogger.w(TAG, "fetchFriendshipListPaginated($kind) skipped: non-numeric userId='$cleanId'")
-            return emptyList()
+            return FriendshipListResult(emptyList(), reachedEnd = false)
         }
         val nowMs = System.currentTimeMillis()
         if (nowMs < friendshipsRateLimitUntilMs) {
-            return emptyList()
+            return FriendshipListResult(emptyList(), reachedEnd = false, rateLimited = true)
         }
-        val targetLimit = limit.coerceIn(1, 1000)
+        val targetLimit = limit.coerceIn(1, 2500)
         val hasSession = !cookieString.isNullOrBlank()
         val seen = LinkedHashMap<String, InstagramUserSummary>()
 
         // Tier 1: Authenticated Mobile (i.instagram.com) + Web (www.instagram.com) v1 REST with next_max_id pagination
         if (hasSession) {
             var nextMaxId: String? = null
-            val maxPages = ((targetLimit + 49) / 50).coerceIn(1, 20)
+            var reachedEndCleanly = false
+            val maxPages = ((targetLimit + 49) / 50).coerceIn(1, 50)
             for (page in 1..maxPages) {
                 if (seen.size >= targetLimit) break
                 val pageSize = (targetLimit - seen.size).coerceAtMost(100)
@@ -1009,10 +1026,11 @@ class InstagramEngine(private val context: Context? = null) {
                                     pageOk = true
                                     for (u in parsed) {
                                         if (seen.size >= targetLimit) break
-                                        seen.putIfAbsent(u.username.lowercase(), u)
+                                        val key = u.id.takeIf { it.isNotBlank() && it.all(Char::isDigit) } ?: u.username.lowercase()
+                                        seen.putIfAbsent(key, u)
                                     }
                                     val root = try { gson.fromJson(body, JsonObject::class.java) } catch (_: Exception) { null }
-                                    pageNextCursor = root?.get("next_max_id")?.takeIf { !it.isJsonNull }?.asString
+                                    pageNextCursor = root?.get("next_max_id")?.takeIf { !it.isJsonNull }?.asString?.trim()?.ifBlank { null }
                                 }
                             } else {
                                 if (response.code == 429) {
@@ -1033,30 +1051,44 @@ class InstagramEngine(private val context: Context? = null) {
                     if (pageOk || rateLimited) break
                 }
 
-                if (rateLimited) return seen.values.toList()
-                if (!pageOk || pageNextCursor.isNullOrBlank() || pageNextCursor == nextMaxId || seen.size == beforeSize) {
+                if (rateLimited) {
+                    return FriendshipListResult(seen.values.toList(), reachedEnd = false, rateLimited = true)
+                }
+                if (!pageOk) {
+                    // Mid-pagination failure: list is partial, do NOT claim reachedEnd!
+                    return FriendshipListResult(seen.values.toList(), reachedEnd = false)
+                }
+                if (pageNextCursor.isNullOrBlank()) {
+                    // API explicitly returned no further pages
+                    reachedEndCleanly = true
+                    break
+                }
+                if (pageNextCursor == nextMaxId || seen.size == beforeSize) {
+                    // Stalled cursor while more pages might exist
+                    reachedEndCleanly = false
                     break
                 }
                 nextMaxId = pageNextCursor
                 try { Thread.sleep(220L) } catch (_: InterruptedException) { break }
             }
-        }
 
-        if (seen.isNotEmpty()) {
-            AppLogger.i(TAG, "fetchFriendshipListPaginated($kind, uid=$cleanId) Tier1 OK: ${seen.size} users")
-            return seen.values.toList()
+            if (seen.isNotEmpty()) {
+                AppLogger.i(TAG, "fetchFriendshipListPaginated($kind, uid=$cleanId) Tier1 OK: ${seen.size} users (reachedEnd=$reachedEndCleanly)")
+                return FriendshipListResult(seen.values.toList(), reachedEnd = reachedEndCleanly)
+            }
         }
 
         // Skip legacy GraphQL if rate-limited or legacy query_hash endpoint is known dead
         if (System.currentTimeMillis() < friendshipsRateLimitUntilMs || System.currentTimeMillis() < highlightsGraphqlDeadUntilMs) {
-            return emptyList()
+            return FriendshipListResult(emptyList(), reachedEnd = false)
         }
 
         // Tier 2: GraphQL cursor pagination fallback
         val qHash = if (kind == "followers") "5aedd8a53048e9663c401fa0098046e7" else "d04b0a864b4b54837c0d870b0e77e076"
         val edgeKey = if (kind == "followers") "edge_followed_by" else "edge_follow"
         var cursor: String? = null
-        for (page in 1..10) {
+        var gqlReachedEnd = false
+        for (page in 1..15) {
             if (seen.size >= targetLimit) break
             val vars = if (cursor.isNullOrBlank()) {
                 """{"id":"$cleanId","first":${(targetLimit - seen.size).coerceAtMost(50)}}"""
@@ -1077,6 +1109,7 @@ class InstagramEngine(private val context: Context? = null) {
 
             var hasNext = false
             var nextCursor: String? = null
+            var gqlPageOk = false
             val beforeSize = seen.size
             try {
                 clientWithRedirects.newCall(gqlReq.build()).execute().use { response ->
@@ -1084,39 +1117,54 @@ class InstagramEngine(private val context: Context? = null) {
                     if (response.code == 429) {
                         friendshipsRateLimitUntilMs = System.currentTimeMillis() + 15L * 60L * 1000L
                         AppLogger.w(TAG, "GraphQL $kind HTTP 429; cooling down friendship sync for 15m")
-                        return seen.values.toList()
+                        return FriendshipListResult(seen.values.toList(), reachedEnd = false, rateLimited = true)
                     }
                     if (response.isSuccessful && body.startsWith("{")) {
+                        gqlPageOk = true
                         val parsed = parseGraphQLUsersList(body, edgeKey)
                         for (u in parsed) {
                             if (seen.size >= targetLimit) break
-                            seen.putIfAbsent(u.username.lowercase(), u)
+                            val key = u.id.takeIf { it.isNotBlank() && it.all(Char::isDigit) } ?: u.username.lowercase()
+                            seen.putIfAbsent(key, u)
                         }
                         val root = try { gson.fromJson(body, JsonObject::class.java) } catch (_: Exception) { null }
                         val pageInfo = root?.getAsJsonObject("data")?.getAsJsonObject("user")
                             ?.getAsJsonObject(edgeKey)?.getAsJsonObject("page_info")
                         hasNext = pageInfo?.get("has_next_page")?.takeIf { !it.isJsonNull }?.asBoolean == true
-                        nextCursor = pageInfo?.get("end_cursor")?.takeIf { !it.isJsonNull }?.asString
+                        nextCursor = pageInfo?.get("end_cursor")?.takeIf { !it.isJsonNull }?.asString?.trim()?.ifBlank { null }
                     }
                 }
             } catch (e: Exception) {
                 AppLogger.w(TAG, "GraphQL $kind page#$page failed: ${e.message}")
                 break
             }
-            if (!hasNext || nextCursor.isNullOrBlank() || seen.size == beforeSize) break
+            if (!gqlPageOk) break
+            if (!hasNext) {
+                gqlReachedEnd = true
+                break
+            }
+            if (nextCursor.isNullOrBlank() || seen.size == beforeSize) break
             cursor = nextCursor
             try { Thread.sleep(250L) } catch (_: InterruptedException) { break }
         }
 
-        return seen.values.toList()
+        return FriendshipListResult(seen.values.toList(), reachedEnd = gqlReachedEnd)
+    }
+
+    fun fetchFollowersListDetailed(userId: String, cookieString: String?, limit: Int = 1200): FriendshipListResult {
+        return fetchFriendshipListPaginatedDetailed(userId, "followers", cookieString, limit)
+    }
+
+    fun fetchFollowingListDetailed(userId: String, cookieString: String?, limit: Int = 1200): FriendshipListResult {
+        return fetchFriendshipListPaginatedDetailed(userId, "following", cookieString, limit)
     }
 
     fun fetchFollowersList(userId: String, cookieString: String?, limit: Int = 500): List<InstagramUserSummary> {
-        return fetchFriendshipListPaginated(userId, "followers", cookieString, limit)
+        return fetchFriendshipListPaginatedDetailed(userId, "followers", cookieString, limit).users
     }
 
     fun fetchFollowingList(userId: String, cookieString: String?, limit: Int = 500): List<InstagramUserSummary> {
-        return fetchFriendshipListPaginated(userId, "following", cookieString, limit)
+        return fetchFriendshipListPaginatedDetailed(userId, "following", cookieString, limit).users
     }
 
     private fun parseGraphQLUsersList(jsonBody: String, edgeKey: String): List<InstagramUserSummary> {
@@ -1196,7 +1244,7 @@ class InstagramEngine(private val context: Context? = null) {
             .header("Accept", "*/*")
             .build()
 
-        clientWithRedirects.newCall(request).execute().use { response ->
+        mediaDownloadClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return 0L
             val body = response.body ?: return 0L
             val totalBytes = body.contentLength()
@@ -1440,8 +1488,8 @@ class InstagramEngine(private val context: Context? = null) {
                 if (response.isSuccessful) {
                     val body = response.body?.string()?.trimStart() ?: return HighlightTrayResult(emptyList(), false)
                     if (!body.startsWith("{")) {
-                        highlightsGraphqlDeadUntilMs = System.currentTimeMillis() + 60L * 60L * 1000L
-                        AppLogger.w(TAG, "Highlights GraphQL non-JSON response for user $userId (len=${body.length}); cooling down legacy GraphQL for 60m")
+                        highlightsGraphqlDeadUntilMs = System.currentTimeMillis() + 12L * 60L * 60L * 1000L
+                        AppLogger.d(TAG, "Highlights legacy GraphQL returned HTML (len=${body.length}); cooling down for 12h")
                         return HighlightTrayResult(emptyList(), false)
                     }
                     val root = gson.fromJson(body, JsonObject::class.java) ?: return HighlightTrayResult(emptyList(), false)
@@ -1669,8 +1717,8 @@ class InstagramEngine(private val context: Context? = null) {
                 if (response.isSuccessful) {
                     val body = response.body?.string()?.trimStart() ?: return emptyList()
                     if (!body.startsWith("{")) {
-                        highlightsGraphqlDeadUntilMs = System.currentTimeMillis() + 60L * 60L * 1000L
-                        AppLogger.w(TAG, "Highlight stories GraphQL non-JSON response for $highlightId (len=${body.length}); cooling down legacy GraphQL for 60m")
+                        highlightsGraphqlDeadUntilMs = System.currentTimeMillis() + 12L * 60L * 60L * 1000L
+                        AppLogger.d(TAG, "Highlight stories legacy GraphQL returned HTML (len=${body.length}); cooling down for 12h")
                         return emptyList()
                     }
                     val root = gson.fromJson(body, JsonObject::class.java) ?: return emptyList()
@@ -4018,7 +4066,8 @@ class InstagramEngine(private val context: Context? = null) {
         userId: String?,
         username: String,
         cookieString: String?,
-        limit: Int = 40
+        limit: Int = 40,
+        onItemDiscovered: ((InstagramRepostItem) -> Unit)? = null
     ): RepostScrapeResult {
         val cleanUser = username.trim().trimStart('@').lowercase()
         if (cleanUser.isBlank()) return RepostScrapeResult(emptyList(), authoritative = false)
@@ -4041,6 +4090,11 @@ class InstagramEngine(private val context: Context? = null) {
                     if (html.isNotBlank() && !html.contains("accounts/login", ignoreCase = true)) {
                         val parsed = parseRepostsFromSsrHtml(html, limit)
                         if (parsed.isNotEmpty()) {
+                            if (onItemDiscovered != null) {
+                                for (item in parsed) {
+                                    try { onItemDiscovered.invoke(item) } catch (_: Exception) {}
+                                }
+                            }
                             return RepostScrapeResult(items = parsed, authoritative = true)
                         }
                     }
@@ -4050,8 +4104,8 @@ class InstagramEngine(private val context: Context? = null) {
             Log.d(TAG, "SSR reposts probe skipped for @$cleanUser: ${e.message}")
         }
 
-        // 2. Resilient Headless WebView /<username>/reposts/ GraphQL + DOM extraction
-        return headlessScraper?.scrapeUserReposts(cleanUser, limit = limit)
+        // 2. Resilient Headless WebView /<username>/reposts/ GraphQL + DOM extraction (streaming items one-by-one)
+        return headlessScraper?.scrapeUserReposts(cleanUser, limit = limit, onItemDiscovered = onItemDiscovered)
             ?: RepostScrapeResult(items = emptyList(), authoritative = false)
     }
 

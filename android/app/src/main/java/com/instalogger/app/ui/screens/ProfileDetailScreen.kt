@@ -72,7 +72,6 @@ import com.instalogger.app.ui.theme.ShapeTokens
 import com.instalogger.app.util.ArchiveDirectoryManager
 import com.instalogger.app.util.FormatUtils
 import com.instalogger.app.util.cleanDisplayText
-import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
@@ -113,6 +112,7 @@ fun ProfileDetailScreen(
     val audits by auditsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val syncStateMap by app.profileInspector.postSyncState.collectAsStateWithLifecycle()
     val repostSyncStateMap by app.profileInspector.repostSyncState.collectAsStateWithLifecycle()
+    val repostIndexingProgressMap by app.profileInspector.repostIndexingProgress.collectAsStateWithLifecycle()
     val backfillProgressMap by app.profileInspector.postBackfillProgress.collectAsStateWithLifecycle()
     val downloadStates by app.mediaDownloadOrchestrator.downloadStates.collectAsStateWithLifecycle()
     val repostsEnabled by app.settingsManager.repostsEnabled.collectAsStateWithLifecycle()
@@ -120,6 +120,7 @@ fun ProfileDetailScreen(
     val cleanUserLower = remember(username) { username.trim().trimStart('@').lowercase() }
     val targetSyncStatus = syncStateMap[cleanUserLower] ?: PostSyncStatus.IDLE
     val targetRepostSyncStatus = repostSyncStateMap[cleanUserLower] ?: PostSyncStatus.IDLE
+    val repostIndexingFoundCount = repostIndexingProgressMap[cleanUserLower] ?: 0
     val backfillProgress = backfillProgressMap[cleanUserLower]
     val hasSession = remember { app.sessionManager.hasSession() }
 
@@ -169,10 +170,10 @@ fun ProfileDetailScreen(
         }
     }
 
-    // Lazy metadata-only sync when opening the Reposts tab for the first time
+    // Lazy background metadata-only sync when opening the Reposts tab for the first time
     LaunchedEffect(selectedTab, username, repostsEnabled) {
         if (selectedTab == 2 && repostsEnabled && reposts.isEmpty() && targetRepostSyncStatus == PostSyncStatus.IDLE) {
-            app.profileInspector.syncRepostsForTarget(username)
+            app.profileInspector.triggerBackgroundRepostSync(username, force = false)
         }
     }
 
@@ -184,7 +185,7 @@ fun ProfileDetailScreen(
             val result = app.profileInspector.inspectTarget(username)
             val syncStatus = if (result.isSuccess) {
                 if (repostsEnabled) {
-                    launch { app.profileInspector.syncRepostsForTarget(username) }
+                    app.profileInspector.triggerBackgroundRepostSync(username, force = true)
                 }
                 app.profileInspector.inspectHighlightsAndPosts(username)
             } else {
@@ -431,7 +432,10 @@ fun ProfileDetailScreen(
                                             modifier = Modifier.animateItem()
                                         )
                                     } else {
-                                        AuditLogCard(log = log)
+                                        AuditLogCard(
+                                            log = log,
+                                            modifier = Modifier.animateItem()
+                                        )
                                     }
                                 }
                             }
@@ -811,10 +815,9 @@ fun ProfileDetailScreen(
                             hasSession = hasSession,
                             syncStatus = targetRepostSyncStatus,
                             repostsEnabled = repostsEnabled,
+                            indexingFoundCount = repostIndexingFoundCount,
                             onSyncReposts = {
-                                scope.launch {
-                                    app.profileInspector.syncRepostsForTarget(username, force = true)
-                                }
+                                app.profileInspector.triggerBackgroundRepostSync(username, force = true)
                             },
                             onRepostClick = { clicked ->
                                 selectedRepostForViewer = clicked
@@ -1897,53 +1900,119 @@ private fun ProfileHeroSection(
 }
 
 @Composable
-private fun AuditLogCard(log: ChangeLogEntity) {
+private fun AuditLogCard(
+    log: ChangeLogEntity,
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
     val currentLang by com.instalogger.app.util.LanguageManager.currentLanguage.collectAsState()
     val (localizedTitle, localizedOld, localizedNew) = remember(log.id, log.title, log.oldValue, log.newValue, log.eventType, currentLang) {
         com.instalogger.app.util.LanguageManager.localizeChangeLog(context, log)
     }
-    val timeFormat = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
-    val formattedTime = timeFormat.format(Date(log.timestamp))
+    val visualSpec = remember(log.eventType, localizedOld, localizedNew, localizedTitle) {
+        resolveEventVisualSpec(
+            eventType = log.eventType,
+            oldValue = localizedOld,
+            newValue = localizedNew,
+            hintText = localizedTitle
+        )
+    }
+    val formattedTime = remember(log.timestamp) {
+        SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(log.timestamp))
+    }
     val itemShape = ShapeTokens.MediumShape
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(itemShape)
-            .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, itemShape),
+            .border(1.dp, visualSpec.accentColor.copy(alpha = 0.24f), itemShape),
         shape = itemShape,
         color = MaterialTheme.colorScheme.surfaceContainer,
         tonalElevation = 1.dp
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .fillMaxHeight()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                visualSpec.accentColor.copy(alpha = 0.9f),
+                                visualSpec.secondaryColor.copy(alpha = 0.45f)
+                            )
+                        )
+                    )
+            )
+
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top
             ) {
-                Text(
-                    text = localizedTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = AccentBlue,
-                    modifier = Modifier.weight(1f, fill = false),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                AnimatedEventIconBadge(
+                    spec = visualSpec,
+                    isHighlighted = true,
+                    animatePulse = false,
+                    size = 40.dp
                 )
-                Text(
-                    text = formattedTime,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (!localizedOld.isNullOrBlank() || !localizedNew.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "${localizedOld?.cleanDisplayText() ?: "-"}  ->  ${localizedNew?.cleanDisplayText() ?: "-"}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = visualSpec.accentColor.copy(alpha = 0.14f),
+                            border = BorderStroke(0.75.dp, visualSpec.accentColor.copy(alpha = 0.35f))
+                        ) {
+                            Text(
+                                text = stringResource(visualSpec.badgeLabelRes),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = visualSpec.accentColor,
+                                fontSize = 10.sp,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+
+                        Text(
+                            text = formattedTime,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Text(
+                        text = localizedTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    if (!localizedOld.isNullOrBlank() || !localizedNew.isNullOrBlank()) {
+                        VisualDiffTransitionBlock(
+                            eventType = log.eventType,
+                            oldValue = localizedOld,
+                            newValue = localizedNew,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                }
             }
         }
     }

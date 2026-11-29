@@ -75,6 +75,43 @@ class MediaDownloadOrchestrator(
     private val _queuedDownloadCount = MutableStateFlow(0)
     val queuedDownloadCount: StateFlow<Int> = _queuedDownloadCount.asStateFlow()
 
+    init {
+        scope.launch {
+            restorePersistedPausedPosts()
+        }
+    }
+
+    private suspend fun restorePersistedPausedPosts() {
+        try {
+            val pausedPosts = database.postDao().getPausedPosts()
+            if (pausedPosts.isEmpty()) return
+            val now = System.currentTimeMillis()
+            for (post in pausedPosts) {
+                val fileOk = !post.localPath.isNullOrBlank() &&
+                    File(post.localPath).exists() &&
+                    File(post.localPath).length() > 0L
+                if (fileOk) continue
+                pausedPostIds.add(post.id)
+                itemSpecs[post.id] = post to emptyList()
+                queueMap[post.id] = DownloadQueueItem(
+                    postId = post.id,
+                    username = post.username,
+                    mediaType = post.mediaType.ifBlank { if (post.isVideo) "video" else "image" },
+                    thumbnailUrl = post.localThumbPath?.takeIf { File(it).exists() } ?: post.displayUrl,
+                    slideCount = post.slideCount.coerceAtLeast(1),
+                    state = PostDownloadState.Paused,
+                    enqueuedAt = now,
+                    updatedAt = now
+                )
+                _downloadStates.value = _downloadStates.value + (post.id to PostDownloadState.Paused)
+            }
+            publishQueueSnapshot()
+            AppLogger.i(TAG, "Restored ${pausedPostIds.size} manually paused downloads from DB")
+        } catch (e: Exception) {
+            AppLogger.w(TAG, "Failed to restore paused downloads: ${e.message}")
+        }
+    }
+
     fun isAutoQueueSuppressed(): Boolean = _isAutoEnqueueSuppressed.value || _isQueuePaused.value
 
     private fun isCurrentGeneration(postId: String, expectedGen: Long): Boolean {
@@ -87,12 +124,17 @@ class MediaDownloadOrchestrator(
         return next
     }
 
-    private suspend fun <T> withDynamicSlot(postId: String, expectedGen: Long, block: suspend () -> T): T {
+    private suspend fun <T> withDynamicSlot(
+        postId: String,
+        expectedGen: Long,
+        userInitiated: Boolean,
+        block: suspend () -> T
+    ): T {
         while (true) {
             if (!isCurrentGeneration(postId, expectedGen) || userCancelledPostIds.contains(postId)) {
                 throw CancellationException("Download superseded or cancelled")
             }
-            if (_isQueuePaused.value || pausedPostIds.contains(postId)) {
+            if (pausedPostIds.contains(postId) || (!userInitiated && _isQueuePaused.value)) {
                 throw PausedSignalException()
             }
             val maxWorkers = settingsManager.archiverSpeedPreset.value.downloadWorkers.coerceIn(1, 12)
@@ -125,7 +167,7 @@ class MediaDownloadOrchestrator(
         val posts = database.postDao().getPostsListForUser(cleanUser)
         val missing = posts.filter { post ->
             if (userCancelledPostIds.contains(post.id) || pausedPostIds.contains(post.id)) return@filter false
-            if (post.downloadStatus == "cancelled") return@filter false
+            if (post.downloadStatus == "cancelled" || post.downloadStatus == "paused") return@filter false
             val fileOk = !post.localPath.isNullOrBlank() &&
                 File(post.localPath).exists() &&
                 File(post.localPath).length() > 0L
@@ -152,7 +194,7 @@ class MediaDownloadOrchestrator(
         for ((post, slideHints) in items) {
             if (isAutoQueueSuppressed()) break
             if (userCancelledPostIds.contains(post.id) || pausedPostIds.contains(post.id)) continue
-            if (post.downloadStatus == "cancelled") continue
+            if (post.downloadStatus == "cancelled" || post.downloadStatus == "paused") continue
 
             val alreadyComplete = post.downloadStatus == "complete" &&
                 !post.localPath.isNullOrBlank() &&
@@ -191,18 +233,21 @@ class MediaDownloadOrchestrator(
             if (_isQueuePaused.value || pausedPostIds.contains(postId)) {
                 return
             }
+            if (post.downloadStatus == "paused" || post.downloadStatus == "cancelled") {
+                return
+            }
             if (activeJobs[postId]?.isActive == true && !forceRedownload) {
                 return
             }
         } else {
-            // Explicit user action clears suppression and pause for this item
+            // Explicit user action clears pause/cancel ONLY for this specific post
+            // (never silently resumes other manually paused posts!).
             userCancelledPostIds.remove(postId)
             pausedPostIds.remove(postId)
-            if (_isAutoEnqueueSuppressed.value) {
-                _isAutoEnqueueSuppressed.value = false
-            }
-            if (_isQueuePaused.value) {
-                _isQueuePaused.value = false
+            scope.launch {
+                try {
+                    database.postDao().updateDownloadStatusIfIncomplete(postId, "pending")
+                } catch (_: Exception) {}
             }
         }
 
@@ -237,7 +282,7 @@ class MediaDownloadOrchestrator(
             val stagingDir = File(appContext.cacheDir, "ytdlp_staging/$processId")
 
             try {
-                withDynamicSlot(postId, myGen) {
+                withDynamicSlot(postId, myGen, userInitiated) {
                     executeJob(
                         post = post,
                         slideHints = slideHints,
@@ -250,7 +295,7 @@ class MediaDownloadOrchestrator(
             } catch (_: PausedSignalException) {
                 updateState(postId, PostDownloadState.Paused, expectedGen = myGen)
             } catch (_: CancellationException) {
-                if (pausedPostIds.contains(postId) || _isQueuePaused.value) {
+                if (pausedPostIds.contains(postId) || (!userInitiated && _isQueuePaused.value)) {
                     updateState(postId, PostDownloadState.Paused, expectedGen = myGen)
                 } else {
                     updateState(postId, PostDownloadState.Cancelled, expectedGen = myGen)
@@ -302,7 +347,12 @@ class MediaDownloadOrchestrator(
         cancelActiveProcessOnly(postId)
         updateState(postId, PostDownloadState.Paused, expectedGen = gen)
         _queuedDownloadCount.value = activeJobs.size
-        AppLogger.i(TAG, "Paused download: $postId")
+        scope.launch {
+            try {
+                database.postDao().updateDownloadStatusIfIncomplete(postId, "paused")
+            } catch (_: Exception) {}
+        }
+        AppLogger.i(TAG, "Paused download (persisted): $postId")
     }
 
     fun resumeDownload(postId: String) {
@@ -311,7 +361,7 @@ class MediaDownloadOrchestrator(
         val spec = itemSpecs[postId]
         if (spec != null) {
             enqueuePost(
-                post = spec.first,
+                post = spec.first.copy(downloadStatus = "pending"),
                 slideHints = spec.second,
                 userInitiated = true,
                 forceRedownload = true
@@ -319,7 +369,11 @@ class MediaDownloadOrchestrator(
         } else {
             scope.launch {
                 val post = database.postDao().getPostById(postId) ?: return@launch
-                enqueuePost(post = post, userInitiated = true, forceRedownload = true)
+                enqueuePost(
+                    post = post.copy(downloadStatus = "pending"),
+                    userInitiated = true,
+                    forceRedownload = true
+                )
             }
         }
     }
@@ -335,7 +389,14 @@ class MediaDownloadOrchestrator(
         }
         _queuedDownloadCount.value = activeJobs.size
         publishQueueSnapshot()
-        AppLogger.i(TAG, "Paused all downloads (${idsToPause.size} items)")
+        scope.launch {
+            idsToPause.forEach { postId ->
+                try {
+                    database.postDao().updateDownloadStatusIfIncomplete(postId, "paused")
+                } catch (_: Exception) {}
+            }
+        }
+        AppLogger.i(TAG, "Paused all downloads (${idsToPause.size} items, persisted)")
     }
 
     fun resumeAll() {
@@ -348,15 +409,19 @@ class MediaDownloadOrchestrator(
             val spec = itemSpecs[postId]
             if (spec != null) {
                 enqueuePost(
-                    post = spec.first,
+                    post = spec.first.copy(downloadStatus = "pending"),
                     slideHints = spec.second,
-                    userInitiated = false,
+                    userInitiated = true,
                     forceRedownload = true
                 )
             } else {
                 scope.launch {
                     val post = database.postDao().getPostById(postId) ?: return@launch
-                    enqueuePost(post = post, userInitiated = false, forceRedownload = true)
+                    enqueuePost(
+                        post = post.copy(downloadStatus = "pending"),
+                        userInitiated = true,
+                        forceRedownload = true
+                    )
                 }
             }
         }
@@ -382,13 +447,8 @@ class MediaDownloadOrchestrator(
         _queuedDownloadCount.value = activeJobs.size
         scope.launch {
             try {
-                database.postDao().getPostById(postId)?.let { cur ->
-                    if (cur.downloadStatus != "complete") {
-                        database.postDao().insertPost(cur.copy(downloadStatus = "cancelled"))
-                    }
-                }
-            } catch (_: Exception) {
-            }
+                database.postDao().updateDownloadStatusIfIncomplete(postId, "cancelled")
+            } catch (_: Exception) {}
         }
         AppLogger.i(TAG, "Cancelled download: $postId")
     }
@@ -406,6 +466,13 @@ class MediaDownloadOrchestrator(
         }
         _queuedDownloadCount.value = activeJobs.size
         publishQueueSnapshot()
+        scope.launch {
+            ids.forEach { postId ->
+                try {
+                    database.postDao().updateDownloadStatusIfIncomplete(postId, "cancelled")
+                } catch (_: Exception) {}
+            }
+        }
         AppLogger.i(TAG, "Cancelled all downloads (${ids.size} items); auto-enqueue paused until user resumes")
     }
 
@@ -416,12 +483,16 @@ class MediaDownloadOrchestrator(
     }
 
     fun dismissItem(postId: String) {
+        val wasPaused = pausedPostIds.contains(postId) || queueMap[postId]?.state is PostDownloadState.Paused
         if (activeJobs[postId]?.isActive == true) {
             cancelDownload(postId)
         } else {
             bumpGeneration(postId)
         }
-        pausedPostIds.remove(postId)
+        // If item was manually paused, keep it in pausedPostIds + DB so background sync never restarts it!
+        if (!wasPaused) {
+            pausedPostIds.remove(postId)
+        }
         queueMap.remove(postId)
         itemSpecs.remove(postId)
         _downloadStates.value = _downloadStates.value - postId

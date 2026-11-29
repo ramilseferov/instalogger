@@ -831,4 +831,20 @@
     <string name="reposts_private_desc">Пока аккаунт закрыт, репосты недоступны. Как только он станет открытым, они проиндексируются автоматически.</string>
     <string name="reposts_empty_title">Репостов пока нет</string>
     <string name="reposts_empty_desc">Когда профиль поделится репостами, они появятся здесь без лишней нагрузки на память и будут кэшироваться только при открытии.</string>
+    <string name="reposts_bg_index_title">Фоновая автоиндексация</string>
+    <string name="reposts_bg_index_desc">Индексирует репосты в фоне и показывает каждый элемент по мере обнаружения</string>
+    <string name="reposts_bg_interval_title">Интервал фоновой проверки</string>
+    <string name="reposts_bg_interval_desc">Как часто автоматически проверять новые репосты в фоне</string>
+    <string name="reposts_interval_min">%1$d мин</string>
+    <string name="reposts_interval_hour">%1$d ч</string>
+    <string name="reposts_indexing_live">Индексация в фоне… найдено %1$d</string>
+    <string name="reposts_indexing_starting">Фоновая индексация репостов…</string>
+    <string name="notif_badge_follower_gained">Новый подписчик</string>
+    <string name="notif_badge_follower_lost">Отписался</string>
+    <string name="notif_badge_following_gained">Новая подписка</string>
+    <string name="notif_badge_following_lost">Отписка</string>
+    <string name="notif_badge_repost">Репост</string>
+    <string name="notif_badge_highlight">Актуальное</string>
+    <string name="audit_diff_before">Было</string>
+    <string name="audit_diff_after">Стало</string>
 </resources>

@@ -53,6 +53,7 @@ fun LazyListScope.repostsTabItems(
     hasSession: Boolean,
     syncStatus: PostSyncStatus,
     repostsEnabled: Boolean,
+    indexingFoundCount: Int = 0,
     onSyncReposts: () -> Unit,
     onRepostClick: (RepostEntity) -> Unit,
     onNavigateToSession: (() -> Unit)?
@@ -114,7 +115,8 @@ fun LazyListScope.repostsTabItems(
                     if (isSyncing) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp
+                            strokeWidth = 2.dp,
+                            color = AccentBlue
                         )
                     } else {
                         Icon(
@@ -122,6 +124,40 @@ fun LazyListScope.repostsTabItems(
                             contentDescription = stringResource(R.string.reposts_sync_action),
                             tint = AccentBlue,
                             modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            if (isSyncing) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = AccentBlue.copy(alpha = 0.11f),
+                    border = BorderStroke(1.25.dp, AccentBlue.copy(alpha = 0.55f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(15.dp),
+                            strokeWidth = 2.dp,
+                            color = AccentBlue
+                        )
+                        Text(
+                            text = if (indexingFoundCount > 0) {
+                                stringResource(R.string.reposts_indexing_live, indexingFoundCount)
+                            } else {
+                                stringResource(R.string.reposts_indexing_starting)
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AccentBlue,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }

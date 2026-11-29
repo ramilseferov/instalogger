@@ -18,32 +18,15 @@ data class ListDiffDecision(
 )
 
 object ListCompletenessGuard {
-    private const val COMPLETE_RATIO_THRESHOLD = 0.85
-    private const val MAX_SINGLE_PAGE_SIZE = 50L
+    private const val COMPLETE_RATIO_THRESHOLD = 0.96
+    private const val MAX_COUNT_LAG_TOLERANCE = 3L
 
     fun evaluate(
         fetchedCount: Int,
         reportedTotalCount: Long,
-        guardEnabled: Boolean
+        guardEnabled: Boolean,
+        reachedEnd: Boolean = true
     ): ListDiffDecision {
-        if (!guardEnabled) {
-            return if (fetchedCount <= 0) {
-                ListDiffDecision(
-                    status = ListCompletenessStatus.EMPTY_UNEXPECTED,
-                    allowGainAlerts = false,
-                    allowLossAlerts = false,
-                    allowArchiveOverwrite = false
-                )
-            } else {
-                ListDiffDecision(
-                    status = ListCompletenessStatus.COMPLETE,
-                    allowGainAlerts = true,
-                    allowLossAlerts = true,
-                    allowArchiveOverwrite = true
-                )
-            }
-        }
-
         if (fetchedCount <= 0) {
             return if (reportedTotalCount > 0L) {
                 ListDiffDecision(
@@ -62,16 +45,43 @@ object ListCompletenessGuard {
             }
         }
 
-        // If reported total exceeds a single API page and we fetched significantly less than 85%,
-        // the list is a partial slice — items sliding off the page are NOT unfollows.
-        if (reportedTotalCount > MAX_SINGLE_PAGE_SIZE) {
-            val minCompleteCount = ceil(reportedTotalCount * COMPLETE_RATIO_THRESHOLD).toLong()
+        if (!guardEnabled) {
+            return ListDiffDecision(
+                status = if (reachedEnd) ListCompletenessStatus.COMPLETE else ListCompletenessStatus.PARTIAL,
+                allowGainAlerts = true,
+                allowLossAlerts = reachedEnd,
+                allowArchiveOverwrite = reachedEnd
+            )
+        }
+
+        // If pagination stopped early (rate limit, cursor error, or hit cap before end),
+        // NEVER emit unfollow alerts and NEVER overwrite the saved full baseline!
+        if (!reachedEnd) {
+            return ListDiffDecision(
+                status = ListCompletenessStatus.PARTIAL,
+                allowGainAlerts = false,
+                allowLossAlerts = false,
+                allowArchiveOverwrite = false
+            )
+        }
+
+        // Verify fetched list size closely matches Instagram's reported total count.
+        // Missing items from API shard/pagination truncation must NEVER be treated as unfollows.
+        if (reportedTotalCount > 0L) {
+            val minCompleteCount = if (reportedTotalCount <= 50L) {
+                (reportedTotalCount - 2L).coerceAtLeast(1L)
+            } else {
+                maxOf(
+                    ceil(reportedTotalCount * COMPLETE_RATIO_THRESHOLD).toLong(),
+                    reportedTotalCount - MAX_COUNT_LAG_TOLERANCE.coerceAtLeast((reportedTotalCount * 0.04).toLong())
+                )
+            }
             if (fetchedCount.toLong() < minCompleteCount) {
                 return ListDiffDecision(
                     status = ListCompletenessStatus.PARTIAL,
                     allowGainAlerts = false,
                     allowLossAlerts = false,
-                    allowArchiveOverwrite = true
+                    allowArchiveOverwrite = false
                 )
             }
         }
