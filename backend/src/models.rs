@@ -182,3 +182,26 @@ impl Default for NotificationRule {
         }
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepostRecord {
+    pub id: String,
+    pub target_id: String,
+    pub target_username: String,
+    pub original_shortcode: String,
+    pub original_media_id: Option<String>,
+    pub original_author_username: String,
+    pub original_author_full_name: String,
+    pub media_type: String, // image | video | reel | carousel
+    pub caption: String,
+    pub thumbnail_url: String,
+    pub is_own_post: bool,
+    pub reposted_at: i64,
+    pub first_seen_at: i64,
+    pub last_seen_at: i64,
+    pub is_vanished: bool,
+    pub vanished_at: Option<i64>,
+    pub cache_relative_path: Option<String>,
+    pub cache_size_bytes: i64,
+    pub last_accessed_at: Option<i64>,
+}

@@ -99,6 +99,30 @@ pub fn format_notification(lang: &str, event: &str, username: &str, detail: &str
             format!("@{} paylaşım sildi", username),
             detail.to_string(),
         ),
+        ("en", "repost_added") => (
+            format!("@{} shared a repost", username),
+            if detail.is_empty() { "New repost indexed.".to_string() } else { format!("Reposted from {} — saved to repost index.", detail) },
+        ),
+        ("ru", "repost_added") => (
+            format!("@{} сделал(а) репост", username),
+            if detail.is_empty() { "Новый репост проиндексирован.".to_string() } else { format!("Репост от {} добавлен в архив репостов.", detail) },
+        ),
+        (_, "repost_added") => (
+            format!("@{} yeni repost paylaşdı", username),
+            if detail.is_empty() { "Yeni repost siyahıya əlavə olundu.".to_string() } else { format!("{} paylaşımı repost siyahısına əlavə olundu.", detail) },
+        ),
+        ("en", "repost_vanished") => (
+            format!("@{} removed a repost", username),
+            if detail.is_empty() { "A repost was taken back and kept in history.".to_string() } else { format!("Repost from {} was taken back. Preserved in history.", detail) },
+        ),
+        ("ru", "repost_vanished") => (
+            format!("@{} удалил(а) репост", username),
+            if detail.is_empty() { "Репост был снят и сохранён в истории.".to_string() } else { format!("Репост от {} снят с профиля. Запись сохранена.", detail) },
+        ),
+        (_, "repost_vanished") => (
+            format!("@{} repostu geri götürdü", username),
+            if detail.is_empty() { "Repost profildən silindi və tarixçədə saxlanıldı.".to_string() } else { format!("{} repostu profildən silindi. Tarixçədə qorunub saxlanıldı.", detail) },
+        ),
         ("en", "follower_gained") => (
             format!("@{} gained follower @{}", username, detail),
             "New follower detected.".to_string(),
@@ -411,6 +435,7 @@ impl Scheduler {
             let (title, body) = format_notification(&notif_lang, "account_opened", &target.username, "");
             self.notify.send_event(&target.id, &target.username, "account_opened", &title, &body, true).await?;
             let _ = self.trigger_full_archive(&target.username, &target.id, session_path).await;
+            let _ = self.sync_target_reposts(&target_updated, true).await;
             archive_triggered = true;
         } else if account_closed {
             target_updated.last_status_change_at = Some(Utc::now());
@@ -418,6 +443,7 @@ impl Scheduler {
             self.notify.send_event(&target.id, &target.username, "account_closed", &title, &body, false).await?;
         } else if snapshot.is_private && snapshot.followed_by_viewer {
             let _ = self.trigger_full_archive(&target.username, &target.id, session_path).await;
+            let _ = self.sync_target_reposts(&target_updated, false).await;
             archive_triggered = true;
         }
 
@@ -534,6 +560,8 @@ impl Scheduler {
                     .trigger_full_archive(&target_updated.username, &target_updated.id, session_path)
                     .await;
             }
+            // Metadata-only periodic repost indexing (throttled internally to 30m)
+            let _ = self.sync_target_reposts(&target_updated, false).await;
         }
 
         // Sync followers & following lists when session is present and either counts shifted or archive is empty
@@ -1057,6 +1085,185 @@ impl Scheduler {
 
         self.downloads.mark_archiving(target_id, false);
         Ok(())
+    }
+
+    pub async fn sync_target_reposts(&self, target: &Target, force: bool) -> Result<usize> {
+        let enabled = self
+            .db
+            .get_setting("reposts_enabled")
+            .ok()
+            .flatten()
+            .map(|v| v != "false")
+            .unwrap_or(true);
+        if !enabled && !force {
+            return Ok(0);
+        }
+
+        // Skip silently when private & not followed by viewer
+        if target.is_private && !target.followed_by_viewer {
+            return Ok(0);
+        }
+
+        // Throttle automatic background repost scans to every 30 minutes unless forced
+        let sync_key = format!("last_reposts_sync:{}", target.id);
+        let now_ts = Utc::now().timestamp();
+        if !force {
+            let last_ts = self
+                .db
+                .get_setting(&sync_key)
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(0);
+            if now_ts - last_ts < 1800 {
+                return Ok(0);
+            }
+        }
+
+        let session_path = if std::path::Path::new("sessions/instagram_session.json").exists() {
+            Some("sessions/instagram_session.json")
+        } else {
+            None
+        };
+
+        let fetched = self
+            .worker
+            .fetch_reposts(&target.username, session_path, 60)
+            .await?;
+
+        if fetched.is_private || fetched.status != "ok" {
+            return Ok(0);
+        }
+
+        let _ = self.db.set_setting(&sync_key, &now_ts.to_string());
+
+        let existing = self.db.list_reposts_by_target(&target.id).unwrap_or_default();
+        let existing_map: std::collections::HashMap<String, crate::models::RepostRecord> =
+            existing.into_iter().map(|r| (r.id.clone(), r)).collect();
+        let had_baseline = !existing_map.is_empty();
+
+        let notify_new = self
+            .db
+            .get_setting("reposts_notify_new")
+            .ok()
+            .flatten()
+            .map(|v| v != "false")
+            .unwrap_or(true);
+        let notify_vanished = self
+            .db
+            .get_setting("reposts_notify_vanished")
+            .ok()
+            .flatten()
+            .map(|v| v != "false")
+            .unwrap_or(true);
+        let notif_lang = self
+            .db
+            .get_setting("notification_language")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "az".to_string());
+
+        let mut seen_ids = std::collections::HashSet::new();
+        let clean_user = target.username.trim().trim_start_matches('@').to_lowercase();
+
+        for item in &fetched.items {
+            let rid = format!("{}:{}", target.id, item.original_shortcode);
+            seen_ids.insert(rid.clone());
+
+            let prev = existing_map.get(&rid);
+            let is_new = prev.is_none();
+            let was_vanished = prev.map(|p| p.is_vanished).unwrap_or(false);
+
+            let record = crate::models::RepostRecord {
+                id: rid.clone(),
+                target_id: target.id.clone(),
+                target_username: clean_user.clone(),
+                original_shortcode: item.original_shortcode.clone(),
+                original_media_id: item.original_media_id.clone(),
+                original_author_username: item.original_author_username.clone(),
+                original_author_full_name: item.original_author_full_name.clone(),
+                media_type: if item.media_type.is_empty() {
+                    "image".to_string()
+                } else {
+                    item.media_type.clone()
+                },
+                caption: item.caption.clone(),
+                thumbnail_url: item.thumbnail_url.clone(),
+                is_own_post: item.is_own_post
+                    || (!item.original_author_username.is_empty()
+                        && item.original_author_username.eq_ignore_ascii_case(&clean_user)),
+                reposted_at: if item.reposted_at > 0 { item.reposted_at } else { now_ts },
+                first_seen_at: prev.map(|p| p.first_seen_at).unwrap_or(now_ts),
+                last_seen_at: now_ts,
+                is_vanished: false,
+                vanished_at: None,
+                cache_relative_path: prev.and_then(|p| p.cache_relative_path.clone()),
+                cache_size_bytes: prev.map(|p| p.cache_size_bytes).unwrap_or(0),
+                last_accessed_at: prev.and_then(|p| p.last_accessed_at),
+            };
+            let _ = self.db.upsert_repost(&record);
+
+            if (is_new && had_baseline) || was_vanished {
+                let author_label = if !record.original_author_username.is_empty() {
+                    format!("@{}", record.original_author_username)
+                } else {
+                    format!("/p/{}", record.original_shortcode)
+                };
+                let _ = self.db.add_change_log(
+                    &target.id,
+                    "repost_added",
+                    "",
+                    &author_label,
+                );
+                if notify_new {
+                    let (title, body) = format_notification(&notif_lang, "repost_added", &target.username, &author_label);
+                    let _ = self
+                        .notify
+                        .send_event(&target.id, &target.username, "repost_added", &title, &body, false)
+                        .await;
+                }
+            }
+        }
+
+        // Authoritative vanished detection: retain record with is_vanished=1 + notify
+        if fetched.authoritative && had_baseline {
+            for (rid, prev) in &existing_map {
+                if !prev.is_vanished && !seen_ids.contains(rid) {
+                    let _ = self.db.mark_repost_vanished(rid, now_ts);
+                    let author_label = if !prev.original_author_username.is_empty() {
+                        format!("@{}", prev.original_author_username)
+                    } else {
+                        format!("/p/{}", prev.original_shortcode)
+                    };
+                    let _ = self.db.add_change_log(
+                        &target.id,
+                        "repost_vanished",
+                        &author_label,
+                        "removed",
+                    );
+                    if notify_vanished {
+                        let (title, body) = format_notification(
+                            &notif_lang,
+                            "repost_vanished",
+                            &target.username,
+                            &author_label,
+                        );
+                        let _ = self
+                            .notify
+                            .send_event(&target.id, &target.username, "repost_vanished", &title, &body, true)
+                            .await;
+                    }
+                    let msg = serde_json::json!({
+                        "type": "repost_vanished",
+                        "target_id": target.id,
+                        "repost_id": rid,
+                    });
+                    let _ = self.events_tx.send(msg.to_string());
+                }
+            }
+        }
+
+        Ok(fetched.items.len())
     }
 
     pub fn start_loop(self: Arc<Self>) {

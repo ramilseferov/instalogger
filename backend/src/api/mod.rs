@@ -5,6 +5,7 @@ pub mod dev_logs;
 pub mod downloads;
 pub mod media;
 pub mod notifications;
+pub mod reposts;
 pub mod settings;
 pub mod storage;
 pub mod system;
@@ -74,6 +75,11 @@ pub fn create_router(db: Database, scheduler: Arc<Scheduler>) -> Router {
         .route("/targets/{id}/posts/{shortcode}/comments", get(comments::list_post_comments))
         .route("/targets/{id}/posts/{shortcode}/comments/sync", post(comments::sync_post_comments))
         .route("/targets/{id}/posts/{shortcode}/comments/export", get(comments::export_post_comments))
+        .route("/targets/{id}/reposts", get(reposts::list_target_reposts))
+        .route("/targets/{id}/reposts/sync", post(reposts::sync_target_reposts_now))
+        .route("/targets/{id}/reposts/{repost_id}/open", post(reposts::open_repost))
+        .route("/reposts/cache", get(reposts::get_repost_cache_stats))
+        .route("/reposts/cache/clear", post(reposts::clear_repost_cache))
         .route(
             "/notifications",
             get(notifications::list_notifications).delete(notifications::clear_notifications),

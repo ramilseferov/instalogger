@@ -386,6 +386,12 @@ object LanguageManager {
                     } else rawMsg
                     title to msg
                 }
+                "repost_added" -> {
+                    res.getString(R.string.notif_repost_added_title, user) to rawMsg
+                }
+                "repost_vanished" -> {
+                    res.getString(R.string.notif_repost_vanished_title, user) to rawMsg
+                }
                 "story_posted" -> {
                     res.getString(R.string.notif_story_posted_title, user) to
                         res.getString(R.string.notif_story_posted_desc)
@@ -509,6 +515,8 @@ object LanguageManager {
                     if (actor.isNotBlank()) res.getString(R.string.notif_following_lost_title, user, actor) else rawTitle
                 }
                 "post_vanished" -> res.getString(R.string.notif_post_vanished_title, user)
+                "repost_added" -> res.getString(R.string.notif_repost_added_title, user)
+                "repost_vanished" -> res.getString(R.string.notif_repost_vanished_title, user)
                 "story_posted" -> res.getString(R.string.notif_story_posted_title, user)
                 "story_added" -> res.getString(R.string.notif_story_added_title, user)
                 "story_vanished" -> res.getString(R.string.notif_story_vanished_title, user)

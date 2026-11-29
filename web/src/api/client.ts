@@ -18,6 +18,9 @@ import {
   UpdateCheckResult,
   BackupImportOptions,
   BackupImportResponse,
+  RepostRecord,
+  RepostOpenResult,
+  RepostCacheStats,
 } from '../types';
 
 const BASE_URL = '/api';
@@ -451,5 +454,49 @@ export const api = {
       body: JSON.stringify(payload),
     });
     return await parseJsonOrThrow(res);
+  },
+
+  async getTargetReposts(targetId: string): Promise<RepostRecord[]> {
+    const res = await fetch(`${BASE_URL}/targets/${encodeURIComponent(targetId)}/reposts`);
+    const data = await parseJsonOrThrow(res);
+    return data.reposts || [];
+  },
+
+  async syncTargetReposts(targetId: string): Promise<{ synced_count: number }> {
+    const res = await fetch(`${BASE_URL}/targets/${encodeURIComponent(targetId)}/reposts/sync`, {
+      method: 'POST',
+    });
+    const data = await parseJsonOrThrow(res);
+    return { synced_count: data.synced_count ?? 0 };
+  },
+
+  async openRepost(targetId: string, repostId: string): Promise<RepostOpenResult> {
+    const res = await fetch(
+      `${BASE_URL}/targets/${encodeURIComponent(targetId)}/reposts/${encodeURIComponent(repostId)}/open`,
+      { method: 'POST' }
+    );
+    return await parseJsonOrThrow(res);
+  },
+
+  async getRepostCacheStats(): Promise<RepostCacheStats> {
+    const res = await fetch(`${BASE_URL}/reposts/cache`);
+    const data = await parseJsonOrThrow(res);
+    return {
+      total_bytes: data.total_bytes ?? 0,
+      max_bytes: data.max_bytes ?? 250 * 1024 * 1024,
+      max_mb: data.max_mb ?? 250,
+      item_count: data.item_count ?? 0,
+      retention_days: data.retention_days ?? 30,
+    };
+  },
+
+  async clearRepostCache(): Promise<{ freed_bytes: number; total_bytes: number; item_count: number }> {
+    const res = await fetch(`${BASE_URL}/reposts/cache/clear`, { method: 'POST' });
+    const data = await parseJsonOrThrow(res);
+    return {
+      freed_bytes: data.freed_bytes ?? 0,
+      total_bytes: data.total_bytes ?? 0,
+      item_count: data.item_count ?? 0,
+    };
   },
 };

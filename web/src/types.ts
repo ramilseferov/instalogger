@@ -73,6 +73,13 @@ export interface SystemSettings {
   yt_dlp_quality: YtDlpQuality;
   auto_download_media: boolean;
   yt_dlp_available: boolean;
+  reposts_enabled?: boolean;
+  reposts_reuse_archives?: boolean;
+  reposts_cache_on_open?: boolean;
+  reposts_cache_max_mb?: number;
+  reposts_cache_retention_days?: number;
+  reposts_notify_new?: boolean;
+  reposts_notify_vanished?: boolean;
 }
 
 export interface DownloadItem {
@@ -298,4 +305,57 @@ export interface BackupImportResponse {
     language?: 'az' | 'en' | 'ru';
   } | null;
 }
+
+export type RepostQuickSource = 'own_archive' | 'cross_archive' | 'repost_cache' | 'online_only';
+
+export interface RepostRecord {
+  id: string;
+  target_id: string;
+  original_shortcode: string;
+  original_media_id?: string | null;
+  original_author_username: string;
+  original_author_full_name?: string | null;
+  original_author_avatar_url?: string | null;
+  media_type: 'photo' | 'video' | 'carousel' | string;
+  caption?: string | null;
+  thumbnail_url?: string | null;
+  reposted_at?: number | string | null;
+  first_seen_at: number | string;
+  last_seen_at: number | string;
+  is_vanished: boolean;
+  vanished_at?: number | string | null;
+  cache_relative_path?: string | null;
+  cache_size_bytes: number;
+  last_accessed_at?: number | string | null;
+  quick_source?: RepostQuickSource;
+  archive_owner_username?: string | null;
+}
+
+export type RepostOpenSource =
+  | 'own_archive'
+  | 'cross_archive'
+  | 'repost_cache'
+  | 'online_cached_now'
+  | 'online_stream'
+  | 'removed_before_open'
+  | 'error';
+
+export interface RepostOpenResult {
+  status: string;
+  source: RepostOpenSource;
+  owner_username?: string | null;
+  media_url?: string | null;
+  media_type?: string | null;
+  cached_now?: boolean;
+  error?: string | null;
+}
+
+export interface RepostCacheStats {
+  total_bytes: number;
+  max_bytes: number;
+  max_mb: number;
+  item_count: number;
+  retention_days: number;
+}
+
 

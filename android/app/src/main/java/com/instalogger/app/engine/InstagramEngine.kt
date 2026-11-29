@@ -4010,6 +4010,174 @@ class InstagramEngine(private val context: Context? = null) {
         return children
     }
 
+    /**
+     * Metadata-only Reposts tab fetcher for /<username>/reposts/.
+     * NEVER downloads full videos or photos — only collects lightweight repost index metadata.
+     */
+    suspend fun fetchUserRepostsDetailed(
+        userId: String?,
+        username: String,
+        cookieString: String?,
+        limit: Int = 40
+    ): RepostScrapeResult {
+        val cleanUser = username.trim().trimStart('@').lowercase()
+        if (cleanUser.isBlank()) return RepostScrapeResult(emptyList(), authoritative = false)
+
+        // 1. Fast SSR HTML probe on /<username>/reposts/ (metadata only)
+        try {
+            val url = "https://www.instagram.com/$cleanUser/reposts/"
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .header("User-Agent", DESKTOP_CHROME_UA)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+            if (!cookieString.isNullOrBlank()) {
+                reqBuilder.header("Cookie", cookieString)
+            }
+
+            clientWithRedirects.newCall(reqBuilder.build()).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val html = resp.body?.string().orEmpty()
+                    if (html.isNotBlank() && !html.contains("accounts/login", ignoreCase = true)) {
+                        val parsed = parseRepostsFromSsrHtml(html, limit)
+                        if (parsed.isNotEmpty()) {
+                            return RepostScrapeResult(items = parsed, authoritative = true)
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "SSR reposts probe skipped for @$cleanUser: ${e.message}")
+        }
+
+        // 2. Resilient Headless WebView /<username>/reposts/ GraphQL + DOM extraction
+        return headlessScraper?.scrapeUserReposts(cleanUser, limit = limit)
+            ?: RepostScrapeResult(items = emptyList(), authoritative = false)
+    }
+
+    private fun parseRepostsFromSsrHtml(html: String, limit: Int): List<InstagramRepostItem> {
+        val out = linkedMapOf<String, InstagramRepostItem>()
+        val scriptRegex = Regex("""<script[^>]*type="application/json"[^>]*>(.*?)</script>""", RegexOption.DOT_MATCHES_ALL)
+        val now = System.currentTimeMillis()
+
+        fun walkJson(el: com.google.gson.JsonElement?, depth: Int) {
+            if (el == null || el.isJsonNull || depth > 12 || out.size >= limit) return
+            if (el.isJsonArray) {
+                el.asJsonArray.forEach { walkJson(it, depth + 1) }
+                return
+            }
+            if (!el.isJsonObject) return
+            val obj = el.asJsonObject
+            for (key in obj.keySet()) {
+                val child = obj.get(key)
+                if (key.contains("repost", ignoreCase = true) && child != null && child.isJsonObject) {
+                    val childObj = child.asJsonObject
+                    val edges = childObj.getAsJsonArray("edges")
+                    edges?.forEach { edgeEl ->
+                        val node = edgeEl.asJsonObject?.getAsJsonObject("node") ?: return@forEach
+                        val media = node.getAsJsonObject("media")
+                            ?: node.getAsJsonObject("reposted_media")
+                            ?: node
+                        parseRepostMediaNode(media, node, now - out.size * 1000L)?.let { item ->
+                            out.putIfAbsent(item.shortcode, item)
+                        }
+                    }
+                    val itemsArr = childObj.getAsJsonArray("items")
+                    itemsArr?.forEach { itemEl ->
+                        val node = itemEl.asJsonObject ?: return@forEach
+                        val media = node.getAsJsonObject("media")
+                            ?: node.getAsJsonObject("reposted_media")
+                            ?: node
+                        parseRepostMediaNode(media, node, now - out.size * 1000L)?.let { item ->
+                            out.putIfAbsent(item.shortcode, item)
+                        }
+                    }
+                }
+                walkJson(child, depth + 1)
+            }
+        }
+
+        for (match in scriptRegex.findAll(html)) {
+            val body = match.groupValues.getOrNull(1).orEmpty()
+            if (!body.contains("repost", ignoreCase = true)) continue
+            runCatching {
+                val root = gson.fromJson(body, com.google.gson.JsonElement::class.java)
+                walkJson(root, 0)
+            }
+            if (out.size >= limit) break
+        }
+        return out.values.toList()
+    }
+
+    private fun parseRepostMediaNode(
+        media: JsonObject,
+        wrapper: JsonObject,
+        fallbackTs: Long
+    ): InstagramRepostItem? {
+        val sc = media.get("code")?.takeIf { !it.isJsonNull }?.asString?.trim()
+            ?: media.get("shortcode")?.takeIf { !it.isJsonNull }?.asString?.trim()
+            ?: return null
+        if (sc.length < 5) return null
+
+        val mediaId = media.get("pk")?.takeIf { !it.isJsonNull }?.asString
+            ?: media.get("id")?.takeIf { !it.isJsonNull }?.asString
+        val owner = media.getAsJsonObject("user") ?: media.getAsJsonObject("owner")
+        val authorUsername = owner?.get("username")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+        val authorFullName = owner?.get("full_name")?.takeIf { !it.isJsonNull }?.asString?.cleanDisplayText().orEmpty()
+        val authorAvatar = owner?.get("profile_pic_url")?.takeIf { !it.isJsonNull }?.asString?.trim()?.ifBlank { null }
+
+        val videoUrl = media.get("video_url")?.takeIf { !it.isJsonNull }?.asString?.trim()?.ifBlank { null }
+            ?: media.getAsJsonArray("video_versions")?.firstOrNull()?.asJsonObject?.get("url")?.asString?.trim()?.ifBlank { null }
+        val isVideo = media.get("is_video")?.takeIf { !it.isJsonNull }?.asBoolean == true ||
+            media.get("media_type")?.takeIf { !it.isJsonNull }?.asInt == 2 ||
+            !videoUrl.isNullOrBlank()
+        val isCarousel = media.get("media_type")?.takeIf { !it.isJsonNull }?.asInt == 8 ||
+            (media.getAsJsonArray("carousel_media")?.size() ?: 0) > 0
+        val mediaType = when {
+            isVideo -> "video"
+            isCarousel -> "carousel"
+            else -> "image"
+        }
+
+        val thumb = media.get("display_url")?.takeIf { !it.isJsonNull }?.asString?.trim()
+            ?: media.get("thumbnail_src")?.takeIf { !it.isJsonNull }?.asString?.trim()
+            ?: media.getAsJsonObject("image_versions2")?.getAsJsonArray("candidates")
+                ?.firstOrNull()?.asJsonObject?.get("url")?.asString?.trim()
+            ?: "https://www.instagram.com/p/$sc/media/?size=l"
+
+        val capEl = media.get("caption")
+        val caption = when {
+            capEl != null && capEl.isJsonObject -> capEl.asJsonObject.get("text")?.takeIf { !it.isJsonNull }?.asString?.cleanDisplayText()
+            capEl != null && capEl.isJsonPrimitive -> capEl.asString.cleanDisplayText()
+            else -> media.getAsJsonObject("edge_media_to_caption")?.getAsJsonArray("edges")
+                ?.firstOrNull()?.asJsonObject?.getAsJsonObject("node")?.get("text")?.asString?.cleanDisplayText()
+        }?.ifBlank { null }
+
+        val tsRaw = wrapper.get("reposted_at")?.takeIf { !it.isJsonNull }?.asLong
+            ?: wrapper.get("created_at")?.takeIf { !it.isJsonNull }?.asLong
+            ?: media.get("taken_at")?.takeIf { !it.isJsonNull }?.asLong
+            ?: media.get("taken_at_timestamp")?.takeIf { !it.isJsonNull }?.asLong
+            ?: 0L
+        val repostedAtMs = when {
+            tsRaw > 10_000_000_000L -> tsRaw
+            tsRaw > 0L -> tsRaw * 1000L
+            else -> fallbackTs
+        }
+
+        return InstagramRepostItem(
+            shortcode = sc,
+            mediaId = mediaId,
+            originalAuthorUsername = authorUsername,
+            originalAuthorFullName = authorFullName,
+            originalAuthorAvatarUrl = authorAvatar,
+            mediaType = mediaType,
+            caption = caption,
+            thumbnailUrl = thumb,
+            videoUrl = videoUrl,
+            repostedAt = repostedAtMs
+        )
+    }
+
     companion object {
         private const val TAG = "InstagramEngine"
         private const val APP_ID = "936619743392459"

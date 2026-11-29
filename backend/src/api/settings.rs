@@ -34,6 +34,13 @@ pub struct SettingsPayload {
     pub yt_dlp_enabled: Option<bool>,
     pub yt_dlp_quality: Option<String>,
     pub auto_download_media: Option<bool>,
+    pub reposts_enabled: Option<bool>,
+    pub reposts_reuse_archives: Option<bool>,
+    pub reposts_cache_on_open: Option<bool>,
+    pub reposts_cache_max_mb: Option<i64>,
+    pub reposts_cache_retention_days: Option<i64>,
+    pub reposts_notify_new: Option<bool>,
+    pub reposts_notify_vanished: Option<bool>,
 }
 
 pub async fn get_settings(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -122,6 +129,13 @@ pub async fn get_settings(State(state): State<Arc<AppState>>) -> impl IntoRespon
                 "yt_dlp_quality": yt_dlp_quality,
                 "auto_download_media": get_bool("auto_download_media", true),
                 "yt_dlp_available": yt_dlp_available,
+                "reposts_enabled": get_bool("reposts_enabled", true),
+                "reposts_reuse_archives": get_bool("reposts_reuse_archives", true),
+                "reposts_cache_on_open": get_bool("reposts_cache_on_open", true),
+                "reposts_cache_max_mb": get_i64("reposts_cache_max_mb", 250),
+                "reposts_cache_retention_days": get_i64("reposts_cache_retention_days", 30),
+                "reposts_notify_new": get_bool("reposts_notify_new", true),
+                "reposts_notify_vanished": get_bool("reposts_notify_vanished", true),
             }
         })),
     )
@@ -220,6 +234,29 @@ pub async fn update_settings(
     }
     if let Some(v) = payload.auto_download_media {
         let _ = state.db.set_setting("auto_download_media", &v.to_string());
+    }
+    if let Some(v) = payload.reposts_enabled {
+        let _ = state.db.set_setting("reposts_enabled", &v.to_string());
+    }
+    if let Some(v) = payload.reposts_reuse_archives {
+        let _ = state.db.set_setting("reposts_reuse_archives", &v.to_string());
+    }
+    if let Some(v) = payload.reposts_cache_on_open {
+        let _ = state.db.set_setting("reposts_cache_on_open", &v.to_string());
+    }
+    if let Some(v) = payload.reposts_cache_max_mb {
+        let _ = state.db.set_setting("reposts_cache_max_mb", &v.clamp(50, 2048).to_string());
+        crate::api::reposts::enforce_repost_cache_limits(&state);
+    }
+    if let Some(v) = payload.reposts_cache_retention_days {
+        let _ = state.db.set_setting("reposts_cache_retention_days", &v.clamp(1, 365).to_string());
+        crate::api::reposts::enforce_repost_cache_limits(&state);
+    }
+    if let Some(v) = payload.reposts_notify_new {
+        let _ = state.db.set_setting("reposts_notify_new", &v.to_string());
+    }
+    if let Some(v) = payload.reposts_notify_vanished {
+        let _ = state.db.set_setting("reposts_notify_vanished", &v.to_string());
     }
     state.scheduler.downloads.notify_settings_changed();
 

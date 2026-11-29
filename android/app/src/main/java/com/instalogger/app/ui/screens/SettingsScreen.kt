@@ -85,6 +85,7 @@ import com.instalogger.app.ui.components.BackupExportImportBottomSheet
 import com.instalogger.app.ui.components.DataManagementBottomSheet
 import com.instalogger.app.ui.components.NotificationSettingsBottomSheet
 import com.instalogger.app.ui.components.ReachabilityHeader
+import com.instalogger.app.ui.components.RepostSettingsBottomSheet
 import com.instalogger.app.ui.components.SegmentedOption
 import com.instalogger.app.ui.components.SettingSwitchRow
 import com.instalogger.app.ui.components.StatusBadge
@@ -134,6 +135,7 @@ fun SettingsScreen(
     val autoArchivePendingEnabled by app.settingsManager.autoArchivePendingEnabled.collectAsStateWithLifecycle()
     val maxPostsSyncLimit by app.settingsManager.maxPostsSyncLimit.collectAsStateWithLifecycle()
     val autoCheckUpdates by app.settingsManager.autoCheckUpdates.collectAsStateWithLifecycle()
+    val repostsEnabled by app.settingsManager.repostsEnabled.collectAsStateWithLifecycle()
     val updateWifiOnly by app.settingsManager.updateWifiOnly.collectAsStateWithLifecycle()
     val updateAutoDownloadWifi by app.settingsManager.updateAutoDownloadWifi.collectAsStateWithLifecycle()
     val updateChannel by app.settingsManager.updateChannel.collectAsStateWithLifecycle()
@@ -153,6 +155,7 @@ fun SettingsScreen(
     var showThemeSheet by remember { mutableStateOf(false) }
     var showNotifSettingsSheet by remember { mutableStateOf(false) }
     var showDataManagementSheet by remember { mutableStateOf(false) }
+    var showRepostSettingsSheet by remember { mutableStateOf(false) }
     var showBackupExportImportSheet by remember { mutableStateOf(false) }
     var showSecurityExpanded by remember { mutableStateOf(false) }
     var showEngineExpanded by remember { mutableStateOf(false) }
@@ -602,6 +605,22 @@ fun SettingsScreen(
                                     .height(6.dp)
                             )
                         }
+
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 62.dp, end = 16.dp),
+                            thickness = 0.7.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        )
+
+                        SettingsHubRow(
+                            icon = Icons.Default.Repeat,
+                            iconTint = Color(0xFF9333EA),
+                            title = stringResource(R.string.reposts_settings_title),
+                            subtitle = stringResource(R.string.reposts_settings_subtitle),
+                            badgeText = if (repostsEnabled) stringResource(R.string.settings_hub_security_badge_on) else stringResource(R.string.settings_hub_security_badge_off),
+                            badgeColor = if (repostsEnabled) Color(0xFF9333EA) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            onClick = { showRepostSettingsSheet = true }
+                        )
 
                         HorizontalDivider(
                             modifier = Modifier.padding(start = 62.dp, end = 16.dp),
@@ -1514,6 +1533,15 @@ fun SettingsScreen(
         BackupExportImportBottomSheet(
             onDismissRequest = { showBackupExportImportSheet = false },
             onCompletedMessage = { msg ->
+                scope.launch { snackbarHostState.showSnackbar(msg) }
+            }
+        )
+    }
+
+    if (showRepostSettingsSheet) {
+        RepostSettingsBottomSheet(
+            onDismissRequest = { showRepostSettingsSheet = false },
+            onFeedbackMessage = { msg ->
                 scope.launch { snackbarHostState.showSnackbar(msg) }
             }
         )

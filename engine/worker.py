@@ -807,6 +807,288 @@ def action_check_highlights(target: str, output_dir: str, session_path: Optional
         print(json.dumps({"status": "error", "message": f"Failed to fetch highlights: {e}"}))
 
 
+def _extract_reposts_from_obj(obj, target_username: str, out: list, seen: set):
+    """Recursively collect media/repost nodes from Instagram JSON payloads without downloading media."""
+    if isinstance(obj, list):
+        for item in obj:
+            _extract_reposts_from_obj(item, target_username, out, seen)
+        return
+    if not isinstance(obj, dict):
+        return
+
+    node = obj.get("media") if isinstance(obj.get("media"), dict) else obj.get("node") if isinstance(obj.get("node"), dict) else obj
+    if isinstance(node, dict):
+        code = node.get("code") or node.get("shortcode")
+        if isinstance(code, str) and 5 <= len(code) <= 32 and code not in seen:
+            has_media_signals = any(
+                k in node
+                for k in ("image_versions2", "display_url", "thumbnail_src", "media_type", "video_versions", "product_type", "__typename")
+            )
+            if has_media_signals:
+                seen.add(code)
+                user_obj = node.get("user") or node.get("owner") or {}
+                author_user = str(user_obj.get("username") or "").strip().lower()
+                author_name = str(user_obj.get("full_name") or "").strip()
+
+                media_type_raw = node.get("media_type")
+                typename = str(node.get("__typename") or "").lower()
+                product_type = str(node.get("product_type") or "").lower()
+                if product_type == "clips" or "reel" in typename or "clip" in product_type:
+                    mtype = "reel"
+                elif media_type_raw == 2 or node.get("is_video") or "video" in typename:
+                    mtype = "video"
+                elif media_type_raw == 8 or "sidecar" in typename or node.get("carousel_media"):
+                    mtype = "carousel"
+                else:
+                    mtype = "image"
+
+                thumb = str(node.get("display_url") or node.get("thumbnail_src") or "").strip()
+                if not thumb:
+                    candidates = (node.get("image_versions2") or {}).get("candidates") or []
+                    if isinstance(candidates, list) and candidates:
+                        thumb = str(candidates[0].get("url") or "").strip()
+
+                caption_text = ""
+                cap = node.get("caption")
+                if isinstance(cap, dict):
+                    caption_text = str(cap.get("text") or "").strip()
+                elif isinstance(cap, str):
+                    caption_text = cap.strip()
+                elif isinstance(node.get("edge_media_to_caption"), dict):
+                    edges = node["edge_media_to_caption"].get("edges") or []
+                    if edges and isinstance(edges[0], dict):
+                        caption_text = str((edges[0].get("node") or {}).get("text") or "").strip()
+
+                ts = node.get("taken_at") or node.get("taken_at_timestamp") or obj.get("reposted_at") or int(time.time())
+                try:
+                    ts_int = int(ts)
+                except Exception:
+                    ts_int = int(time.time())
+
+                media_id = str(node.get("pk") or node.get("id") or code)
+                out.append({
+                    "original_shortcode": code,
+                    "original_media_id": media_id,
+                    "original_author_username": author_user,
+                    "original_author_full_name": author_name,
+                    "media_type": mtype,
+                    "caption": caption_text[:2000],
+                    "thumbnail_url": thumb,
+                    "reposted_at": ts_int,
+                    "is_own_post": bool(author_user and author_user == target_username.lower()),
+                })
+
+    for val in obj.values():
+        if isinstance(val, (dict, list)):
+            _extract_reposts_from_obj(val, target_username, out, seen)
+
+
+def action_fetch_reposts(target: str, session_path: Optional[str], limit: int = 60):
+    """Metadata-only indexer for https://www.instagram.com/<target>/reposts/ (ZERO media downloads)."""
+    import re
+    import urllib.request
+
+    clean_target = target.strip().lstrip("@").lower()
+    cookies = {}
+    if session_path and os.path.exists(session_path):
+        try:
+            with open(session_path, "r", encoding="utf-8", errors="ignore") as f:
+                cookies = parse_cookie_text(f.read())
+        except Exception:
+            cookies = {}
+
+    cookie_header = "; ".join(f"{k}={v}" for k, v in cookies.items() if k and v)
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "X-IG-App-ID": "936619743392459",
+    }
+    if cookie_header:
+        headers["Cookie"] = cookie_header
+    if cookies.get("csrftoken"):
+        headers["X-CSRFToken"] = cookies["csrftoken"]
+
+    items = []
+    seen = set()
+    authoritative = False
+    is_private = False
+
+    try:
+        url = f"https://www.instagram.com/{clean_target}/reposts/"
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=18) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
+
+        lower_html = html.lower()
+        if "this account is private" in lower_html or '"is_private":true' in lower_html:
+            if '"followed_by_viewer":true' not in lower_html:
+                is_private = True
+
+        # Extract embedded JSON script payloads (Relay/GraphQL/SSR)
+        for script_body in re.findall(r'<script[^>]*type="application/json"[^>]*>(.*?)</script>', html, re.S):
+            if "repost" not in script_body.lower() and "shortcode" not in script_body.lower() and '"code":' not in script_body:
+                continue
+            try:
+                parsed = json.loads(script_body)
+                _extract_reposts_from_obj(parsed, clean_target, items, seen)
+            except Exception:
+                continue
+
+        # Lightweight anchor fallback for /p/CODE or /reel/CODE when JSON is omitted
+        if not items and not is_private:
+            for kind, code in re.findall(r'/(p|reel|tv)/([A-Za-z0-9_-]{6,20})/?', html):
+                if code in seen:
+                    continue
+                seen.add(code)
+                items.append({
+                    "original_shortcode": code,
+                    "original_media_id": code,
+                    "original_author_username": "",
+                    "original_author_full_name": "",
+                    "media_type": "reel" if kind == "reel" else "image",
+                    "caption": "",
+                    "thumbnail_url": "",
+                    "reposted_at": int(time.time()),
+                    "is_own_post": False,
+                })
+                if len(items) >= limit:
+                    break
+
+        if not is_private and ("/reposts/" in lower_html or items or "no reposts" in lower_html):
+            authoritative = True
+
+        print(json.dumps({
+            "status": "ok",
+            "target": clean_target,
+            "is_private": is_private,
+            "authoritative": authoritative,
+            "items": items[:limit],
+            "count": min(len(items), limit),
+        }))
+    except Exception as e:
+        print(json.dumps({
+            "status": "error",
+            "target": clean_target,
+            "is_private": is_private,
+            "authoritative": False,
+            "items": [],
+            "count": 0,
+            "message": str(e),
+        }))
+
+
+def action_resolve_repost_media(
+    shortcode: str,
+    media_type: str,
+    session_path: Optional[str],
+    cache_dir: str,
+    should_cache: bool,
+    quality: str = "BEST",
+):
+    """On-demand resolver for a single repost (invoked ONLY when user taps to open)."""
+    import urllib.request
+
+    safe_code = "".join(c for c in shortcode if c.isalnum() or c in ("-", "_"))
+    if not safe_code:
+        print(json.dumps({"status": "error", "error": "Invalid shortcode"}))
+        return
+
+    media_url = ""
+    resolved_type = media_type or "image"
+    author_username = ""
+    caption = ""
+    thumb_url = ""
+
+    # 1. Try Instaloader shortcode lookup for clean CDN URL + author metadata
+    try:
+        client = InstagramClient(session_path)
+        post = instaloader.Post.from_shortcode(client.il.context, safe_code)
+        author_username = str(post.owner_username or "").strip().lower()
+        caption = str(post.caption or "").strip()[:2000]
+        thumb_url = str(post.url or "").strip()
+        if post.is_video and post.video_url:
+            media_url = str(post.video_url)
+            resolved_type = "reel" if media_type == "reel" else "video"
+        else:
+            media_url = str(post.url or "")
+            resolved_type = "image"
+    except Exception:
+        pass
+
+    # 2. If caching enabled, download into archives/_repost_cache/
+    os.makedirs(cache_dir, exist_ok=True)
+    is_vid = resolved_type in ("video", "reel")
+    ext = "mp4" if is_vid else "jpg"
+    local_path = os.path.join(cache_dir, f"{safe_code}.{ext}")
+    rel_cache_path = f"archives/_repost_cache/{safe_code}.{ext}"
+    file_size = 0
+
+    if should_cache:
+        if os.path.exists(local_path) and os.path.getsize(local_path) > 1024:
+            file_size = os.path.getsize(local_path)
+        elif media_url:
+            try:
+                req = urllib.request.Request(
+                    media_url,
+                    headers={"User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36"},
+                )
+                with urllib.request.urlopen(req, timeout=30) as resp, open(local_path, "wb") as out_f:
+                    out_f.write(resp.read())
+                if os.path.exists(local_path) and os.path.getsize(local_path) > 512:
+                    file_size = os.path.getsize(local_path)
+                else:
+                    try:
+                        os.remove(local_path)
+                    except OSError:
+                        pass
+            except Exception:
+                pass
+
+        # yt-dlp fallback for videos/reels when direct CDN URL wasn't obtained
+        if file_size == 0 and is_vid:
+            try:
+                import subprocess
+                post_url = f"https://www.instagram.com/reel/{safe_code}/" if resolved_type == "reel" else f"https://www.instagram.com/p/{safe_code}/"
+                cmd = ["yt-dlp", "-f", "best[ext=mp4]/best", "-o", local_path, "--no-playlist", "--quiet", post_url]
+                res = subprocess.run(cmd, timeout=45, capture_output=True)
+                if res.returncode == 0 and os.path.exists(local_path) and os.path.getsize(local_path) > 1024:
+                    file_size = os.path.getsize(local_path)
+            except Exception:
+                pass
+
+    if file_size > 0:
+        print(json.dumps({
+            "status": "ok",
+            "cached": True,
+            "relative_cache_path": rel_cache_path,
+            "media_url": media_url,
+            "media_type": resolved_type,
+            "file_size_bytes": file_size,
+            "author_username": author_username,
+            "caption": caption,
+            "thumbnail_url": thumb_url,
+        }))
+    elif media_url:
+        print(json.dumps({
+            "status": "ok",
+            "cached": False,
+            "relative_cache_path": None,
+            "media_url": media_url,
+            "media_type": resolved_type,
+            "file_size_bytes": 0,
+            "author_username": author_username,
+            "caption": caption,
+            "thumbnail_url": thumb_url,
+        }))
+    else:
+        print(json.dumps({
+            "status": "error",
+            "cached": False,
+            "error": "Could not resolve repost media from Instagram",
+        }))
+
+
 def main():
     parser = argparse.ArgumentParser(description="Instalogger Python Scraping & Archival Worker")
     subparsers = parser.add_subparsers(dest="action", required=True)
@@ -859,6 +1141,19 @@ def main():
     p_com.add_argument("--session", default=None, help="Session file path")
     p_com.add_argument("--limit", type=int, default=200, help="Max comments")
 
+    p_rep = subparsers.add_parser("fetch_reposts")
+    p_rep.add_argument("--target", required=True, help="Target username")
+    p_rep.add_argument("--session", default=None, help="Session file path")
+    p_rep.add_argument("--limit", type=int, default=60, help="Max reposts")
+
+    p_rep_res = subparsers.add_parser("resolve_repost_media")
+    p_rep_res.add_argument("--shortcode", required=True, help="Original post/reel shortcode")
+    p_rep_res.add_argument("--media-type", default="image", help="Media type hint")
+    p_rep_res.add_argument("--session", default=None, help="Session file path")
+    p_rep_res.add_argument("--cache-dir", default="archives/_repost_cache", help="Repost cache directory")
+    p_rep_res.add_argument("--should-cache", default="true", help="Whether to save into repost cache")
+    p_rep_res.add_argument("--quality", default="BEST", help="Video quality preset")
+
     args = parser.parse_args()
 
     if args.action == "check_profile":
@@ -895,6 +1190,17 @@ def main():
         action_fetch_relationships(args.target, args.target_id, args.session, args.limit)
     elif args.action == "fetch_comments":
         action_fetch_comments(args.shortcode, args.session, args.limit)
+    elif args.action == "fetch_reposts":
+        action_fetch_reposts(args.target, args.session, args.limit)
+    elif args.action == "resolve_repost_media":
+        action_resolve_repost_media(
+            shortcode=args.shortcode,
+            media_type=args.media_type,
+            session_path=args.session,
+            cache_dir=args.cache_dir,
+            should_cache=str(args.should_cache).lower() != "false",
+            quality=args.quality,
+        )
 
 
 if __name__ == "__main__":
