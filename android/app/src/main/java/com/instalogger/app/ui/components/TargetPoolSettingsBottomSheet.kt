@@ -366,14 +366,17 @@ fun TargetPoolSettingsBottomSheet(
                             TargetPoolOverride.AUTO_ADAPTIVE to stringResource(R.string.pool_mode_auto)
                         )
                         modeOptions.forEach { (override, label) ->
+                            val isSelected = selectedOverride == override
                             FilterChip(
-                                selected = selectedOverride == override,
+                                selected = isSelected,
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     selectedOverride = override
                                     persistConfig(override = override)
                                 },
-                                label = { Text(label, maxLines = 1) }
+                                label = { Text(label, maxLines = 1, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium) },
+                                colors = poolBlueChipColors(),
+                                border = poolBlueChipBorder(isSelected)
                             )
                         }
                     }
@@ -391,13 +394,16 @@ fun TargetPoolSettingsBottomSheet(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 listOf(10L, 50L, 100L, 250L, 500L, 1000L).forEach { preset ->
+                                    val isSelected = customThresholdText.toLongOrNull() == preset
                                     FilterChip(
-                                        selected = customThresholdText.toLongOrNull() == preset,
+                                        selected = isSelected,
                                         onClick = {
                                             customThresholdText = preset.toString()
                                             persistConfig(fixedText = customThresholdText)
                                         },
-                                        label = { Text("±$preset") }
+                                        label = { Text("±$preset", fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium) },
+                                        colors = poolBlueChipColors(),
+                                        border = poolBlueChipBorder(isSelected)
                                     )
                                 }
                             }
@@ -431,13 +437,16 @@ fun TargetPoolSettingsBottomSheet(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 listOf(0.1, 0.5, 1.0, 2.0, 5.0).forEach { pct ->
+                                    val isSelected = customPercentText.replace(',', '.').toDoubleOrNull() == pct
                                     FilterChip(
-                                        selected = customPercentText.replace(',', '.').toDoubleOrNull() == pct,
+                                        selected = isSelected,
                                         onClick = {
                                             customPercentText = pct.toString()
                                             persistConfig(percentText = customPercentText)
                                         },
-                                        label = { Text("$pct%") }
+                                        label = { Text("$pct%", fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium) },
+                                        colors = poolBlueChipColors(),
+                                        border = poolBlueChipBorder(isSelected)
                                     )
                                 }
                             }
@@ -501,13 +510,16 @@ fun TargetPoolSettingsBottomSheet(
                             1440 to "24h"
                         )
                         digestOptions.forEach { (mins, label) ->
+                            val isSelected = customDigest == mins
                             FilterChip(
-                                selected = customDigest == mins,
+                                selected = isSelected,
                                 onClick = {
                                     customDigest = mins
                                     persistConfig(digest = mins)
                                 },
-                                label = { Text(label) }
+                                label = { Text(label, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium) },
+                                colors = poolBlueChipColors(),
+                                border = poolBlueChipBorder(isSelected)
                             )
                         }
                     }
@@ -532,13 +544,16 @@ fun TargetPoolSettingsBottomSheet(
                             60 to "1h"
                         )
                         cooldownOptions.forEach { (mins, label) ->
+                            val isSelected = customCooldown == mins
                             FilterChip(
-                                selected = customCooldown == mins,
+                                selected = isSelected,
                                 onClick = {
                                     customCooldown = mins
                                     persistConfig(cooldown = mins)
                                 },
-                                label = { Text(label) }
+                                label = { Text(label, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium) },
+                                colors = poolBlueChipColors(),
+                                border = poolBlueChipBorder(isSelected)
                             )
                         }
                     }
@@ -560,13 +575,16 @@ fun TargetPoolSettingsBottomSheet(
                             1 to stringResource(R.string.pool_option_on)
                         )
                         followingChoices.forEach { (flag, label) ->
+                            val isSelected = applyFollowing == flag
                             FilterChip(
-                                selected = applyFollowing == flag,
+                                selected = isSelected,
                                 onClick = {
                                     applyFollowing = flag
                                     persistConfig(following = flag)
                                 },
-                                label = { Text(label) }
+                                label = { Text(label, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium) },
+                                colors = poolBlueChipColors(),
+                                border = poolBlueChipBorder(isSelected)
                             )
                         }
                     }
@@ -576,6 +594,24 @@ fun TargetPoolSettingsBottomSheet(
         }
     }
 }
+
+@Composable
+private fun poolBlueChipColors() = FilterChipDefaults.filterChipColors(
+    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    selectedContainerColor = AccentBlue.copy(alpha = 0.14f),
+    selectedLabelColor = AccentBlue,
+    selectedLeadingIconColor = AccentBlue
+)
+
+@Composable
+private fun poolBlueChipBorder(selected: Boolean) = FilterChipDefaults.filterChipBorder(
+    enabled = true,
+    selected = selected,
+    borderColor = MaterialTheme.colorScheme.outlineVariant,
+    selectedBorderColor = AccentBlue,
+    borderWidth = 0.75.dp,
+    selectedBorderWidth = 1.5.dp
+)
 
 private fun formatMinutesLabel(context: android.content.Context, minutes: Int): String {
     return when {

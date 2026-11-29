@@ -226,10 +226,10 @@ private fun RepostFilterChip(
             .bouncyClickable(pressScale = 0.94f, onClick = onClick)
             .testTag(testTag),
         shape = CircleShape,
-        color = if (selected) AccentBlue.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = if (selected) AccentBlue.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
         border = BorderStroke(
-            width = 1.dp,
-            color = if (selected) AccentBlue.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            width = if (selected) 1.5.dp else 0.75.dp,
+            color = if (selected) AccentBlue else MaterialTheme.colorScheme.outlineVariant
         )
     ) {
         Box(

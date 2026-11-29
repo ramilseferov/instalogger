@@ -34,7 +34,7 @@ export function SegmentedControl<T extends string>({
     >
       <div
         aria-hidden="true"
-        className="absolute top-1 bottom-1 left-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] pointer-events-none"
+        className="absolute top-1 bottom-1 left-1 rounded-lg bg-[var(--accent-soft)] border-[1.5px] border-[#0C7FF2] shadow-[0_1px_2px_rgba(12,127,242,0.12)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] pointer-events-none"
         style={{
           width: `calc((100% - 8px) / ${count})`,
           transform: `translate3d(${activeIdx * 100}%, 0, 0)`,
@@ -49,10 +49,10 @@ export function SegmentedControl<T extends string>({
             role="tab"
             aria-selected={selected}
             onClick={() => onChange(opt.value)}
-            className={`relative z-10 flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium transition-colors duration-150 ${
+            className={`relative z-10 flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg text-xs transition-colors duration-150 ${
               selected
-                ? 'text-[var(--text-primary)]'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+                ? 'font-semibold text-[#0C7FF2] dark:text-[#58A6FF]'
+                : 'font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
             }`}
           >
             {opt.icon && <span className="shrink-0">{opt.icon}</span>}

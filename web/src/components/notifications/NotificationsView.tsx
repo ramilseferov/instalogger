@@ -102,10 +102,10 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
               key={f}
               type="button"
               onClick={() => setFilter(f)}
-              className={`h-8 px-3 rounded-lg text-xs font-medium border ${
+              className={`h-8 px-3 rounded-lg text-xs transition-colors duration-150 ${
                 filter === f
-                  ? 'bg-[#0C7FF2] text-white border-[#0C7FF2]'
-                  : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
+                  ? 'bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF] border-[1.5px] border-[#0C7FF2] font-semibold'
+                  : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-medium hover:border-[var(--border-strong)]'
               }`}
             >
               {f === 'all' ? `${t.all} (${items.length})` : `${t.notifications_unread} (${unreadCount})`}

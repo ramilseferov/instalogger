@@ -135,10 +135,10 @@ export const RepostsGallery: React.FC<RepostsGalleryProps> = ({
                 key={key}
                 type="button"
                 onClick={() => setFilter(key)}
-                className={`h-8 px-3 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 border transition-colors duration-150 ${
+                className={`h-8 px-3 rounded-xl text-xs inline-flex items-center gap-1.5 transition-colors duration-150 ${
                   active
-                    ? 'bg-[var(--accent-soft)] border-[#0C7FF2] text-[#0C7FF2] dark:text-[#58A6FF]'
-                    : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+                    ? 'bg-[var(--accent-soft)] border-[1.5px] border-[#0C7FF2] text-[#0C7FF2] dark:text-[#58A6FF] font-semibold'
+                    : 'bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] font-medium'
                 }`}
               >
                 <span>{label}</span>

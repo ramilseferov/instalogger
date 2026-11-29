@@ -514,7 +514,8 @@ fun PostCommentsBottomSheet(
                                 text = stringResource(
                                     if (expandAllThreads) R.string.comments_collapse_all else R.string.comments_expand_all
                                 ),
-                                style = MaterialTheme.typography.labelSmall
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (expandAllThreads) FontWeight.Bold else FontWeight.Medium
                             )
                         },
                         leadingIcon = {
@@ -523,7 +524,9 @@ fun PostCommentsBottomSheet(
                                 contentDescription = null,
                                 modifier = Modifier.size(14.dp)
                             )
-                        }
+                        },
+                        colors = commentBlueChipColors(),
+                        border = commentBlueChipBorder(expandAllThreads)
                     )
                 }
             }
@@ -1001,6 +1004,24 @@ private fun CommentStatPill(label: String, color: Color) {
 }
 
 @Composable
+private fun commentBlueChipColors() = FilterChipDefaults.filterChipColors(
+    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    selectedContainerColor = AccentBlue.copy(alpha = 0.14f),
+    selectedLabelColor = AccentBlue,
+    selectedLeadingIconColor = AccentBlue
+)
+
+@Composable
+private fun commentBlueChipBorder(selected: Boolean) = FilterChipDefaults.filterChipBorder(
+    enabled = true,
+    selected = selected,
+    borderColor = MaterialTheme.colorScheme.outlineVariant,
+    selectedBorderColor = AccentBlue,
+    borderWidth = 0.75.dp,
+    selectedBorderWidth = 1.5.dp
+)
+
+@Composable
 private fun SortChipItem(
     label: String,
     selected: Boolean,
@@ -1018,7 +1039,9 @@ private fun SortChipItem(
         },
         leadingIcon = if (selected) {
             { Icon(Icons.Default.SwapVert, contentDescription = null, modifier = Modifier.size(14.dp)) }
-        } else null
+        } else null,
+        colors = commentBlueChipColors(),
+        border = commentBlueChipBorder(selected)
     )
 }
 
@@ -1037,7 +1060,9 @@ private fun FilterChipItem(
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
             )
-        }
+        },
+        colors = commentBlueChipColors(),
+        border = commentBlueChipBorder(selected)
     )
 }
 
@@ -1068,12 +1093,16 @@ private fun CommentExportDialog(
                         FilterChip(
                             selected = !exportFilteredOnly,
                             onClick = { exportFilteredOnly = false },
-                            label = { Text(stringResource(R.string.comments_export_scope_all, totalCount), fontSize = 11.sp) }
+                            label = { Text(stringResource(R.string.comments_export_scope_all, totalCount), fontSize = 11.sp) },
+                            colors = commentBlueChipColors(),
+                            border = commentBlueChipBorder(!exportFilteredOnly)
                         )
                         FilterChip(
                             selected = exportFilteredOnly,
                             onClick = { exportFilteredOnly = true },
-                            label = { Text(stringResource(R.string.comments_export_scope_filtered, filteredCount), fontSize = 11.sp) }
+                            label = { Text(stringResource(R.string.comments_export_scope_filtered, filteredCount), fontSize = 11.sp) },
+                            colors = commentBlueChipColors(),
+                            border = commentBlueChipBorder(exportFilteredOnly)
                         )
                     }
                 }

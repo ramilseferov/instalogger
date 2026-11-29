@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import com.instalogger.app.Screen
 import com.instalogger.app.ui.animation.MotionSpecs
 import com.instalogger.app.ui.animation.bouncyClickable
+import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.ShapeTokens
 
 private val DockPillSpring = spring<Float>(
@@ -93,10 +94,10 @@ fun AnimatedBottomBar(
                         }
                         .padding(horizontal = 3.dp, vertical = 3.dp)
                         .clip(pillShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
+                        .background(AccentBlue.copy(alpha = 0.14f))
                         .border(
-                            0.75.dp,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                            1.5.dp,
+                            AccentBlue,
                             pillShape
                         )
                 )
@@ -120,7 +121,7 @@ fun AnimatedBottomBar(
                         )
 
                         val contentColorState = animateColorAsState(
-                            targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            targetValue = if (isSelected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
                             animationSpec = tween(200),
                             label = "nav_content_color"
                         )

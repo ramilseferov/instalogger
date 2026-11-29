@@ -330,7 +330,7 @@ fun DeveloperLogsScreen(
                                 label = "log_chip_bg_${lvl?.code ?: "ALL"}"
                             )
                             val chipBorder by animateColorAsState(
-                                targetValue = if (active) accent.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant,
+                                targetValue = if (active) accent else MaterialTheme.colorScheme.outlineVariant,
                                 animationSpec = tween(180, easing = FastOutSlowInEasing),
                                 label = "log_chip_bdr_${lvl?.code ?: "ALL"}"
                             )
@@ -343,7 +343,7 @@ fun DeveloperLogsScreen(
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = chipBg,
-                                border = BorderStroke(if (active) 1.dp else 0.75.dp, chipBorder),
+                                border = BorderStroke(if (active) 1.5.dp else 0.75.dp, chipBorder),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
                                     .bouncyClickable(pressScale = 0.94f) { selectedLevel = lvl }

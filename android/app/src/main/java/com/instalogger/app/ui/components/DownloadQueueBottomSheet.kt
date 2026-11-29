@@ -1268,8 +1268,17 @@ private fun QueueFilterChip(
             )
         },
         colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = accentColor.copy(alpha = 0.16f),
-            selectedLabelColor = accentColor
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            selectedContainerColor = AccentBlue.copy(alpha = 0.14f),
+            selectedLabelColor = AccentBlue
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = selected,
+            borderColor = MaterialTheme.colorScheme.outlineVariant,
+            selectedBorderColor = AccentBlue,
+            borderWidth = 0.75.dp,
+            selectedBorderWidth = 1.5.dp
         )
     )
 }
