@@ -222,7 +222,7 @@ fun NotificationCenterScreen(
                 filterOptions.forEach { (filter, label) ->
                     val isSelected = selectedFilter == filter
                     val chipBg by animateColorAsState(
-                        targetValue = if (isSelected) AccentBlue.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        targetValue = if (isSelected) AccentBlue.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
                         animationSpec = tween(200),
                         label = "filter_bg"
                     )
@@ -240,7 +240,7 @@ fun NotificationCenterScreen(
                         modifier = Modifier
                             .clip(chipShape)
                             .background(chipBg)
-                            .border(if (isSelected) 1.25.dp else 0.75.dp, chipBorder, chipShape)
+                            .border(if (isSelected) 1.5.dp else 0.75.dp, chipBorder, chipShape)
                             .bouncyClickable(pressScale = 0.94f) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 selectedFilter = filter

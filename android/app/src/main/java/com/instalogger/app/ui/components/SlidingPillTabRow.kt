@@ -128,10 +128,10 @@ fun SlidingPillTabRow(
                                 translationX = indicatorAnim.value * slotWidthPx
                             }
                             .clip(pillShape)
-                            .background(MaterialTheme.colorScheme.surface)
+                            .background(AccentBlue.copy(alpha = 0.14f))
                             .border(
-                                ShapeTokens.BorderSubtle,
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f),
+                                1.5.dp,
+                                AccentBlue,
                                 pillShape
                             )
                     )
@@ -141,7 +141,7 @@ fun SlidingPillTabRow(
                         tabs.forEachIndexed { index, tab ->
                             val isSelected = safeIndex == index
                             val contentColorState = animateColorAsState(
-                                targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                targetValue = if (isSelected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
                                 animationSpec = tween(200, easing = FastOutSlowInEasing),
                                 label = "tab_content_color_$index"
                             )
@@ -255,8 +255,8 @@ fun AnimatedSegmentedSelector(
                         translationX = indicatorAnim.value * slotWidthPx
                     }
                     .clip(thumbShape)
-                    .background(accentColor.copy(alpha = 0.16f))
-                    .border(1.dp, accentColor.copy(alpha = 0.65f), thumbShape)
+                    .background(accentColor.copy(alpha = 0.14f))
+                    .border(1.5.dp, accentColor, thumbShape)
             )
 
             val baseTextStyle = MaterialTheme.typography.labelMedium

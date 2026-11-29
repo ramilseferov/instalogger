@@ -261,10 +261,10 @@ export const FollowersModal: React.FC<FollowersModalProps> = ({
                     key={ev}
                     type="button"
                     onClick={() => setAuditFilter(ev)}
-                    className={`h-8 px-2.5 rounded-lg text-xs font-medium border transition-colors duration-150 ${
+                    className={`h-8 px-2.5 rounded-lg text-xs transition-colors duration-150 ${
                       active
-                        ? 'bg-[#0C7FF2] text-white border-[#0C7FF2]'
-                        : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
+                        ? 'bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF] border-[1.5px] border-[#0C7FF2] font-semibold'
+                        : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-medium hover:border-[var(--border-strong)]'
                     }`}
                   >
                     {label} <span className="tabular-nums opacity-80">({count})</span>

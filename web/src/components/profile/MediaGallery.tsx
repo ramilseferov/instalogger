@@ -128,10 +128,10 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`h-8 px-3 rounded-lg text-xs font-medium whitespace-nowrap border transition-colors duration-150 ${
+              className={`h-8 px-3 rounded-lg text-xs whitespace-nowrap transition-colors duration-150 ${
                 selected
-                  ? 'bg-[#0C7FF2] text-white border-[#0C7FF2]'
-                  : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
+                  ? 'bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF] border-[1.5px] border-[#0C7FF2] font-semibold'
+                  : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] font-medium'
               }`}
             >
               {tab.label} <span className="tabular-nums opacity-80">({tab.count})</span>

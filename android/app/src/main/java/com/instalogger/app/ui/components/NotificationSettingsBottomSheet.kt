@@ -1076,7 +1076,7 @@ private fun SelectableOptionChip(
     modifier: Modifier = Modifier
 ) {
     val bg by animateColorAsState(
-        targetValue = if (selected) AccentBlue.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+        targetValue = if (selected) AccentBlue.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
         animationSpec = tween(180),
         label = "chip_bg"
     )
@@ -1091,7 +1091,7 @@ private fun SelectableOptionChip(
             .heightIn(min = 36.dp)
             .clip(shape)
             .background(bg)
-            .border(if (selected) 1.25.dp else 0.75.dp, border, shape)
+            .border(if (selected) 1.5.dp else 0.75.dp, border, shape)
             .bouncyClickable(pressScale = 0.94f, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center
