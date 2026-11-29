@@ -168,7 +168,9 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
       case 'story_added':
       case 'story_vanished':
       case 'highlight_added':
-      case 'highlight_vanished': {
+      case 'highlight_vanished':
+      case 'repost_added':
+      case 'repost_vanished': {
         const isVanished = log.event_type.endsWith('vanished');
         const label =
           log.event_type === 'story_added'
@@ -177,7 +179,11 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
             ? t.event_story_vanished
             : log.event_type === 'highlight_added'
             ? t.event_highlight_added
-            : t.event_highlight_vanished;
+            : log.event_type === 'highlight_vanished'
+            ? t.event_highlight_vanished
+            : log.event_type === 'repost_added'
+            ? t.event_repost_added
+            : t.event_repost_vanished;
         return (
           <div
             className={`rounded-xl border p-3 text-xs space-y-1 ${
@@ -193,7 +199,9 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
             >
               {label}
             </div>
-            {log.new_value && <p className="text-[var(--text-secondary)]">{log.new_value}</p>}
+            {(log.new_value || log.old_value) && (
+              <p className="text-[var(--text-secondary)]">{log.new_value || log.old_value}</p>
+            )}
           </div>
         );
       }

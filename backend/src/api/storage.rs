@@ -63,6 +63,7 @@ pub async fn get_storage_overview(State(state): State<Arc<AppState>>) -> impl In
     let mut per_target = Vec::new();
     let mut archives_total_bytes = 0u64;
     let mut known_dirs = HashSet::new();
+    known_dirs.insert("_repost_cache".to_string());
 
     for t in &targets {
         let safe_id = t.id.replace('/', "").replace('\\', "").replace("..", "");
@@ -149,10 +150,11 @@ pub async fn cleanup_storage(
         }
         "orphans" => {
             let targets = state.db.list_targets().unwrap_or_default();
-            let known: HashSet<String> = targets
+            let mut known: HashSet<String> = targets
                 .iter()
                 .map(|t| t.id.replace('/', "").replace('\\', "").replace("..", ""))
                 .collect();
+            known.insert("_repost_cache".to_string());
             let mut removed = 0usize;
             if let Ok(entries) = std::fs::read_dir("archives") {
                 for entry in entries.flatten() {

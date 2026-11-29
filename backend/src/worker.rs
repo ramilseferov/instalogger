@@ -97,6 +97,65 @@ pub struct RelationshipsResult {
     pub message: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FetchedRepostItem {
+    pub original_shortcode: String,
+    #[serde(default)]
+    pub original_media_id: Option<String>,
+    #[serde(default)]
+    pub original_author_username: String,
+    #[serde(default)]
+    pub original_author_full_name: String,
+    #[serde(default)]
+    pub media_type: String,
+    #[serde(default)]
+    pub caption: String,
+    #[serde(default)]
+    pub thumbnail_url: String,
+    #[serde(default)]
+    pub reposted_at: i64,
+    #[serde(default)]
+    pub is_own_post: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FetchRepostsResult {
+    pub status: String,
+    #[serde(default)]
+    pub is_private: bool,
+    #[serde(default)]
+    pub authoritative: bool,
+    #[serde(default)]
+    pub items: Vec<FetchedRepostItem>,
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolveRepostMediaResult {
+    pub status: String,
+    #[serde(default)]
+    pub cached: bool,
+    #[serde(default)]
+    pub relative_cache_path: Option<String>,
+    #[serde(default)]
+    pub media_url: Option<String>,
+    #[serde(default)]
+    pub media_type: Option<String>,
+    #[serde(default)]
+    pub file_size_bytes: i64,
+    #[serde(default)]
+    pub author_username: Option<String>,
+    #[serde(default)]
+    pub caption: Option<String>,
+    #[serde(default)]
+    pub thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct WorkerBridge {
     pub python_bin: String,
@@ -376,5 +435,78 @@ impl WorkerBridge {
             parsed.get("comments").cloned().unwrap_or_else(|| serde_json::json!([])),
         )?;
         Ok(comments)
+    }
+
+    pub async fn fetch_reposts(
+        &self,
+        target: &str,
+        session_path: Option<&str>,
+        limit: usize,
+    ) -> Result<FetchRepostsResult> {
+        let mut cmd = Command::new(&self.python_bin);
+        cmd.arg(&self.script_path)
+            .arg("fetch_reposts")
+            .arg("--target")
+            .arg(target)
+            .arg("--limit")
+            .arg(limit.to_string());
+        if let Some(sess) = session_path {
+            cmd.arg("--session").arg(sess);
+        }
+        let output = cmd.output().await?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let last_line = stdout.lines().rev().find(|l| l.trim().starts_with('{')).unwrap_or("");
+        if !output.status.success() || last_line.is_empty() {
+            return Err(anyhow!(
+                "Worker fetch_reposts failed (exit {:?}): {}",
+                output.status.code(),
+                stderr.trim()
+            ));
+        }
+        let parsed: FetchRepostsResult = serde_json::from_str(last_line)
+            .map_err(|e| anyhow!("Invalid fetch_reposts JSON: {}", e))?;
+        Ok(parsed)
+    }
+
+    pub async fn resolve_repost_media(
+        &self,
+        shortcode: &str,
+        media_type: &str,
+        session_path: Option<&str>,
+        cache_dir: &str,
+        should_cache: bool,
+        quality: &str,
+    ) -> Result<ResolveRepostMediaResult> {
+        let mut cmd = Command::new(&self.python_bin);
+        cmd.arg(&self.script_path)
+            .arg("resolve_repost_media")
+            .arg("--shortcode")
+            .arg(shortcode)
+            .arg("--media-type")
+            .arg(media_type)
+            .arg("--cache-dir")
+            .arg(cache_dir)
+            .arg("--should-cache")
+            .arg(if should_cache { "true" } else { "false" })
+            .arg("--quality")
+            .arg(quality);
+        if let Some(sess) = session_path {
+            cmd.arg("--session").arg(sess);
+        }
+        let output = cmd.output().await?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let last_line = stdout.lines().rev().find(|l| l.trim().starts_with('{')).unwrap_or("");
+        if !output.status.success() || last_line.is_empty() {
+            return Err(anyhow!(
+                "Worker resolve_repost_media failed (exit {:?}): {}",
+                output.status.code(),
+                stderr.trim()
+            ));
+        }
+        let parsed: ResolveRepostMediaResult = serde_json::from_str(last_line)
+            .map_err(|e| anyhow!("Invalid resolve_repost_media JSON: {}", e))?;
+        Ok(parsed)
     }
 }

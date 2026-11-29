@@ -59,7 +59,12 @@ class ProfileInspector(
     private val _commentSyncProgress = kotlinx.coroutines.flow.MutableStateFlow<Map<String, Int>>(emptyMap())
     val commentSyncProgress: kotlinx.coroutines.flow.StateFlow<Map<String, Int>> = _commentSyncProgress
 
+    private val _repostSyncState = kotlinx.coroutines.flow.MutableStateFlow<Map<String, PostSyncStatus>>(emptyMap())
+    val repostSyncState: kotlinx.coroutines.flow.StateFlow<Map<String, PostSyncStatus>> = _repostSyncState
+
     private val commentSyncMutexMap = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+    private val repostSyncMutexMap = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+    private val lastRepostsCheckMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
@@ -838,8 +843,20 @@ class ProfileInspector(
                 storyGrew = storyGrew,
                 followedByViewer = snapshot.followedByViewer
             )
+            // 9. Privacy-aware metadata-only Reposts auto-indexing (triggers immediately when account opens!)
+            if (settingsManager.repostsEnabled.value) {
+                val lastRepostAt = lastRepostsCheckMs[cleanUser] ?: 0L
+                val existingRepostsCount = database.repostDao().getTotalCountForUser(cleanUser)
+                val repostsDue = wasPrivateToPublic ||
+                    existingRepostsCount == 0 ||
+                    (now - lastRepostAt >= REPOSTS_REFRESH_INTERVAL_MS)
+                if (repostsDue) {
+                    syncRepostsForTarget(cleanUser, force = wasPrivateToPublic)
+                }
+            }
         } else {
             _postSyncState.value = _postSyncState.value + (cleanUser to PostSyncStatus.REQUIRES_SESSION)
+            _repostSyncState.value = _repostSyncState.value + (cleanUser to PostSyncStatus.REQUIRES_SESSION)
         }
 
         Result.success(updatedTarget)
@@ -1229,6 +1246,7 @@ class ProfileInspector(
             database.highlightDao().deleteHighlightsForUser(cleanUser)
             database.highlightDao().deleteMediaForUser(cleanUser)
             database.postDao().deletePostsForUser(cleanUser)
+            database.repostDao().deleteForUser(cleanUser)
             database.followerAuditDao().deleteAuditsForTarget(cleanUser)
             database.followerHistoryDao().deleteHistoryForTarget(cleanUser)
             database.notificationDao().deleteNotificationsForTarget(cleanUser)
@@ -3031,11 +3049,197 @@ class ProfileInspector(
         )
     }
 
+    /**
+     * Metadata-only Reposts tab indexer.
+     * - Never downloads media payloads in background (zero bandwidth/storage waste).
+     * - Skips cleanly when account is private & inaccessible; auto-indexes when public/accessible.
+     * - On authoritative scans, marks removed reposts as `isVanished = true` and dispatches notifications.
+     */
+    suspend fun syncRepostsForTarget(
+        username: String,
+        force: Boolean = false
+    ): PostSyncStatus = withContext(Dispatchers.IO) {
+        val cleanUser = username.trim().trimStart('@').lowercase()
+        if (cleanUser.isBlank() || isTargetDeleted(cleanUser)) return@withContext PostSyncStatus.IDLE
+
+        val settings = getSettingsManager()
+        if (!settings.repostsEnabled.value && !force) return@withContext PostSyncStatus.IDLE
+
+        val mutex = repostSyncMutexMap.computeIfAbsent(cleanUser) { Mutex() }
+        if (!mutex.tryLock()) return@withContext (_repostSyncState.value[cleanUser] ?: PostSyncStatus.SYNCING)
+
+        try {
+            val target = database.targetDao().getTarget(cleanUser)
+            val cookie = sessionManager.getCookieString()
+            if (target != null && target.isPrivate && cookie.isNullOrBlank()) {
+                _repostSyncState.value = _repostSyncState.value + (cleanUser to PostSyncStatus.REQUIRES_SESSION)
+                return@withContext PostSyncStatus.REQUIRES_SESSION
+            }
+
+            _repostSyncState.value = _repostSyncState.value + (cleanUser to PostSyncStatus.SYNCING)
+            val now = System.currentTimeMillis()
+            lastRepostsCheckMs[cleanUser] = now
+
+            val result = instagramEngine.fetchUserRepostsDetailed(
+                userId = target?.instagramId,
+                username = cleanUser,
+                cookieString = cookie,
+                limit = 40
+            )
+
+            if (result.isPrivate || result.requiresSession) {
+                _repostSyncState.value = _repostSyncState.value + (cleanUser to PostSyncStatus.REQUIRES_SESSION)
+                return@withContext PostSyncStatus.REQUIRES_SESSION
+            }
+
+            val repostDao = database.repostDao()
+            val existingList = repostDao.getRepostsListForUser(cleanUser)
+            val existingByCode = existingList.associateBy { it.originalShortcode }
+            val wasInitialBaseline = existingList.isEmpty()
+            val seenCodes = HashSet<String>()
+            var newlyDiscoveredCount = 0
+
+            val toUpsert = mutableListOf<RepostEntity>()
+            for (item in result.items) {
+                val sc = item.shortcode.trim()
+                if (sc.isBlank() || !seenCodes.add(sc)) continue
+                val rowId = "${cleanUser}_$sc"
+                val prev = existingByCode[sc]
+                if (prev == null) {
+                    newlyDiscoveredCount++
+                    toUpsert.add(
+                        RepostEntity(
+                            id = rowId,
+                            targetUsername = cleanUser,
+                            originalShortcode = sc,
+                            originalMediaId = item.mediaId,
+                            originalAuthorUsername = item.originalAuthorUsername,
+                            originalAuthorFullName = item.originalAuthorFullName,
+                            originalAuthorAvatarUrl = item.originalAuthorAvatarUrl,
+                            mediaType = item.mediaType,
+                            caption = item.caption,
+                            thumbnailUrl = item.thumbnailUrl,
+                            videoUrl = item.videoUrl,
+                            repostedAt = item.repostedAt,
+                            firstSeenAt = now,
+                            lastSeenAt = now,
+                            isVanished = false,
+                            vanishedAt = null
+                        )
+                    )
+                    if (!wasInitialBaseline) {
+                        val authorLabel = item.originalAuthorUsername
+                            .takeIf { it.isNotBlank() }
+                            ?.let { "@$it" }
+                            ?: "/p/$sc"
+                        val title = LanguageManager.getString(context, R.string.notif_repost_added_title, cleanUser)
+                        val desc = LanguageManager.getString(context, R.string.notif_repost_added_desc, authorLabel)
+                        database.changeLogDao().insertLog(
+                            ChangeLogEntity(
+                                targetUsername = cleanUser,
+                                eventType = "repost_added",
+                                title = title,
+                                oldValue = sc,
+                                newValue = desc,
+                                timestamp = now
+                            )
+                        )
+                        if (settings.repostsNotifyNew.value) {
+                            dispatchAlert(cleanUser, "repost_added", title, desc, now)
+                        }
+                    }
+                } else {
+                    val wasVanished = prev.isVanished
+                    toUpsert.add(
+                        prev.copy(
+                            originalMediaId = prev.originalMediaId ?: item.mediaId,
+                            originalAuthorUsername = item.originalAuthorUsername.ifBlank { prev.originalAuthorUsername },
+                            originalAuthorFullName = item.originalAuthorFullName.ifBlank { prev.originalAuthorFullName },
+                            originalAuthorAvatarUrl = item.originalAuthorAvatarUrl ?: prev.originalAuthorAvatarUrl,
+                            mediaType = if (prev.mediaType == "image" && item.mediaType != "image") item.mediaType else prev.mediaType,
+                            caption = item.caption ?: prev.caption,
+                            thumbnailUrl = item.thumbnailUrl.ifBlank { prev.thumbnailUrl },
+                            videoUrl = item.videoUrl ?: prev.videoUrl,
+                            lastSeenAt = now,
+                            isVanished = false,
+                            vanishedAt = null
+                        )
+                    )
+                    if (wasVanished) {
+                        val authorLabel = prev.originalAuthorUsername
+                            .takeIf { it.isNotBlank() }
+                            ?.let { "@$it" }
+                            ?: "/p/$sc"
+                        val title = LanguageManager.getString(context, R.string.notif_repost_added_title, cleanUser)
+                        val desc = LanguageManager.getString(context, R.string.notif_repost_added_desc, authorLabel)
+                        database.changeLogDao().insertLog(
+                            ChangeLogEntity(
+                                targetUsername = cleanUser,
+                                eventType = "repost_added",
+                                title = title,
+                                oldValue = sc,
+                                newValue = desc,
+                                timestamp = now
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (toUpsert.isNotEmpty()) {
+                repostDao.upsertReposts(toUpsert)
+            }
+
+            // Authoritative unrepost / vanished detection (only when scan succeeded completely)
+            if (result.authoritative) {
+                val activeBefore = existingList.filter { !it.isVanished }
+                for (prev in activeBefore) {
+                    if (prev.originalShortcode !in seenCodes) {
+                        repostDao.markVanished(prev.id, now)
+                        val authorLabel = prev.originalAuthorUsername
+                            .takeIf { it.isNotBlank() }
+                            ?.let { "@$it" }
+                            ?: "/p/${prev.originalShortcode}"
+                        val title = LanguageManager.getString(context, R.string.notif_repost_vanished_title, cleanUser)
+                        val desc = LanguageManager.getString(context, R.string.notif_repost_vanished_desc, authorLabel)
+                        database.changeLogDao().insertLog(
+                            ChangeLogEntity(
+                                targetUsername = cleanUser,
+                                eventType = "repost_vanished",
+                                title = title,
+                                oldValue = prev.originalShortcode,
+                                newValue = desc,
+                                timestamp = now
+                            )
+                        )
+                        if (settings.repostsNotifyVanished.value) {
+                            dispatchAlert(cleanUser, "repost_vanished", title, desc, now)
+                        }
+                    }
+                }
+            }
+
+            AppLogger.i(
+                "ProfileInspector",
+                "Reposts indexed for @$cleanUser: found=${result.items.size}, new=$newlyDiscoveredCount, authoritative=${result.authoritative}"
+            )
+            _repostSyncState.value = _repostSyncState.value + (cleanUser to PostSyncStatus.COMPLETED)
+            PostSyncStatus.COMPLETED
+        } catch (e: Exception) {
+            AppLogger.w("ProfileInspector", "syncRepostsForTarget(@$cleanUser) failed: ${e.message}")
+            _repostSyncState.value = _repostSyncState.value + (cleanUser to PostSyncStatus.FAILED)
+            PostSyncStatus.FAILED
+        } finally {
+            mutex.unlock()
+        }
+    }
+
     companion object {
         private const val AVATAR_DHASH_THRESHOLD = 6
         private const val HIGHLIGHT_TRAY_REFRESH_INTERVAL_MS = 3L * 60L * 1000L
         private const val ACTIVE_STORY_REFRESH_INTERVAL_MS = 3L * 60L * 1000L
         private const val FRIENDSHIP_REFRESH_INTERVAL_MS = 15L * 60L * 1000L
+        private const val REPOSTS_REFRESH_INTERVAL_MS = 10L * 60L * 1000L
         private const val UNFOLLOWED_PRIVATE_COOLDOWN_MS = 30L * 60L * 1000L
         private const val MAX_VERIFY_CANDIDATES_PER_CYCLE = 20
         private const val PRIVATE_MISSING_CONFIRM_CHECKS = 2

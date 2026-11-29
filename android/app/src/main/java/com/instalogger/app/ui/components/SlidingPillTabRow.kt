@@ -9,8 +9,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.MaterialTheme
@@ -85,95 +87,118 @@ fun SlidingPillTabRow(
                 .height(42.dp)
         ) {
             val count = tabs.size
-            val slotWidth = maxWidth / count
-            val slotWidthPx = with(LocalDensity.current) { slotWidth.toPx() }.coerceAtLeast(1f)
+            val minScrollSlotWidth = 98.dp
+            val needsScroll = count >= 5 && (maxWidth / count) < 88.dp
+            val slotWidth = if (needsScroll) minScrollSlotWidth else (maxWidth / count)
+            val totalTrackWidth = if (needsScroll) slotWidth * count else maxWidth
+            val density = LocalDensity.current
+            val slotWidthPx = with(density) { slotWidth.toPx() }.coerceAtLeast(1f)
+            val viewportWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
             val indicatorAnim = remember { Animatable(safeIndex.toFloat()) }
+            val scrollState = rememberScrollState()
 
-            LaunchedEffect(safeIndex) {
+            LaunchedEffect(safeIndex, needsScroll, slotWidthPx, viewportWidthPx) {
+                if (needsScroll) {
+                    val targetCenter = (safeIndex + 0.5f) * slotWidthPx
+                    val targetScroll = (targetCenter - viewportWidthPx / 2f).toInt().coerceAtLeast(0)
+                    scrollState.animateScrollTo(targetScroll)
+                }
                 indicatorAnim.animateTo(
                     targetValue = safeIndex.toFloat(),
                     animationSpec = SlidingPillSpring
                 )
             }
 
-            // Draw-phase GPU sliding indicator: ZERO layout/recomposition passes per frame
             Box(
                 modifier = Modifier
-                    .width(slotWidth)
-                    .fillMaxHeight()
-                    .graphicsLayer {
-                        translationX = indicatorAnim.value * slotWidthPx
-                    }
-                    .clip(pillShape)
-                    .background(MaterialTheme.colorScheme.surface)
-                    .border(
-                        ShapeTokens.BorderSubtle,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f),
-                        pillShape
-                    )
-            )
-
-            val baseLabelStyle = MaterialTheme.typography.labelMedium
-            Row(modifier = Modifier.fillMaxSize()) {
-                tabs.forEachIndexed { index, tab ->
-                    val isSelected = safeIndex == index
-                    val contentColorState = animateColorAsState(
-                        targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        animationSpec = tween(200, easing = FastOutSlowInEasing),
-                        label = "tab_content_color_$index"
-                    )
-                    val interactionSource = remember { MutableInteractionSource() }
-                    val labelStyle = remember(baseLabelStyle, isSelected) {
-                        baseLabelStyle.copy(
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                        )
-                    }
-
+                    .fillMaxSize()
+                    .then(if (needsScroll) Modifier.horizontalScroll(scrollState) else Modifier)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(totalTrackWidth)
+                        .fillMaxHeight()
+                ) {
+                    // Draw-phase GPU sliding indicator: ZERO layout/recomposition passes per frame
                     Box(
                         modifier = Modifier
-                            .weight(1f)
+                            .width(slotWidth)
                             .fillMaxHeight()
-                            .clip(pillShape)
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = null
-                            ) {
-                                if (!isSelected) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onTabSelected(index)
-                                }
+                            .graphicsLayer {
+                                translationX = indicatorAnim.value * slotWidthPx
                             }
-                            .padding(horizontal = 6.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            if (tab.icon != null) {
-                                val painter = rememberVectorPainter(tab.icon)
-                                Box(
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .drawBehind {
-                                            with(painter) {
-                                                draw(
-                                                    size = size,
-                                                    colorFilter = ColorFilter.tint(contentColorState.value)
-                                                )
-                                            }
-                                        }
+                            .clip(pillShape)
+                            .background(MaterialTheme.colorScheme.surface)
+                            .border(
+                                ShapeTokens.BorderSubtle,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f),
+                                pillShape
+                            )
+                    )
+
+                    val baseLabelStyle = MaterialTheme.typography.labelMedium
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        tabs.forEachIndexed { index, tab ->
+                            val isSelected = safeIndex == index
+                            val contentColorState = animateColorAsState(
+                                targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                label = "tab_content_color_$index"
+                            )
+                            val interactionSource = remember { MutableInteractionSource() }
+                            val labelStyle = remember(baseLabelStyle, isSelected) {
+                                baseLabelStyle.copy(
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                 )
                             }
 
-                            val titleText = if (tab.count != null) "${tab.title} (${tab.count})" else tab.title
-                            BasicText(
-                                text = titleText,
-                                style = labelStyle,
-                                color = { contentColorState.value },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(slotWidth)
+                                    .fillMaxHeight()
+                                    .clip(pillShape)
+                                    .clickable(
+                                        interactionSource = interactionSource,
+                                        indication = null
+                                    ) {
+                                        if (!isSelected) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onTabSelected(index)
+                                        }
+                                    }
+                                    .padding(horizontal = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    if (tab.icon != null) {
+                                        val painter = rememberVectorPainter(tab.icon)
+                                        Box(
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .drawBehind {
+                                                    with(painter) {
+                                                        draw(
+                                                            size = size,
+                                                            colorFilter = ColorFilter.tint(contentColorState.value)
+                                                        )
+                                                    }
+                                                }
+                                        )
+                                    }
+
+                                    val titleText = if (tab.count != null) "${tab.title} (${tab.count})" else tab.title
+                                    BasicText(
+                                        text = titleText,
+                                        style = labelStyle,
+                                        color = { contentColorState.value },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }

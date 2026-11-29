@@ -468,6 +468,34 @@ pub async fn export_backup(
         "auto_download_media".into(),
         json!(get_bool("auto_download_media", true)),
     );
+    settings_obj.insert(
+        "reposts_enabled".into(),
+        json!(get_bool("reposts_enabled", true)),
+    );
+    settings_obj.insert(
+        "reposts_reuse_archives".into(),
+        json!(get_bool("reposts_reuse_archives", true)),
+    );
+    settings_obj.insert(
+        "reposts_cache_on_open".into(),
+        json!(get_bool("reposts_cache_on_open", true)),
+    );
+    settings_obj.insert(
+        "reposts_cache_max_mb".into(),
+        json!(get_i64("reposts_cache_max_mb", 250)),
+    );
+    settings_obj.insert(
+        "reposts_cache_retention_days".into(),
+        json!(get_i64("reposts_cache_retention_days", 30)),
+    );
+    settings_obj.insert(
+        "reposts_notify_new".into(),
+        json!(get_bool("reposts_notify_new", true)),
+    );
+    settings_obj.insert(
+        "reposts_notify_vanished".into(),
+        json!(get_bool("reposts_notify_vanished", true)),
+    );
 
     if query.include_secrets {
         let tg_token = state
@@ -940,11 +968,28 @@ pub async fn import_backup(
                 "list_completeness_guard",
                 "yt_dlp_enabled",
                 "auto_download_media",
+                "reposts_enabled",
+                "reposts_reuse_archives",
+                "reposts_cache_on_open",
+                "reposts_notify_new",
+                "reposts_notify_vanished",
             ] {
                 if let Some(v) = s.get(bool_key).and_then(|x| x.as_bool()) {
                     let _ = state.db.set_setting(bool_key, &v.to_string());
                     settings_applied += 1;
                 }
+            }
+            if let Some(v) = s.get("reposts_cache_max_mb").and_then(|x| x.as_i64()) {
+                let _ = state
+                    .db
+                    .set_setting("reposts_cache_max_mb", &v.clamp(50, 2048).to_string());
+                settings_applied += 1;
+            }
+            if let Some(v) = s.get("reposts_cache_retention_days").and_then(|x| x.as_i64()) {
+                let _ = state
+                    .db
+                    .set_setting("reposts_cache_retention_days", &v.clamp(1, 365).to_string());
+                settings_applied += 1;
             }
             if let Some(v) = s.get("archiver_speed_preset").and_then(|x| x.as_str()) {
                 let norm = match v.trim().to_uppercase().as_str() {

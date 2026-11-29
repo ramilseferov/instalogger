@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
@@ -49,6 +50,7 @@ import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
 import com.instalogger.app.data.local.AvatarHistoryEntity
@@ -56,7 +58,9 @@ import com.instalogger.app.data.local.ChangeLogEntity
 import com.instalogger.app.data.local.HighlightEntity
 import com.instalogger.app.data.local.HighlightMediaEntity
 import com.instalogger.app.data.local.PostEntity
+import com.instalogger.app.data.local.RepostEntity
 import com.instalogger.app.data.local.TargetEntity
+import com.instalogger.app.util.RepostQuickBadgeInfo
 import com.instalogger.app.engine.PostSyncStatus
 import com.instalogger.app.engine.media.PostDownloadState
 import com.instalogger.app.engine.pool.FollowerPoolEngine
@@ -93,6 +97,7 @@ fun ProfileDetailScreen(
     val archivedStoriesFlow = remember(app, username) { app.database.highlightDao().getArchivedStoriesForUser(username).distinctUntilChanged() }
     val allHighlightMediaFlow = remember(app, username) { app.database.highlightDao().getAllHighlightMediaForUser(username).distinctUntilChanged() }
     val postsFlow = remember(app, username) { app.database.postDao().getPostsForUser(username).distinctUntilChanged() }
+    val repostsFlow = remember(app, username) { app.database.repostDao().getRepostsForUser(username.trim().trimStart('@').lowercase()).distinctUntilChanged() }
     val historyFlow = remember(app, username) { app.database.followerHistoryDao().getHistoryForTarget(username).distinctUntilChanged() }
     val auditsFlow = remember(app, username) { app.database.followerAuditDao().getAuditsForTarget(username).distinctUntilChanged() }
 
@@ -103,19 +108,27 @@ fun ProfileDetailScreen(
     val archivedStories by archivedStoriesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val allHighlightMedia by allHighlightMediaFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val posts by postsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val reposts by repostsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val history by historyFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val audits by auditsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val syncStateMap by app.profileInspector.postSyncState.collectAsStateWithLifecycle()
+    val repostSyncStateMap by app.profileInspector.repostSyncState.collectAsStateWithLifecycle()
     val backfillProgressMap by app.profileInspector.postBackfillProgress.collectAsStateWithLifecycle()
     val downloadStates by app.mediaDownloadOrchestrator.downloadStates.collectAsStateWithLifecycle()
+    val repostsEnabled by app.settingsManager.repostsEnabled.collectAsStateWithLifecycle()
+    val repostsReuseArchives by app.settingsManager.repostsReuseArchives.collectAsStateWithLifecycle()
     val cleanUserLower = remember(username) { username.trim().trimStart('@').lowercase() }
     val targetSyncStatus = syncStateMap[cleanUserLower] ?: PostSyncStatus.IDLE
+    val targetRepostSyncStatus = repostSyncStateMap[cleanUserLower] ?: PostSyncStatus.IDLE
     val backfillProgress = backfillProgressMap[cleanUserLower]
     val hasSession = remember { app.sessionManager.hasSession() }
 
     var isRefreshing by remember { mutableStateOf(false) }
     var isFetchingPosts by remember { mutableStateOf(posts.isEmpty()) }
     var selectedTab by remember { mutableIntStateOf(0) }
+    var repostFilterMode by remember { mutableStateOf(RepostFilterMode.ALL) }
+    var selectedRepostForViewer by remember { mutableStateOf<RepostEntity?>(null) }
+    var repostBadgeMap by remember { mutableStateOf<Map<String, RepostQuickBadgeInfo>>(emptyMap()) }
     var previewImagePath by remember { mutableStateOf<String?>(null) }
     var selectedPostForViewer by remember { mutableStateOf<PostEntity?>(null) }
     var activeHighlight by remember { mutableStateOf<HighlightEntity?>(null) }
@@ -144,6 +157,25 @@ fun ProfileDetailScreen(
         }
     }
 
+    // Resolve quick archive/cache badges for repost cards on IO dispatcher
+    LaunchedEffect(reposts, posts.size, repostsReuseArchives) {
+        if (reposts.isEmpty()) {
+            repostBadgeMap = emptyMap()
+        } else {
+            val resolved = withContext(Dispatchers.IO) {
+                reposts.associate { r -> r.id to app.repostCacheManager.resolveQuickBadge(r) }
+            }
+            repostBadgeMap = resolved
+        }
+    }
+
+    // Lazy metadata-only sync when opening the Reposts tab for the first time
+    LaunchedEffect(selectedTab, username, repostsEnabled) {
+        if (selectedTab == 2 && repostsEnabled && reposts.isEmpty() && targetRepostSyncStatus == PostSyncStatus.IDLE) {
+            app.profileInspector.syncRepostsForTarget(username)
+        }
+    }
+
     fun refreshTargetData() {
         if (isRefreshing) return
         scope.launch {
@@ -151,6 +183,9 @@ fun ProfileDetailScreen(
             if (posts.isEmpty()) isFetchingPosts = true
             val result = app.profileInspector.inspectTarget(username)
             val syncStatus = if (result.isSuccess) {
+                if (repostsEnabled) {
+                    launch { app.profileInspector.syncRepostsForTarget(username) }
+                }
                 app.profileInspector.inspectHighlightsAndPosts(username)
             } else {
                 PostSyncStatus.FAILED
@@ -349,6 +384,10 @@ fun ProfileDetailScreen(
                             TabItem(
                                 title = stringResource(R.string.tab_posts_short, totalPostsCount),
                                 icon = Icons.Default.GridOn
+                            ),
+                            TabItem(
+                                title = stringResource(R.string.tab_reposts_short, reposts.size),
+                                icon = Icons.Default.Repeat
                             ),
                             TabItem(
                                 title = stringResource(R.string.tab_stories_short, totalStoryArchiveCount),
@@ -763,6 +802,27 @@ fun ProfileDetailScreen(
                         }
                     }
                     2 -> {
+                        repostsTabItems(
+                            reposts = reposts,
+                            badgeMap = repostBadgeMap,
+                            filterMode = repostFilterMode,
+                            onFilterChange = { repostFilterMode = it },
+                            isPrivateAccount = target?.isPrivate == true,
+                            hasSession = hasSession,
+                            syncStatus = targetRepostSyncStatus,
+                            repostsEnabled = repostsEnabled,
+                            onSyncReposts = {
+                                scope.launch {
+                                    app.profileInspector.syncRepostsForTarget(username, force = true)
+                                }
+                            },
+                            onRepostClick = { clicked ->
+                                selectedRepostForViewer = clicked
+                            },
+                            onNavigateToSession = onNavigateToSession
+                        )
+                    }
+                    3 -> {
                         // Story & Highlight Archive Tab (History + Deleted Badges + Exact Storage + Delete)
                         val nowMs = System.currentTimeMillis()
                         val activeStoryCutoff = nowMs - (24L * 60L * 60L * 1000L)
@@ -1222,7 +1282,7 @@ fun ProfileDetailScreen(
                             }
                         }
                     }
-                    3 -> {
+                    4 -> {
                         if (avatars.isEmpty()) {
                             item(key = "empty_avatars") {
                                 Box(
@@ -1262,6 +1322,21 @@ fun ProfileDetailScreen(
             post = livePost,
             targetAvatarModel = target?.let { resolveAvatarSource(context, it) },
             onDismiss = { selectedPostForViewer = null }
+        )
+    }
+
+    // Smart 3-tier Repost viewer dialog (Archive match -> Repost cache -> On-demand stream)
+    selectedRepostForViewer?.let { selected ->
+        val liveRepost = reposts.firstOrNull { it.id == selected.id } ?: selected
+        RepostViewerDialog(
+            repost = liveRepost,
+            onDismiss = {
+                selectedRepostForViewer = null
+                scope.launch(Dispatchers.IO) {
+                    val refreshed = reposts.associate { r -> r.id to app.repostCacheManager.resolveQuickBadge(r) }
+                    repostBadgeMap = refreshed
+                }
+            }
         )
     }
 

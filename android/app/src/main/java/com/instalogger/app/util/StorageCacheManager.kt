@@ -114,6 +114,7 @@ object StorageCacheManager {
 
     private const val DB_NAME = "instalogger_standalone.db"
     private const val SYSTEM_VAULT_DIR = "_system"
+    private const val REPOST_CACHE_VAULT_DIR = "_repost_cache"
 
     @OptIn(ExperimentalCoilApi::class)
     suspend fun analyzeStorage(context: Context): DeviceStorageSnapshot = withContext(Dispatchers.IO) {
@@ -339,7 +340,7 @@ object StorageCacheManager {
         // 5. Protected: Encrypted Vault Posts & Videos (preserves post metadata, marks pending)
         if (StorageCategoryType.VAULT_POSTS in selectedTypes) {
             vaultRoot.listFiles()?.forEach { userDir ->
-                if (userDir.isDirectory && userDir.name != SYSTEM_VAULT_DIR) {
+                if (userDir.isDirectory && userDir.name != SYSTEM_VAULT_DIR && userDir.name != REPOST_CACHE_VAULT_DIR) {
                     deleteDirectoryContents(File(userDir, "posts"), preserveNoMedia = true)
                 }
             }
@@ -352,7 +353,7 @@ object StorageCacheManager {
         // 6. Protected: Stories & Highlights Vault Media
         if (StorageCategoryType.VAULT_STORIES_HIGHLIGHTS in selectedTypes) {
             vaultRoot.listFiles()?.forEach { userDir ->
-                if (userDir.isDirectory && userDir.name != SYSTEM_VAULT_DIR) {
+                if (userDir.isDirectory && userDir.name != SYSTEM_VAULT_DIR && userDir.name != REPOST_CACHE_VAULT_DIR) {
                     deleteDirectoryContents(File(userDir, "highlights"), preserveNoMedia = true)
                     deleteDirectoryContents(File(userDir, "stories"), preserveNoMedia = true)
                 }
@@ -366,7 +367,7 @@ object StorageCacheManager {
         // 7. Protected: Profile Photos & Avatar History
         if (StorageCategoryType.VAULT_AVATARS in selectedTypes) {
             vaultRoot.listFiles()?.forEach { userDir ->
-                if (userDir.isDirectory && userDir.name != SYSTEM_VAULT_DIR) {
+                if (userDir.isDirectory && userDir.name != SYSTEM_VAULT_DIR && userDir.name != REPOST_CACHE_VAULT_DIR) {
                     deleteDirectoryContents(File(userDir, "profile"), preserveNoMedia = true)
                 }
             }
@@ -563,7 +564,7 @@ object StorageCacheManager {
         // 1. Encrypted Vault root: vault/<username>/{posts, highlights, stories, profile}
         if (vaultRoot != null && vaultRoot.exists() && vaultRoot.isDirectory) {
             vaultRoot.listFiles()?.forEach { userDir ->
-                if (!userDir.isDirectory || userDir.name == SYSTEM_VAULT_DIR) return@forEach
+                if (!userDir.isDirectory || userDir.name == SYSTEM_VAULT_DIR || userDir.name == REPOST_CACHE_VAULT_DIR) return@forEach
                 val username = userDir.name
                 val t = acc(username)
 

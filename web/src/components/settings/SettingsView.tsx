@@ -15,6 +15,7 @@ import { Button } from '../common/Button';
 import { SegmentedControl } from '../common/SegmentedControl';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { DataBackupSection } from './DataBackupSection';
+import { RepostSettingsSection } from './RepostSettingsSection';
 import { useI18n, Language } from '../../i18n';
 import {
   Bell,
@@ -934,6 +935,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </Button>
           </div>
         </form>
+
+        {/* Section 5.5: Repost Archiving & Smart Cache */}
+        <RepostSettingsSection settings={settings} onSettingsChanged={loadSettings} />
 
         {/* Section 6: Tree Notification Rules */}
         <section className="space-y-2.5">

@@ -116,7 +116,9 @@ enum class NotificationCategory(
                 "highlight_added",
                 "highlight_updated",
                 "highlight_vanished",
-                "highlight_item_vanished" -> ACTIVITY_UPDATES
+                "highlight_item_vanished",
+                "repost_added",
+                "repost_vanished" -> ACTIVITY_UPDATES
                 else -> SYSTEM_ALERTS
             }
         }
@@ -195,6 +197,20 @@ enum class NotificationEventKey(
         titleRes = R.string.notif_leaf_stories,
         descRes = R.string.notif_leaf_stories_desc,
     ),
+    REPOST_ADDED(
+        id = "repost_added",
+        group = NotificationTreeGroup.CONTENT,
+        legacyCategory = NotificationCategory.ACTIVITY_UPDATES,
+        titleRes = R.string.notif_leaf_repost_added,
+        descRes = R.string.notif_leaf_repost_added_desc,
+    ),
+    REPOST_VANISHED(
+        id = "repost_vanished",
+        group = NotificationTreeGroup.CONTENT,
+        legacyCategory = NotificationCategory.ACTIVITY_UPDATES,
+        titleRes = R.string.notif_leaf_repost_vanished,
+        descRes = R.string.notif_leaf_repost_vanished_desc,
+    ),
     AVATAR_CHANGED(
         id = "avatar_changed",
         group = NotificationTreeGroup.PROFILE,
@@ -236,6 +252,8 @@ enum class NotificationEventKey(
                 "follower_spike" -> FOLLOWER_SPIKE
                 "post_count_change", "new_post", "post_deleted", "post_vanished" -> NEW_POSTS
                 "story_posted", "story_added", "story_vanished", "highlight_archived", "highlight_added", "highlight_updated", "highlight_vanished", "highlight_item_vanished" -> STORIES_ARCHIVED
+                "repost_added" -> REPOST_ADDED
+                "repost_vanished" -> REPOST_VANISHED
                 "avatar_change" -> AVATAR_CHANGED
                 "bio_change" -> BIO_CHANGED
                 "name_change" -> NAME_CHANGED
@@ -387,6 +405,67 @@ class AppSettingsManager(private val context: Context) {
         prefs.edit().putString(KEY_UPDATE_CHANNEL, channel.key).apply()
         _updateChannel.value = channel
     }
+    // Dedicated Reposts Archiving & Smart Cache Settings
+    private val _repostsEnabled = MutableStateFlow(loadBoolean(KEY_REPOSTS_ENABLED, true))
+    val repostsEnabled: StateFlow<Boolean> = _repostsEnabled.asStateFlow()
+
+    private val _repostsReuseArchives = MutableStateFlow(loadBoolean(KEY_REPOSTS_REUSE_ARCHIVES, true))
+    val repostsReuseArchives: StateFlow<Boolean> = _repostsReuseArchives.asStateFlow()
+
+    private val _repostsCacheOnOpen = MutableStateFlow(loadBoolean(KEY_REPOSTS_CACHE_ON_OPEN, true))
+    val repostsCacheOnOpen: StateFlow<Boolean> = _repostsCacheOnOpen.asStateFlow()
+
+    private val _repostsCacheMaxMb = MutableStateFlow(prefs.getInt(KEY_REPOSTS_CACHE_MAX_MB, 250).coerceIn(50, 2048))
+    val repostsCacheMaxMb: StateFlow<Int> = _repostsCacheMaxMb.asStateFlow()
+
+    private val _repostsCacheRetentionDays = MutableStateFlow(prefs.getInt(KEY_REPOSTS_CACHE_RETENTION_DAYS, 30).coerceIn(1, 365))
+    val repostsCacheRetentionDays: StateFlow<Int> = _repostsCacheRetentionDays.asStateFlow()
+
+    private val _repostsNotifyNew = MutableStateFlow(loadBoolean(KEY_REPOSTS_NOTIFY_NEW, true))
+    val repostsNotifyNew: StateFlow<Boolean> = _repostsNotifyNew.asStateFlow()
+
+    private val _repostsNotifyVanished = MutableStateFlow(loadBoolean(KEY_REPOSTS_NOTIFY_VANISHED, true))
+    val repostsNotifyVanished: StateFlow<Boolean> = _repostsNotifyVanished.asStateFlow()
+
+    fun setRepostsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_REPOSTS_ENABLED, enabled).apply()
+        _repostsEnabled.value = enabled
+    }
+
+    fun setRepostsReuseArchives(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_REPOSTS_REUSE_ARCHIVES, enabled).apply()
+        _repostsReuseArchives.value = enabled
+    }
+
+    fun setRepostsCacheOnOpen(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_REPOSTS_CACHE_ON_OPEN, enabled).apply()
+        _repostsCacheOnOpen.value = enabled
+    }
+
+    fun setRepostsCacheMaxMb(mb: Int) {
+        val safe = mb.coerceIn(50, 2048)
+        prefs.edit().putInt(KEY_REPOSTS_CACHE_MAX_MB, safe).apply()
+        _repostsCacheMaxMb.value = safe
+    }
+
+    fun setRepostsCacheRetentionDays(days: Int) {
+        val safe = days.coerceIn(1, 365)
+        prefs.edit().putInt(KEY_REPOSTS_CACHE_RETENTION_DAYS, safe).apply()
+        _repostsCacheRetentionDays.value = safe
+    }
+
+    fun setRepostsNotifyNew(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_REPOSTS_NOTIFY_NEW, enabled).apply()
+        _repostsNotifyNew.value = enabled
+        setEventKeyEnabled(NotificationEventKey.REPOST_ADDED, enabled)
+    }
+
+    fun setRepostsNotifyVanished(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_REPOSTS_NOTIFY_VANISHED, enabled).apply()
+        _repostsNotifyVanished.value = enabled
+        setEventKeyEnabled(NotificationEventKey.REPOST_VANISHED, enabled)
+    }
+
     val maxPostsSyncLimit: StateFlow<Int> = _maxPostsSyncLimit.asStateFlow()
 
     private val _categoryStates: Map<NotificationCategory, MutableStateFlow<Boolean>> =
@@ -806,6 +885,13 @@ class AppSettingsManager(private val context: Context) {
         const val KEY_UPDATE_WIFI_ONLY = "pref_update_wifi_only"
         const val KEY_UPDATE_AUTO_DOWNLOAD_WIFI = "pref_update_auto_download_wifi"
         const val KEY_UPDATE_CHANNEL = "pref_update_channel"
+        const val KEY_REPOSTS_ENABLED = "pref_reposts_enabled"
+        const val KEY_REPOSTS_REUSE_ARCHIVES = "pref_reposts_reuse_archives"
+        const val KEY_REPOSTS_CACHE_ON_OPEN = "pref_reposts_cache_on_open"
+        const val KEY_REPOSTS_CACHE_MAX_MB = "pref_reposts_cache_max_mb"
+        const val KEY_REPOSTS_CACHE_RETENTION_DAYS = "pref_reposts_cache_retention_days"
+        const val KEY_REPOSTS_NOTIFY_NEW = "pref_reposts_notify_new"
+        const val KEY_REPOSTS_NOTIFY_VANISHED = "pref_reposts_notify_vanished"
         const val DEFAULT_POOL_FIXED_THRESHOLD = 50L
         const val DEFAULT_POOL_PERCENT_THRESHOLD = 0.5f
         const val DEFAULT_POOL_SPIKE_MULTIPLIER = 3.0f

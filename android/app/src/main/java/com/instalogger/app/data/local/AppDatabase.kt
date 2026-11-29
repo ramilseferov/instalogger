@@ -20,9 +20,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FollowerHistoryEntity::class,
         MediaAssetEntity::class,
         ProviderHealthEntity::class,
-        PostCommentEntity::class
+        PostCommentEntity::class,
+        RepostEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -37,6 +38,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun mediaAssetDao(): MediaAssetDao
     abstract fun providerHealthDao(): ProviderHealthDao
     abstract fun postCommentDao(): PostCommentDao
+    abstract fun repostDao(): RepostDao
 
     companion object {
         @Volatile
@@ -184,6 +186,41 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS target_reposts (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        targetUsername TEXT NOT NULL,
+                        originalShortcode TEXT NOT NULL,
+                        originalMediaId TEXT,
+                        originalAuthorUsername TEXT NOT NULL DEFAULT '',
+                        originalAuthorFullName TEXT NOT NULL DEFAULT '',
+                        originalAuthorAvatarUrl TEXT,
+                        mediaType TEXT NOT NULL DEFAULT 'image',
+                        caption TEXT,
+                        thumbnailUrl TEXT NOT NULL DEFAULT '',
+                        videoUrl TEXT,
+                        repostedAt INTEGER NOT NULL,
+                        firstSeenAt INTEGER NOT NULL,
+                        lastSeenAt INTEGER NOT NULL,
+                        isVanished INTEGER NOT NULL DEFAULT 0,
+                        vanishedAt INTEGER,
+                        cacheLocalPath TEXT,
+                        cacheThumbPath TEXT,
+                        cacheSizeBytes INTEGER NOT NULL DEFAULT 0,
+                        cachedAt INTEGER,
+                        lastAccessedAt INTEGER
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_target_reposts_targetUsername ON target_reposts (targetUsername)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_target_reposts_originalShortcode ON target_reposts (originalShortcode)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_target_reposts_targetUsername_isVanished ON target_reposts (targetUsername, isVanished)")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -191,7 +228,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "instalogger_standalone.db"
                 )
-                    .addMigrations(MIGRATION_3_4, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .fallbackToDestructiveMigration()
                     .build()

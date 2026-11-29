@@ -29,6 +29,7 @@ import com.instalogger.app.util.AppLockManager
 import com.instalogger.app.util.AppLogger
 import com.instalogger.app.util.ArchiveDirectoryManager
 import com.instalogger.app.util.LanguageManager
+import com.instalogger.app.util.RepostCacheManager
 import com.instalogger.app.util.VaultMediaFetcher
 import com.instalogger.app.util.VaultStorageManager
 import kotlinx.coroutines.CoroutineScope
@@ -89,6 +90,9 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
         private set
 
     lateinit var updateManager: AppUpdateManager
+        private set
+
+    lateinit var repostCacheManager: RepostCacheManager
         private set
 
     override fun newImageLoader(): ImageLoader {
@@ -179,6 +183,15 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
             settingsManager = settingsManager
         )
 
+        repostCacheManager = RepostCacheManager(
+            context = this,
+            database = database,
+            vaultStorageManager = vaultStorageManager,
+            settingsManager = settingsManager,
+            sessionManager = sessionManager,
+            instagramEngine = instagramEngine
+        )
+
         refreshNotificationChannels()
 
         runStartupPipeline()
@@ -220,6 +233,7 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
                 runCatching {
                     sessionManager.hasSession()
                     ArchiveDirectoryManager.migrateAndPurgePlaintextMedia(this@InstaLoggerApp)
+                    repostCacheManager.enforceLimits()
                 }
 
                 // Stage 4: Finalize UI readiness cleanly without flicker

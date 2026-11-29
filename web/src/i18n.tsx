@@ -314,6 +314,59 @@ export interface Translations {
   backup_invalid_file: string;
   backup_file_too_large: string;
   backup_no_targets: string;
+  reposts_tab_title: string;
+  reposts_filter_all: string;
+  reposts_filter_ready: string;
+  reposts_filter_removed: string;
+  reposts_sync_now: string;
+  reposts_syncing: string;
+  reposts_sync_done: string;
+  reposts_badge_removed: string;
+  reposts_badge_in_archive: string;
+  reposts_badge_cached: string;
+  reposts_private_title: string;
+  reposts_private_desc: string;
+  reposts_disabled_title: string;
+  reposts_disabled_desc: string;
+  reposts_empty_title: string;
+  reposts_empty_desc: string;
+  reposts_source_own_archive: string;
+  reposts_source_cross_archive: string;
+  reposts_source_repost_cache: string;
+  reposts_source_cached_now: string;
+  reposts_source_online_stream: string;
+  reposts_removed_before_open_title: string;
+  reposts_removed_before_open_desc: string;
+  reposts_open_instagram: string;
+  reposts_loading_media: string;
+  reposts_load_failed: string;
+  reposts_retry: string;
+  reposts_settings_section: string;
+  reposts_settings_title: string;
+  reposts_settings_subtitle: string;
+  reposts_enable_title: string;
+  reposts_enable_desc: string;
+  reposts_reuse_archives_title: string;
+  reposts_reuse_archives_desc: string;
+  reposts_cache_on_open_title: string;
+  reposts_cache_on_open_desc: string;
+  reposts_cache_limit_label: string;
+  reposts_retention_label: string;
+  reposts_days_suffix: string;
+  reposts_alerts_group: string;
+  reposts_notify_new_title: string;
+  reposts_notify_new_desc: string;
+  reposts_notify_vanished_title: string;
+  reposts_notify_vanished_desc: string;
+  reposts_cache_usage_title: string;
+  reposts_cache_items_count: string;
+  reposts_cache_safe_note: string;
+  reposts_clear_cache_btn: string;
+  reposts_clear_cache_confirm_title: string;
+  reposts_clear_cache_confirm_desc: string;
+  reposts_cache_cleared_toast: string;
+  event_repost_added: string;
+  event_repost_vanished: string;
 }
 
 const translations: Record<Language, Translations> = {
@@ -628,6 +681,59 @@ const translations: Record<Language, Translations> = {
     backup_invalid_file: 'Dəstəklənməyən və ya zədələnmiş JSON/CSV faylı',
     backup_file_too_large: 'Fayl ölçüsü 2 MB limitini aşır',
     backup_no_targets: 'Eksport üçün hədəf yoxdur',
+    reposts_tab_title: 'Repostlar',
+    reposts_filter_all: 'Hamısı',
+    reposts_filter_ready: 'Keşdə hazır',
+    reposts_filter_removed: 'Silinənlər',
+    reposts_sync_now: 'Repostları yenilə',
+    reposts_syncing: 'Yenilənir...',
+    reposts_sync_done: 'Repost siyahısı yeniləndi',
+    reposts_badge_removed: 'Silindi',
+    reposts_badge_in_archive: 'Arxivdə',
+    reposts_badge_cached: 'Keşdə',
+    reposts_private_title: 'Gizli hesab — açılan kimi avtomatik indekslənəcək',
+    reposts_private_desc: 'Bu hesab gizli olduğu üçün repostlar hazırda görünmür. Hesab açılan an sistem onları avtomatik qeydə alacaq.',
+    reposts_disabled_title: 'Repost izləmə söndürülüb',
+    reposts_disabled_desc: 'Bu bölmədən istifadə etmək üçün Ayarlar bölməsində Repost Arxivləşdirməni aktiv edin.',
+    reposts_empty_title: 'Hələ repost qeydə alınmayıb',
+    reposts_empty_desc: 'Hesab açıq olduqda repostlar arxa planda avtomatik indekslənir və yalnız toxunduqda açılır.',
+    reposts_source_own_archive: 'Öz arxivindən açıldı',
+    reposts_source_cross_archive: 'arxivindən açıldı',
+    reposts_source_repost_cache: 'Keşdən anında açıldı',
+    reposts_source_cached_now: 'Yükləndi və keşdə saxlandı',
+    reposts_source_online_stream: 'Onlayn açıldı',
+    reposts_removed_before_open_title: 'Açılmadan əvvəl geri götürülüb',
+    reposts_removed_before_open_desc: 'Bu repost hələ açılmamışdan əvvəl profildən çıxarılıb. Yadda saxlanan məlumatlar aşağıda qorunur.',
+    reposts_open_instagram: 'Instagram-da aç',
+    reposts_loading_media: 'Repost açılır...',
+    reposts_load_failed: 'Repost açılmadı',
+    reposts_retry: 'Yenidən cəhd et',
+    reposts_settings_section: 'Repost Arxivləşdirmə və Ağıllı Keş',
+    reposts_settings_title: 'Repost Arxivləşdirmə',
+    reposts_settings_subtitle: 'Repostlar arxa planda endirilmir — yalnız toxunduqda ağıllı keşlə açılır',
+    reposts_enable_title: 'Repostları avtomatik qeydə al',
+    reposts_enable_desc: 'Hesab açıq olduqda repostların siyahısını yadda saxla (videoları əvvəlcədən endirmədən)',
+    reposts_reuse_archives_title: 'Mövcud arxivləri yenidən istifadə et',
+    reposts_reuse_archives_desc: 'Repost edilən video artıq bu hesabın və ya başqa izlənilən hesabın arxivində varsa, əlavə yer tutmadan oradan aç',
+    reposts_cache_on_open_title: 'Açılan repostları keşdə saxla',
+    reposts_cache_on_open_desc: 'Bir dəfə açıb baxdığınız repostları sonradan internet olmadan da tez açmaq üçün saxla',
+    reposts_cache_limit_label: 'Keş yaddaş limiti',
+    reposts_retention_label: 'Avtomatik təmizləmə müddəti',
+    reposts_days_suffix: 'gün',
+    reposts_alerts_group: 'Bildirişlər',
+    reposts_notify_new_title: 'Yeni repost bildirişi',
+    reposts_notify_new_desc: 'İzlənilən profil yeni paylaşım repost etdikdə xəbər ver',
+    reposts_notify_vanished_title: 'Repost geri götürüldükdə xəbər ver',
+    reposts_notify_vanished_desc: 'Profil etdiyi repostu sildikdə "Silindi" etiketi ilə qoruyub bildiriş göndər',
+    reposts_cache_usage_title: 'Repost keşi',
+    reposts_cache_items_count: 'keşlənmiş fayl',
+    reposts_cache_safe_note: 'Keşi təmizləmək əsas post, reels və hekayə arxivlərinə toxunmur.',
+    reposts_clear_cache_btn: 'Keşi Təmizlə',
+    reposts_clear_cache_confirm_title: 'Repost keşini təmizlə',
+    reposts_clear_cache_confirm_desc: 'Yalnız açılmış repostların keş faylları silinəcək. Arxivlənmiş postlar və repost tarixçəsi qorunacaq.',
+    reposts_cache_cleared_toast: 'Repost keşi təmizləndi',
+    event_repost_added: 'Yeni repost etdi',
+    event_repost_vanished: 'Repostu geri götürdü (tarixçədə qorunur)',
   },
   en: {
     app_title: 'InstaLogger',
@@ -940,6 +1046,59 @@ const translations: Record<Language, Translations> = {
     backup_invalid_file: 'Unsupported or malformed JSON/CSV file',
     backup_file_too_large: 'File exceeds the 2 MB maximum size limit',
     backup_no_targets: 'No targets to export',
+    reposts_tab_title: 'Reposts',
+    reposts_filter_all: 'All',
+    reposts_filter_ready: 'Ready in Cache',
+    reposts_filter_removed: 'Removed',
+    reposts_sync_now: 'Refresh Reposts',
+    reposts_syncing: 'Refreshing...',
+    reposts_sync_done: 'Repost index updated',
+    reposts_badge_removed: 'Removed',
+    reposts_badge_in_archive: 'In Archive',
+    reposts_badge_cached: 'Cached',
+    reposts_private_title: 'Private account — auto-indexes when opened',
+    reposts_private_desc: 'Reposts cannot be read while this profile is private. As soon as it becomes public, they will be indexed automatically.',
+    reposts_disabled_title: 'Repost indexing is paused',
+    reposts_disabled_desc: 'Turn on Repost Archiving in Settings to index and browse reposts here.',
+    reposts_empty_title: 'No reposts indexed yet',
+    reposts_empty_desc: 'When the profile is public, reposts are indexed silently without background downloads and open on tap.',
+    reposts_source_own_archive: 'Opened from own archive',
+    reposts_source_cross_archive: 'archive',
+    reposts_source_repost_cache: 'Opened instantly from cache',
+    reposts_source_cached_now: 'Loaded & saved to cache',
+    reposts_source_online_stream: 'Opened online',
+    reposts_removed_before_open_title: 'Removed before it was opened',
+    reposts_removed_before_open_desc: 'This repost was taken down before its media was opened. Its archived details remain preserved below.',
+    reposts_open_instagram: 'Open on Instagram',
+    reposts_loading_media: 'Opening repost...',
+    reposts_load_failed: 'Could not open repost',
+    reposts_retry: 'Try again',
+    reposts_settings_section: 'Repost Archiving & Smart Cache',
+    reposts_settings_title: 'Repost Archiving',
+    reposts_settings_subtitle: 'Reposts never auto-download — they open on tap using smart archive matching & cache',
+    reposts_enable_title: 'Index reposts automatically',
+    reposts_enable_desc: 'Keep a record of reposts whenever an account is public without downloading videos in the background',
+    reposts_reuse_archives_title: 'Reuse existing archives',
+    reposts_reuse_archives_desc: 'If the reposted video is already stored in this or another tracked account’s archive, open it directly with zero extra storage',
+    reposts_cache_on_open_title: 'Save opened reposts to cache',
+    reposts_cache_on_open_desc: 'Keep reposts you tap to view so they reopen instantly even if removed later',
+    reposts_cache_limit_label: 'Cache storage limit',
+    reposts_retention_label: 'Auto-cleanup window',
+    reposts_days_suffix: 'days',
+    reposts_alerts_group: 'Alerts',
+    reposts_notify_new_title: 'New repost alert',
+    reposts_notify_new_desc: 'Notify when a tracked account reposts something new',
+    reposts_notify_vanished_title: 'Alert when repost is removed',
+    reposts_notify_vanished_desc: 'Keep removed reposts with a "Removed" badge and send an alert',
+    reposts_cache_usage_title: 'Repost cache',
+    reposts_cache_items_count: 'cached items',
+    reposts_cache_safe_note: 'Clearing this cache never touches your main posts, reels, or stories archive.',
+    reposts_clear_cache_btn: 'Clear Cache',
+    reposts_clear_cache_confirm_title: 'Clear repost cache',
+    reposts_clear_cache_confirm_desc: 'Only cached media from opened reposts will be removed. Main archives and repost history stay intact.',
+    reposts_cache_cleared_toast: 'Repost cache cleared',
+    event_repost_added: 'Shared a new repost',
+    event_repost_vanished: 'Removed a repost (kept in history)',
   },
   ru: {
     app_title: 'InstaLogger',
@@ -1252,6 +1411,59 @@ const translations: Record<Language, Translations> = {
     backup_invalid_file: 'Неподдерживаемый или поврежденный файл JSON/CSV',
     backup_file_too_large: 'Размер файла превышает лимит 2 МБ',
     backup_no_targets: 'Нет целей для экспорта',
+    reposts_tab_title: 'Репосты',
+    reposts_filter_all: 'Все',
+    reposts_filter_ready: 'В кэше',
+    reposts_filter_removed: 'Удаленные',
+    reposts_sync_now: 'Обновить репосты',
+    reposts_syncing: 'Обновление...',
+    reposts_sync_done: 'Список репостов обновлен',
+    reposts_badge_removed: 'Удалено',
+    reposts_badge_in_archive: 'В архиве',
+    reposts_badge_cached: 'В кэше',
+    reposts_private_title: 'Закрытый аккаунт — индексируется при открытии',
+    reposts_private_desc: 'Пока аккаунт закрыт, репосты недоступны. Как только он станет открытым, система автоматически проиндексирует их.',
+    reposts_disabled_title: 'Индексация репостов отключена',
+    reposts_disabled_desc: 'Включите архивацию репостов в Настройках, чтобы просматривать их здесь.',
+    reposts_empty_title: 'Репосты пока не найдены',
+    reposts_empty_desc: 'Когда профиль открыт, репосты индексируются без фоновой загрузки и открываются по нажатию.',
+    reposts_source_own_archive: 'Открыто из своего архива',
+    reposts_source_cross_archive: 'из архива',
+    reposts_source_repost_cache: 'Мгновенно из кэша',
+    reposts_source_cached_now: 'Загружено и сохранено в кэш',
+    reposts_source_online_stream: 'Открыто онлайн',
+    reposts_removed_before_open_title: 'Удалено до открытия',
+    reposts_removed_before_open_desc: 'Этот репост был убран до того, как медиа было открыто. Сохраненные сведения доступны ниже.',
+    reposts_open_instagram: 'Открыть в Instagram',
+    reposts_loading_media: 'Открытие репоста...',
+    reposts_load_failed: 'Не удалось открыть репост',
+    reposts_retry: 'Повторить',
+    reposts_settings_section: 'Архивация репостов и умный кэш',
+    reposts_settings_title: 'Архивация репостов',
+    reposts_settings_subtitle: 'Репосты не скачиваются в фоне — открываются по нажатию через умный кэш',
+    reposts_enable_title: 'Автоматически сохранять список репостов',
+    reposts_enable_desc: 'Индексировать репосты открытых аккаунтов без предварительного скачивания видео',
+    reposts_reuse_archives_title: 'Использовать существующие архивы',
+    reposts_reuse_archives_desc: 'Если репост уже есть в архиве этого или другого отслеживаемого профиля, открывать оттуда без дублирования места',
+    reposts_cache_on_open_title: 'Кэшировать открытые репосты',
+    reposts_cache_on_open_desc: 'Сохранять просмотренные репосты для мгновенного повторного открытия даже после удаления',
+    reposts_cache_limit_label: 'Лимит памяти кэша',
+    reposts_retention_label: 'Срок автоочистки',
+    reposts_days_suffix: 'дн.',
+    reposts_alerts_group: 'Уведомления',
+    reposts_notify_new_title: 'Уведомлять о новых репостах',
+    reposts_notify_new_desc: 'Сообщать, когда отслеживаемый профиль делает новый репост',
+    reposts_notify_vanished_title: 'Уведомлять об удалении репоста',
+    reposts_notify_vanished_desc: 'Сохранять запись с меткой «Удалено» и отправлять уведомление',
+    reposts_cache_usage_title: 'Кэш репостов',
+    reposts_cache_items_count: 'файлов в кэше',
+    reposts_cache_safe_note: 'Очистка этого кэша не затрагивает основной архив постов, Reels и историй.',
+    reposts_clear_cache_btn: 'Очистить кэш',
+    reposts_clear_cache_confirm_title: 'Очистить кэш репостов',
+    reposts_clear_cache_confirm_desc: 'Будут удалены только кэшированные медиа открытых репостов. Основные архивы и история останутся нетронутыми.',
+    reposts_cache_cleared_toast: 'Кэш репостов очищен',
+    event_repost_added: 'Сделан новый репост',
+    event_repost_vanished: 'Репост удален (сохранен в истории)',
   },
 };
 

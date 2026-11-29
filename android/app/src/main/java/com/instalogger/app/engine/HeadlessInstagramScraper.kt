@@ -47,12 +47,33 @@ data class HighlightTrayScrapeResult(
     val authoritative: Boolean = false
 )
 
+data class InstagramRepostItem(
+    val shortcode: String,
+    val mediaId: String? = null,
+    val originalAuthorUsername: String = "",
+    val originalAuthorFullName: String = "",
+    val originalAuthorAvatarUrl: String? = null,
+    val mediaType: String = "image",
+    val caption: String? = null,
+    val thumbnailUrl: String = "",
+    val videoUrl: String? = null,
+    val repostedAt: Long = System.currentTimeMillis()
+)
+
+data class RepostScrapeResult(
+    val items: List<InstagramRepostItem>,
+    val authoritative: Boolean = false,
+    val isPrivate: Boolean = false,
+    val requiresSession: Boolean = false
+)
+
 class HeadlessInstagramScraper(context: Context) {
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val gson = Gson()
     private val postScrapeMutex = Mutex()
+    private val repostSemaphore = Semaphore(1)
     private val storySemaphore = Semaphore(2)
     private val profileSemaphore = Semaphore(2)
     private val commentSemaphore = Semaphore(1)
@@ -2735,6 +2756,471 @@ class HeadlessInstagramScraper(context: Context) {
                         }
                     });
                     window.scrollTo(0, document.body.scrollHeight);
+                } catch (_) {}
+            })();
+        """.trimIndent()
+    }
+
+    suspend fun scrapeUserReposts(username: String, limit: Int = 40): RepostScrapeResult {
+        val cleanUser = username.trim().trimStart('@').lowercase()
+        if (cleanUser.isBlank()) return RepostScrapeResult(emptyList(), authoritative = false)
+
+        return repostSemaphore.withPermit {
+            withTimeoutOrNull(22_000L) {
+                scrapeUserRepostsOnce(cleanUser, limit)
+            } ?: RepostScrapeResult(emptyList(), authoritative = false)
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
+    private suspend fun scrapeUserRepostsOnce(username: String, limit: Int): RepostScrapeResult =
+        suspendCancellableCoroutine { cont ->
+            val finished = AtomicBoolean(false)
+            val scheduled = mutableListOf<Runnable>()
+            var webViewRef: WebView? = null
+            val collected = linkedMapOf<String, InstagramRepostItem>()
+            var sawAuthoritativeTab = false
+            var sawEmptyReposts = false
+
+            fun destroyOnMain() {
+                scheduled.forEach { mainHandler.removeCallbacks(it) }
+                scheduled.clear()
+                val wv = webViewRef ?: return
+                webViewRef = null
+                try {
+                    wv.stopLoading()
+                    wv.removeJavascriptInterface("RepostsBridge")
+                    wv.webViewClient = WebViewClient()
+                    wv.loadUrl("about:blank")
+                    wv.clearHistory()
+                    wv.removeAllViews()
+                    wv.destroy()
+                } catch (_: Exception) {}
+            }
+
+            fun finish(result: RepostScrapeResult) {
+                if (!finished.compareAndSet(false, true)) return
+                mainHandler.post { destroyOnMain() }
+                if (cont.isActive) cont.resume(result)
+            }
+
+            cont.invokeOnCancellation {
+                finished.set(true)
+                mainHandler.post { destroyOnMain() }
+            }
+
+            mainHandler.post {
+                if (finished.get()) return@post
+                try {
+                    val wv = WebView(appContext).apply {
+                        visibility = View.INVISIBLE
+                        layoutParams = ViewGroup.LayoutParams(VIEWPORT_WIDTH, VIEWPORT_HEIGHT)
+                        measure(
+                            View.MeasureSpec.makeMeasureSpec(VIEWPORT_WIDTH, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(VIEWPORT_HEIGHT, View.MeasureSpec.EXACTLY)
+                        )
+                        layout(0, 0, VIEWPORT_WIDTH, VIEWPORT_HEIGHT)
+                    }
+                    webViewRef = wv
+
+                    val cm = CookieManager.getInstance()
+                    cm.setAcceptCookie(true)
+                    cm.setAcceptThirdPartyCookies(wv, true)
+
+                    wv.settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        databaseEnabled = true
+                        loadsImagesAutomatically = false
+                        blockNetworkImage = true
+                        useWideViewPort = true
+                        loadWithOverviewMode = true
+                        cacheMode = WebSettings.LOAD_DEFAULT
+                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        userAgentString = MOBILE_CHROME_UA
+                    }
+
+                    val bridge = object {
+                        @JavascriptInterface
+                        fun onRepostBatch(jsonPayload: String) {
+                            if (finished.get()) return
+                            try {
+                                val obj = gson.fromJson(jsonPayload, JsonObject::class.java) ?: return
+                                when (obj.get("status")?.asString ?: "") {
+                                    "private" -> {
+                                        finish(RepostScrapeResult(emptyList(), authoritative = false, isPrivate = true))
+                                        return
+                                    }
+                                    "login_wall" -> {
+                                        finish(RepostScrapeResult(emptyList(), authoritative = false, requiresSession = true))
+                                        return
+                                    }
+                                    "empty" -> {
+                                        sawAuthoritativeTab = true
+                                        sawEmptyReposts = true
+                                    }
+                                    "ok" -> {
+                                        if (obj.get("authoritative")?.asBoolean == true) {
+                                            sawAuthoritativeTab = true
+                                        }
+                                        val arr = obj.getAsJsonArray("items") ?: return
+                                        val now = System.currentTimeMillis()
+                                        synchronized(collected) {
+                                            for (el in arr) {
+                                                if (collected.size >= limit) break
+                                                val item = el.asJsonObject ?: continue
+                                                val sc = item.get("shortcode")?.asString?.trim().orEmpty()
+                                                if (sc.isBlank() || sc.length < 5) continue
+                                                val mediaId = item.get("mediaId")?.takeIf { !it.isJsonNull }?.asString?.trim()?.ifBlank { null }
+                                                val authorUser = item.get("authorUsername")?.takeIf { !it.isJsonNull }?.asString?.trim()?.trimStart('@').orEmpty()
+                                                val authorName = item.get("authorFullName")?.takeIf { !it.isJsonNull }?.asString?.cleanDisplayText().orEmpty()
+                                                val authorAvatar = item.get("authorAvatarUrl")?.takeIf { !it.isJsonNull }?.asString?.trim()?.ifBlank { null }
+                                                val mType = item.get("mediaType")?.takeIf { !it.isJsonNull }?.asString?.lowercase()?.takeIf { it.isNotBlank() } ?: "image"
+                                                val cap = item.get("caption")?.takeIf { !it.isJsonNull }?.asString?.cleanDisplayText()?.ifBlank { null }
+                                                val thumb = item.get("thumbnailUrl")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+                                                    .ifBlank { "https://www.instagram.com/p/$sc/media/?size=l" }
+                                                val vid = item.get("videoUrl")?.takeIf { !it.isJsonNull }?.asString?.trim()?.ifBlank { null }
+                                                val tsRaw = item.get("repostedAt")?.takeIf { !it.isJsonNull }?.asLong ?: 0L
+                                                val repostedAtMs = when {
+                                                    tsRaw > 10_000_000_000L -> tsRaw
+                                                    tsRaw > 0L -> tsRaw * 1000L
+                                                    else -> now - (collected.size * 1000L)
+                                                }
+
+                                                val existing = collected[sc]
+                                                if (existing == null) {
+                                                    collected[sc] = InstagramRepostItem(
+                                                        shortcode = sc,
+                                                        mediaId = mediaId,
+                                                        originalAuthorUsername = authorUser,
+                                                        originalAuthorFullName = authorName,
+                                                        originalAuthorAvatarUrl = authorAvatar,
+                                                        mediaType = mType,
+                                                        caption = cap,
+                                                        thumbnailUrl = thumb,
+                                                        videoUrl = vid,
+                                                        repostedAt = repostedAtMs
+                                                    )
+                                                } else {
+                                                    // Enrich DOM stub with richer GraphQL metadata if arrived later
+                                                    collected[sc] = existing.copy(
+                                                        mediaId = existing.mediaId ?: mediaId,
+                                                        originalAuthorUsername = existing.originalAuthorUsername.ifBlank { authorUser },
+                                                        originalAuthorFullName = existing.originalAuthorFullName.ifBlank { authorName },
+                                                        originalAuthorAvatarUrl = existing.originalAuthorAvatarUrl ?: authorAvatar,
+                                                        mediaType = if (existing.mediaType == "image" && mType != "image") mType else existing.mediaType,
+                                                        caption = existing.caption ?: cap,
+                                                        thumbnailUrl = if (existing.thumbnailUrl.contains("/media/?size=")) thumb else existing.thumbnailUrl,
+                                                        videoUrl = existing.videoUrl ?: vid
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Repost bridge parse error: ${e.message}")
+                            }
+                        }
+                    }
+
+                    wv.addJavascriptInterface(bridge, "RepostsBridge")
+
+                    val hookJs = buildRepostsNetworkHookJs()
+                    val extractJs = buildRepostsDomExtractJs(username)
+                    var pollsScheduled = false
+
+                    fun schedulePolls() {
+                        if (pollsScheduled || finished.get()) return
+                        pollsScheduled = true
+                        val delays = longArrayOf(1400L, 3200L, 5800L, 8600L)
+                        delays.forEach { d ->
+                            val r = Runnable {
+                                if (!finished.get()) {
+                                    webViewRef?.evaluateJavascript(extractJs, null)
+                                }
+                            }
+                            scheduled.add(r)
+                            mainHandler.postDelayed(r, d)
+                        }
+                        val done = Runnable {
+                            val items = synchronized(collected) { collected.values.toList() }
+                            val auth = sawAuthoritativeTab || items.isNotEmpty() || sawEmptyReposts
+                            finish(RepostScrapeResult(items = items, authoritative = auth))
+                        }
+                        scheduled.add(done)
+                        mainHandler.postDelayed(done, 11_000L)
+                    }
+
+                    wv.webViewClient = object : WebViewClient() {
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                            super.onPageStarted(view, url, favicon)
+                            if (url != null && url.contains("/accounts/login")) {
+                                finish(RepostScrapeResult(emptyList(), authoritative = false, requiresSession = true))
+                                return
+                            }
+                            view?.evaluateJavascript(hookJs, null)
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            if (url != null && url.contains("/accounts/login")) {
+                                finish(RepostScrapeResult(emptyList(), authoritative = false, requiresSession = true))
+                                return
+                            }
+                            view?.evaluateJavascript(hookJs, null)
+                            schedulePolls()
+                        }
+
+                        override fun onReceivedHttpError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            errorResponse: WebResourceResponse?
+                        ) {
+                            super.onReceivedHttpError(view, request, errorResponse)
+                            if (request?.isForMainFrame == true && errorResponse?.statusCode == 429) {
+                                finish(RepostScrapeResult(emptyList(), authoritative = false))
+                            }
+                        }
+                    }
+
+                    wv.loadUrl("https://www.instagram.com/$username/reposts/")
+                } catch (e: Exception) {
+                    Log.w(TAG, "scrapeUserReposts init error: ${e.message}")
+                    finish(RepostScrapeResult(emptyList(), authoritative = false))
+                }
+            }
+        }
+
+    private fun buildRepostsNetworkHookJs(): String {
+        return """
+            (function() {
+                if (window.__igRepostHookInstalled) return;
+                window.__igRepostHookInstalled = true;
+                function extractRepostsFromPayload(text) {
+                    if (!text || text.indexOf('{') === -1) return;
+                    try {
+                        var root = JSON.parse(text);
+                        var out = [];
+                        var seen = {};
+                        function pushMedia(m, tsOverride) {
+                            if (!m || typeof m !== 'object') return;
+                            var sc = m.code || m.shortcode || '';
+                            if (!sc || typeof sc !== 'string' || seen[sc]) return;
+                            seen[sc] = true;
+                            var owner = m.user || m.owner || {};
+                            var isVid = !!(m.is_video || m.media_type === 2 || (Array.isArray(m.video_versions) && m.video_versions.length > 0));
+                            var isCar = !!(m.media_type === 8 || (Array.isArray(m.carousel_media) && m.carousel_media.length > 0));
+                            var thumb = m.display_url || m.thumbnail_src || '';
+                            if (!thumb && m.image_versions2 && Array.isArray(m.image_versions2.candidates) && m.image_versions2.candidates.length > 0) {
+                                thumb = m.image_versions2.candidates[0].url || '';
+                            }
+                            var vidUrl = m.video_url || '';
+                            if (!vidUrl && Array.isArray(m.video_versions) && m.video_versions.length > 0) {
+                                vidUrl = m.video_versions[0].url || '';
+                            }
+                            var cap = '';
+                            if (m.caption && typeof m.caption === 'object' && m.caption.text) cap = String(m.caption.text);
+                            else if (typeof m.caption === 'string') cap = m.caption;
+                            else if (m.edge_media_to_caption && Array.isArray(m.edge_media_to_caption.edges) && m.edge_media_to_caption.edges[0]) {
+                                cap = String(m.edge_media_to_caption.edges[0].node.text || '');
+                            }
+                            var ts = Number(tsOverride || m.reposted_at || m.taken_at || m.taken_at_timestamp || 0) || 0;
+                            out.push({
+                                shortcode: sc,
+                                mediaId: String(m.pk || m.id || ''),
+                                authorUsername: String(owner.username || ''),
+                                authorFullName: String(owner.full_name || ''),
+                                authorAvatarUrl: String(owner.profile_pic_url || ''),
+                                mediaType: isVid ? 'video' : (isCar ? 'carousel' : 'image'),
+                                caption: cap,
+                                thumbnailUrl: thumb,
+                                videoUrl: vidUrl,
+                                repostedAt: ts
+                            });
+                        }
+                        function walk(n, depth) {
+                            if (!n || typeof n !== 'object' || depth > 14) return;
+                            if (Array.isArray(n)) {
+                                for (var i = 0; i < n.length; i++) walk(n[i], depth + 1);
+                                return;
+                            }
+                            var keys = Object.keys(n);
+                            for (var k = 0; k < keys.length; k++) {
+                                var key = keys[k];
+                                var low = key.toLowerCase();
+                                var val = n[key];
+                                if (low.indexOf('repost') !== -1 && val && typeof val === 'object') {
+                                    if (Array.isArray(val.edges)) {
+                                        val.edges.forEach(function(e) {
+                                            if (e && e.node) {
+                                                var node = e.node;
+                                                pushMedia(node.media || node.reposted_media || node, node.created_at || node.reposted_at || 0);
+                                            }
+                                        });
+                                    } else if (Array.isArray(val.items)) {
+                                        val.items.forEach(function(it) {
+                                            pushMedia(it.media || it.reposted_media || it, it.created_at || it.reposted_at || 0);
+                                        });
+                                    } else if (val.media || val.code || val.shortcode) {
+                                        pushMedia(val.media || val, val.created_at || val.reposted_at || 0);
+                                    }
+                                }
+                                walk(val, depth + 1);
+                            }
+                        }
+                        walk(root, 0);
+                        if (out.length > 0 && window.RepostsBridge) {
+                            window.RepostsBridge.onRepostBatch(JSON.stringify({ status: 'ok', authoritative: true, items: out }));
+                        }
+                    } catch (_) {}
+                }
+                var origFetch = window.fetch;
+                if (origFetch) {
+                    window.fetch = function() {
+                        return origFetch.apply(this, arguments).then(function(resp) {
+                            try {
+                                var url = String((arguments[0] && arguments[0].url) || arguments[0] || '');
+                                if (url.indexOf('graphql') !== -1 || url.indexOf('repost') !== -1) {
+                                    resp.clone().text().then(extractRepostsFromPayload).catch(function(){});
+                                }
+                            } catch (_) {}
+                            return resp;
+                        });
+                    };
+                }
+                var origSend = XMLHttpRequest.prototype.send;
+                XMLHttpRequest.prototype.send = function() {
+                    this.addEventListener('load', function() {
+                        try {
+                            var url = String(this.responseURL || '');
+                            if (url.indexOf('graphql') !== -1 || url.indexOf('repost') !== -1) {
+                                extractRepostsFromPayload(this.responseText || '');
+                            }
+                        } catch (_) {}
+                    });
+                    return origSend.apply(this, arguments);
+                };
+            })();
+        """.trimIndent()
+    }
+
+    private fun buildRepostsDomExtractJs(username: String): String {
+        return """
+            (function() {
+                try {
+                    if (!window.RepostsBridge) return;
+                    var path = String(window.location.pathname || '').toLowerCase();
+                    if (path.indexOf('/accounts/login') !== -1) {
+                        window.RepostsBridge.onRepostBatch(JSON.stringify({ status: 'login_wall' }));
+                        return;
+                    }
+                    var bodyText = (document.body && document.body.innerText || '').toLowerCase();
+                    if (bodyText.indexOf('this account is private') !== -1 ||
+                        bodyText.indexOf('bu hesab gizlidir') !== -1 ||
+                        bodyText.indexOf('это закрытый аккаунт') !== -1) {
+                        window.RepostsBridge.onRepostBatch(JSON.stringify({ status: 'private' }));
+                        return;
+                    }
+
+                    // Parse embedded JSON scripts for reposts connections
+                    var out = [];
+                    var seen = {};
+                    function pushMedia(m, tsOverride) {
+                        if (!m || typeof m !== 'object') return;
+                        var sc = m.code || m.shortcode || '';
+                        if (!sc || typeof sc !== 'string' || seen[sc]) return;
+                        seen[sc] = true;
+                        var owner = m.user || m.owner || {};
+                        var isVid = !!(m.is_video || m.media_type === 2 || (Array.isArray(m.video_versions) && m.video_versions.length > 0));
+                        var isCar = !!(m.media_type === 8 || (Array.isArray(m.carousel_media) && m.carousel_media.length > 0));
+                        var thumb = m.display_url || m.thumbnail_src || '';
+                        if (!thumb && m.image_versions2 && Array.isArray(m.image_versions2.candidates) && m.image_versions2.candidates[0]) {
+                            thumb = m.image_versions2.candidates[0].url || '';
+                        }
+                        var vidUrl = m.video_url || '';
+                        if (!vidUrl && Array.isArray(m.video_versions) && m.video_versions[0]) {
+                            vidUrl = m.video_versions[0].url || '';
+                        }
+                        var cap = '';
+                        if (m.caption && typeof m.caption === 'object' && m.caption.text) cap = String(m.caption.text);
+                        else if (typeof m.caption === 'string') cap = m.caption;
+                        out.push({
+                            shortcode: sc,
+                            mediaId: String(m.pk || m.id || ''),
+                            authorUsername: String(owner.username || ''),
+                            authorFullName: String(owner.full_name || ''),
+                            authorAvatarUrl: String(owner.profile_pic_url || ''),
+                            mediaType: isVid ? 'video' : (isCar ? 'carousel' : 'image'),
+                            caption: cap,
+                            thumbnailUrl: thumb,
+                            videoUrl: vidUrl,
+                            repostedAt: Number(tsOverride || m.reposted_at || m.taken_at || 0) || 0
+                        });
+                    }
+                    document.querySelectorAll('script[type="application/json"]').forEach(function(scEl) {
+                        var txt = scEl.textContent || '';
+                        if (txt.toLowerCase().indexOf('repost') === -1) return;
+                        try {
+                            var obj = JSON.parse(txt);
+                            (function walk(n, d) {
+                                if (!n || typeof n !== 'object' || d > 12) return;
+                                if (Array.isArray(n)) { n.forEach(function(x){ walk(x, d+1); }); return; }
+                                Object.keys(n).forEach(function(k) {
+                                    var v = n[k];
+                                    if (k.toLowerCase().indexOf('repost') !== -1 && v && typeof v === 'object') {
+                                        if (Array.isArray(v.edges)) v.edges.forEach(function(e){ if (e && e.node) pushMedia(e.node.media || e.node, e.node.created_at || 0); });
+                                        if (Array.isArray(v.items)) v.items.forEach(function(it){ pushMedia(it.media || it, it.created_at || 0); });
+                                    }
+                                    walk(v, d+1);
+                                });
+                            })(obj, 0);
+                        } catch (_) {}
+                    });
+
+                    // DOM anchor fallback ONLY when we are confirmed on the /reposts route
+                    var onRepostsPath = path.indexOf('/reposts') !== -1;
+                    if (onRepostsPath) {
+                        var anchors = document.querySelectorAll('main a[href*="/p/"], main a[href*="/reel/"], article a[href*="/p/"], article a[href*="/reel/"]');
+                        anchors.forEach(function(a) {
+                            var href = a.getAttribute('href') || '';
+                            var match = href.match(/\/(p|reel)\/([A-Za-z0-9_-]+)/);
+                            if (!match) return;
+                            var kind = match[1];
+                            var sc = match[2];
+                            if (seen[sc]) return;
+                            seen[sc] = true;
+                            var img = a.querySelector('img');
+                            var thumb = img ? (img.getAttribute('src') || '') : '';
+                            var alt = img ? (img.getAttribute('alt') || '') : '';
+                            var hasVideoSvg = !!a.querySelector('svg[aria-label*="Reel"], svg[aria-label*="Video"], svg[aria-label*="Clip"]');
+                            out.push({
+                                shortcode: sc,
+                                mediaId: '',
+                                authorUsername: '',
+                                authorFullName: '',
+                                authorAvatarUrl: '',
+                                mediaType: (kind === 'reel' || hasVideoSvg) ? 'video' : 'image',
+                                caption: alt,
+                                thumbnailUrl: thumb,
+                                videoUrl: '',
+                                repostedAt: 0
+                            });
+                        });
+                    }
+
+                    if (out.length > 0) {
+                        window.RepostsBridge.onRepostBatch(JSON.stringify({ status: 'ok', authoritative: onRepostsPath, items: out }));
+                    } else if (onRepostsPath && (
+                        bodyText.indexOf('no reposts') !== -1 ||
+                        bodyText.indexOf('repostlar yoxdur') !== -1 ||
+                        bodyText.indexOf('нет репостов') !== -1 ||
+                        bodyText.indexOf('share posts you like') !== -1
+                    )) {
+                        window.RepostsBridge.onRepostBatch(JSON.stringify({ status: 'empty' }));
+                    }
+
+                    window.scrollBy(0, 700);
                 } catch (_) {}
             })();
         """.trimIndent()

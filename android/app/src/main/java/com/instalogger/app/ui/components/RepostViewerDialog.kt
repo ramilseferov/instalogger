@@ -1,0 +1,416 @@
+package com.instalogger.app.ui.components
+
+import android.net.Uri
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.instalogger.app.InstaLoggerApp
+import com.instalogger.app.R
+import com.instalogger.app.data.local.RepostEntity
+import com.instalogger.app.ui.theme.AccentBlue
+import com.instalogger.app.ui.theme.StatusGreen
+import com.instalogger.app.util.LanguageManager
+import com.instalogger.app.util.RepostMediaResolution
+import com.instalogger.app.util.VaultPlaybackBridge
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.*
+
+@Composable
+fun RepostViewerDialog(
+    repost: RepostEntity,
+    onDismiss: () -> Unit,
+    onOpenAuthorProfile: ((String) -> Unit)? = null
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        LanguageManager.ProvideLocalizedContext {
+            RepostViewerDialogContent(
+                repost = repost,
+                onDismiss = onDismiss,
+                onOpenAuthorProfile = onOpenAuthorProfile
+            )
+        }
+    }
+}
+
+@Composable
+private fun RepostViewerDialogContent(
+    repost: RepostEntity,
+    onDismiss: () -> Unit,
+    onOpenAuthorProfile: ((String) -> Unit)?
+) {
+    val context = LocalContext.current
+    val app = context.applicationContext as InstaLoggerApp
+
+    var resolution by remember(repost.id) { mutableStateOf<RepostMediaResolution?>(null) }
+    var playbackUri by remember(repost.id) { mutableStateOf<Uri?>(null) }
+    var isLoading by remember(repost.id) { mutableStateOf(true) }
+
+    LaunchedEffect(repost.id) {
+        isLoading = true
+        val res = app.repostCacheManager.openRepost(repost)
+        resolution = res
+
+        // Prepare video URI cleanly (decrypting Vault file to temp playback bridge if needed)
+        val uri: Uri? = when (res) {
+            is RepostMediaResolution.FromOwnArchive -> {
+                if (res.isVideo) withContext(Dispatchers.IO) {
+                    VaultPlaybackBridge.prepareShareableUri(context, res.localFile, "mp4")?.first
+                } else null
+            }
+            is RepostMediaResolution.FromCrossAccountArchive -> {
+                if (res.isVideo) withContext(Dispatchers.IO) {
+                    VaultPlaybackBridge.prepareShareableUri(context, res.localFile, "mp4")?.first
+                } else null
+            }
+            is RepostMediaResolution.FromRepostCache -> {
+                if (res.isVideo) withContext(Dispatchers.IO) {
+                    VaultPlaybackBridge.prepareShareableUri(context, res.localFile, "mp4")?.first
+                } else null
+            }
+            is RepostMediaResolution.StreamedOnDemand -> {
+                if (res.isVideo) {
+                    if (res.localFile != null) {
+                        withContext(Dispatchers.IO) {
+                            VaultPlaybackBridge.prepareShareableUri(context, res.localFile, "mp4")?.first
+                        }
+                    } else {
+                        Uri.parse(res.remoteUrl)
+                    }
+                } else null
+            }
+            else -> null
+        }
+        playbackUri = uri
+        isLoading = false
+    }
+
+    val dateFormatter = remember { SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()) }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("repost_viewer_dialog"),
+        color = Color(0xFF0A0C10)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            // Top Bar with Author Info & Close
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.12f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Repeat,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    val authorLabel = when {
+                        repost.isOwnPost -> stringResource(R.string.reposts_own_post_badge)
+                        repost.originalAuthorUsername.isNotBlank() -> "@${repost.originalAuthorUsername}"
+                        else -> "/p/${repost.originalShortcode}"
+                    }
+                    Text(
+                        text = authorLabel,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = dateFormatter.format(Date(repost.repostedAt)),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.65f)
+                    )
+                }
+
+                if (repost.originalAuthorUsername.isNotBlank() && onOpenAuthorProfile != null && !repost.isOwnPost) {
+                    FilledTonalIconButton(
+                        onClick = { onOpenAuthorProfile(repost.originalAuthorUsername) },
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = Color.White.copy(alpha = 0.12f),
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Person,
+                            contentDescription = stringResource(R.string.target_detail_title),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("repost_viewer_close")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = stringResource(R.string.action_close),
+                        tint = Color.White
+                    )
+                }
+            }
+
+            // Source Status Pill & Vanished Indicator Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val (badgeText, badgeColor) = when (val r = resolution) {
+                    is RepostMediaResolution.FromOwnArchive ->
+                        stringResource(R.string.reposts_source_own_archive) to StatusGreen
+                    is RepostMediaResolution.FromCrossAccountArchive ->
+                        stringResource(R.string.reposts_source_cross_archive, r.ownerUsername) to StatusGreen
+                    is RepostMediaResolution.FromRepostCache ->
+                        stringResource(R.string.reposts_source_cached) to Color(0xFFA855F7)
+                    is RepostMediaResolution.StreamedOnDemand ->
+                        if (r.cachedNow) stringResource(R.string.reposts_source_cached_now) to AccentBlue
+                        else stringResource(R.string.reposts_source_online) to AccentBlue
+                    is RepostMediaResolution.UnavailableRemoved ->
+                        stringResource(R.string.reposts_badge_vanished) to Color(0xFFEF4444)
+                    is RepostMediaResolution.Error ->
+                        stringResource(R.string.reposts_source_error) to Color(0xFFEF4444)
+                    null -> stringResource(R.string.reposts_opening_status) to Color.White.copy(alpha = 0.6f)
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = badgeColor.copy(alpha = 0.22f),
+                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.55f))
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+
+                if (repost.isVanished) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFFEF4444).copy(alpha = 0.24f),
+                        border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.65f))
+                    ) {
+                        Text(
+                            text = stringResource(R.string.reposts_badge_vanished),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFFCA5A5),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+
+            // Main Media Stage
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    isLoading -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp)
+                            Text(
+                                text = stringResource(R.string.reposts_opening_status),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.78f)
+                            )
+                        }
+                    }
+                    resolution is RepostMediaResolution.UnavailableRemoved -> {
+                        UnavailableRepostCard(
+                            repost = repost,
+                            message = stringResource(R.string.reposts_removed_before_open_desc)
+                        )
+                    }
+                    resolution is RepostMediaResolution.Error -> {
+                        UnavailableRepostCard(
+                            repost = repost,
+                            message = stringResource(R.string.reposts_open_failed_desc)
+                        )
+                    }
+                    playbackUri != null -> {
+                        val videoUri = playbackUri!!
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                VideoView(ctx).apply {
+                                    val controller = MediaController(ctx)
+                                    controller.setAnchorView(this)
+                                    setMediaController(controller)
+                                    setVideoURI(videoUri)
+                                    setOnPreparedListener { mp ->
+                                        mp.isLooping = true
+                                        start()
+                                    }
+                                }
+                            },
+                            update = { view ->
+                                if (!view.isPlaying) {
+                                    view.start()
+                                }
+                            }
+                        )
+                    }
+                    else -> {
+                        val imageModel: Any? = when (val r = resolution) {
+                            is RepostMediaResolution.FromOwnArchive -> r.localFile
+                            is RepostMediaResolution.FromCrossAccountArchive -> r.localFile
+                            is RepostMediaResolution.FromRepostCache -> r.localFile
+                            is RepostMediaResolution.StreamedOnDemand -> r.localFile ?: r.remoteUrl
+                            else -> repost.thumbnailUrl
+                        }
+                        AsyncImage(
+                            model = ImageRequest.Builder(context)
+                                .data(imageModel)
+                                .crossfade(true)
+                                .build(),
+                            contentDescription = repost.caption ?: repost.originalShortcode,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+            }
+
+            // Bottom Caption & Metadata Drawer
+            if (!repost.caption.isNullOrBlank() || repost.vanishedAt != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 160.dp)
+                        .verticalScroll(rememberScrollState())
+                        .background(Color(0xFF11141B))
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (repost.vanishedAt != null) {
+                        Text(
+                            text = stringResource(
+                                R.string.reposts_vanished_at_label,
+                                dateFormatter.format(Date(repost.vanishedAt))
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFFCA5A5),
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    if (!repost.caption.isNullOrBlank()) {
+                        Text(
+                            text = repost.caption,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.88f),
+                            lineHeight = 18.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnavailableRepostCard(
+    repost: RepostEntity,
+    message: String
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(CircleShape)
+                .background(Color(0xFFEF4444).copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.HistoryToggleOff,
+                contentDescription = null,
+                tint = Color(0xFFFCA5A5),
+                modifier = Modifier.size(32.dp)
+            )
+        }
+        Text(
+            text = stringResource(R.string.reposts_removed_before_open_title),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = Color.White
+        )
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = Color.White.copy(alpha = 0.72f),
+            lineHeight = 19.sp
+        )
+    }
+}

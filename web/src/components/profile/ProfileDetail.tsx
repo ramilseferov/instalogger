@@ -6,6 +6,7 @@ import {
   DownloadItem,
   TargetPoolConfig,
   TargetPoolOverrideMode,
+  RepostRecord,
 } from '../../types';
 import { api } from '../../api/client';
 import { Card } from '../common/Card';
@@ -21,6 +22,7 @@ import { FollowersModal } from './FollowersModal';
 import { FollowerGrowthChart } from './FollowerGrowthChart';
 import { HighlightCirclesRow } from './HighlightCirclesRow';
 import { InstagramStoryViewerModal } from './InstagramStoryViewerModal';
+import { RepostsGallery } from './RepostsGallery';
 import { useWebSocket } from '../../hooks/useWebSocket';
 import { useI18n } from '../../i18n';
 import {
@@ -40,6 +42,7 @@ import {
   Pause,
   Play,
   Clock,
+  Repeat2,
 } from 'lucide-react';
 
 interface ProfileDetailProps {
@@ -58,9 +61,12 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
   onTargetUpdated,
 }) => {
   const { t } = useI18n();
-  const [activeTab, setActiveTab] = useState<'gallery' | 'timeline'>('gallery');
+  const [activeTab, setActiveTab] = useState<'gallery' | 'reposts' | 'timeline'>('gallery');
   const [logs, setLogs] = useState<ChangeLog[]>([]);
   const [media, setMedia] = useState<ArchivedMedia[]>([]);
+  const [reposts, setReposts] = useState<RepostRecord[]>([]);
+  const [repostsEnabled, setRepostsEnabled] = useState(true);
+  const [syncingReposts, setSyncingReposts] = useState(false);
   const [pool, setPool] = useState<TargetPoolConfig | null>(null);
   const [loadingData, setLoadingData] = useState(true);
   const [hasSession, setHasSession] = useState(true);
@@ -90,18 +96,30 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
     } catch {}
   }, [target.id]);
 
+  const loadReposts = useCallback(async () => {
+    try {
+      const list = await api.getTargetReposts(target.id);
+      setReposts(list);
+    } catch {}
+  }, [target.id]);
+
   const loadData = useCallback(async () => {
     try {
-      const [l, m, p, s] = await Promise.all([
+      const [l, m, rp, p, s] = await Promise.all([
         api.getLogs(target.id),
         api.getMedia(target.id),
+        api.getTargetReposts(target.id).catch(() => [] as RepostRecord[]),
         api.getTargetPool(target.id).catch(() => null),
         api.getSettings().catch(() => null),
       ]);
       setLogs(l);
       setMedia(m);
+      setReposts(rp);
       if (p) setPool(p);
-      if (s) setHasSession(Boolean(s.has_session_cookie));
+      if (s) {
+        setHasSession(Boolean(s.has_session_cookie));
+        setRepostsEnabled(s.reposts_enabled ?? true);
+      }
     } catch (e: any) {
       showToast('err', e?.message || t.toast_check_failed);
     } finally {
@@ -138,7 +156,7 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
       loadData();
       loadDownloadsState();
       onTargetUpdated();
-    } else if (msg.type === 'media_discovered' || msg.type === 'media_updated') {
+    } else if (msg.type === 'media_discovered' || msg.type === 'media_updated' || msg.type === 'repost_added' || msg.type === 'repost_vanished') {
       loadData();
       loadDownloadsState();
     } else if (msg.type === 'download_update') {
@@ -169,6 +187,20 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
       showToast('err', `${t.toast_check_failed}: ${e?.message || ''}`);
     } finally {
       setSyncingTrigger(false);
+    }
+  };
+
+  const handleSyncReposts = async () => {
+    if (syncingReposts) return;
+    setSyncingReposts(true);
+    try {
+      await api.syncTargetReposts(target.id);
+      await loadReposts();
+      showToast('ok', t.reposts_sync_done);
+    } catch (e: any) {
+      showToast('err', `${t.toast_check_failed}: ${e?.message || ''}`);
+    } finally {
+      setSyncingReposts(false);
     }
   };
 
@@ -678,7 +710,7 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
           onSelectHighlight={(title, items) => setActiveStoryGroup({ title, items })}
         />
 
-        <SegmentedControl<'gallery' | 'timeline'>
+        <SegmentedControl<'gallery' | 'reposts' | 'timeline'>
           value={activeTab}
           onChange={setActiveTab}
           options={[
@@ -687,6 +719,12 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
               label: t.archive_gallery,
               count: media.length,
               icon: <Layers size={14} strokeWidth={1.75} />,
+            },
+            {
+              value: 'reposts',
+              label: t.reposts_tab_title,
+              count: reposts.length,
+              icon: <Repeat2 size={14} strokeWidth={1.75} />,
             },
             {
               value: 'timeline',
@@ -707,6 +745,19 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
               downloadMap={downloadMap}
               onSyncMedia={!target.is_private ? handleSyncMedia : undefined}
               onDeleteMedia={handleDeleteMediaItem}
+            />
+          ) : activeTab === 'reposts' ? (
+            <RepostsGallery
+              targetId={target.id}
+              reposts={reposts}
+              loading={loadingData}
+              syncing={syncingReposts}
+              isPrivate={target.is_private}
+              followedByViewer={target.followed_by_viewer}
+              repostsEnabled={repostsEnabled}
+              onSyncReposts={handleSyncReposts}
+              onOpenSettings={onOpenSettings}
+              onReloadReposts={loadReposts}
             />
           ) : loadingData ? (
             <SkeletonTimeline count={3} />

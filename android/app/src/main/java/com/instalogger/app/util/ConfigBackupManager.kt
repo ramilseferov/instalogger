@@ -247,6 +247,13 @@ object ConfigBackupManager {
             put("update_wifi_only", sm.updateWifiOnly.value)
             put("update_auto_download_wifi", sm.updateAutoDownloadWifi.value)
             put("update_channel", sm.updateChannel.value.key)
+            put("reposts_enabled", sm.repostsEnabled.value)
+            put("reposts_reuse_archives", sm.repostsReuseArchives.value)
+            put("reposts_cache_on_open", sm.repostsCacheOnOpen.value)
+            put("reposts_cache_max_mb", sm.repostsCacheMaxMb.value)
+            put("reposts_cache_retention_days", sm.repostsCacheRetentionDays.value)
+            put("reposts_notify_new", sm.repostsNotifyNew.value)
+            put("reposts_notify_vanished", sm.repostsNotifyVanished.value)
         }
 
         val categoriesObj = JSONObject()
@@ -724,6 +731,34 @@ object ConfigBackupManager {
             }
             if (s.has("update_channel")) {
                 sm.setUpdateChannel(AppUpdateChannel.fromKey(s.optString("update_channel")))
+                settingsApplied++
+            }
+            if (s.has("reposts_enabled")) {
+                sm.setRepostsEnabled(s.optBoolean("reposts_enabled", true))
+                settingsApplied++
+            }
+            if (s.has("reposts_reuse_archives")) {
+                sm.setRepostsReuseArchives(s.optBoolean("reposts_reuse_archives", true))
+                settingsApplied++
+            }
+            if (s.has("reposts_cache_on_open")) {
+                sm.setRepostsCacheOnOpen(s.optBoolean("reposts_cache_on_open", true))
+                settingsApplied++
+            }
+            if (s.has("reposts_cache_max_mb")) {
+                sm.setRepostsCacheMaxMb(s.optInt("reposts_cache_max_mb", 250))
+                settingsApplied++
+            }
+            if (s.has("reposts_cache_retention_days")) {
+                sm.setRepostsCacheRetentionDays(s.optInt("reposts_cache_retention_days", 30))
+                settingsApplied++
+            }
+            if (s.has("reposts_notify_new")) {
+                sm.setRepostsNotifyNew(s.optBoolean("reposts_notify_new", true))
+                settingsApplied++
+            }
+            if (s.has("reposts_notify_vanished")) {
+                sm.setRepostsNotifyVanished(s.optBoolean("reposts_notify_vanished", true))
                 settingsApplied++
             }
         }
