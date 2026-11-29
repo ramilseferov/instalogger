@@ -427,9 +427,26 @@ class AppSettingsManager(private val context: Context) {
     private val _repostsNotifyVanished = MutableStateFlow(loadBoolean(KEY_REPOSTS_NOTIFY_VANISHED, true))
     val repostsNotifyVanished: StateFlow<Boolean> = _repostsNotifyVanished.asStateFlow()
 
+    private val _repostsBackgroundIndexEnabled = MutableStateFlow(loadBoolean(KEY_REPOSTS_BG_INDEX_ENABLED, true))
+    val repostsBackgroundIndexEnabled: StateFlow<Boolean> = _repostsBackgroundIndexEnabled.asStateFlow()
+
+    private val _repostsBackgroundIntervalMin = MutableStateFlow(prefs.getInt(KEY_REPOSTS_BG_INTERVAL_MIN, 15).coerceIn(5, 180))
+    val repostsBackgroundIntervalMin: StateFlow<Int> = _repostsBackgroundIntervalMin.asStateFlow()
+
     fun setRepostsEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_REPOSTS_ENABLED, enabled).apply()
         _repostsEnabled.value = enabled
+    }
+
+    fun setRepostsBackgroundIndexEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_REPOSTS_BG_INDEX_ENABLED, enabled).apply()
+        _repostsBackgroundIndexEnabled.value = enabled
+    }
+
+    fun setRepostsBackgroundIntervalMin(minutes: Int) {
+        val safe = minutes.coerceIn(5, 180)
+        prefs.edit().putInt(KEY_REPOSTS_BG_INTERVAL_MIN, safe).apply()
+        _repostsBackgroundIntervalMin.value = safe
     }
 
     fun setRepostsReuseArchives(enabled: Boolean) {
@@ -892,6 +909,8 @@ class AppSettingsManager(private val context: Context) {
         const val KEY_REPOSTS_CACHE_RETENTION_DAYS = "pref_reposts_cache_retention_days"
         const val KEY_REPOSTS_NOTIFY_NEW = "pref_reposts_notify_new"
         const val KEY_REPOSTS_NOTIFY_VANISHED = "pref_reposts_notify_vanished"
+        const val KEY_REPOSTS_BG_INDEX_ENABLED = "pref_reposts_bg_index_enabled"
+        const val KEY_REPOSTS_BG_INTERVAL_MIN = "pref_reposts_bg_interval_min"
         const val DEFAULT_POOL_FIXED_THRESHOLD = 50L
         const val DEFAULT_POOL_PERCENT_THRESHOLD = 0.5f
         const val DEFAULT_POOL_SPIKE_MULTIPLIER = 3.0f

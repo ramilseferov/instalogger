@@ -23,8 +23,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -62,9 +64,19 @@ class ProfileInspector(
     private val _repostSyncState = kotlinx.coroutines.flow.MutableStateFlow<Map<String, PostSyncStatus>>(emptyMap())
     val repostSyncState: kotlinx.coroutines.flow.StateFlow<Map<String, PostSyncStatus>> = _repostSyncState
 
+    private val _repostIndexingProgress = kotlinx.coroutines.flow.MutableStateFlow<Map<String, Int>>(emptyMap())
+    val repostIndexingProgress: kotlinx.coroutines.flow.StateFlow<Map<String, Int>> = _repostIndexingProgress
+
     private val commentSyncMutexMap = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
     private val repostSyncMutexMap = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
     private val lastRepostsCheckMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    // Global bounded concurrency for highlight/story CDN media caching (prevents OkHttp socket starvation/timeouts)
+    private val mediaCacheSemaphore = Semaphore(3)
+
+    // 2-consecutive-scan confirmation maps to prevent phantom Instagram pagination unfollow -> re-follow alerts
+    private val pendingFollowerLossStrikes = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, Int>>()
+    private val pendingFollowingLossStrikes = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, Int>>()
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
@@ -843,15 +855,16 @@ class ProfileInspector(
                 storyGrew = storyGrew,
                 followedByViewer = snapshot.followedByViewer
             )
-            // 9. Privacy-aware metadata-only Reposts auto-indexing (triggers immediately when account opens!)
-            if (settingsManager.repostsEnabled.value) {
+            // 9. Privacy-aware background metadata-only Reposts auto-indexing (streams one-by-one in appBackgroundScope)
+            if (settingsManager.repostsEnabled.value && settingsManager.repostsBackgroundIndexEnabled.value) {
                 val lastRepostAt = lastRepostsCheckMs[cleanUser] ?: 0L
                 val existingRepostsCount = database.repostDao().getTotalCountForUser(cleanUser)
+                val intervalMs = settingsManager.repostsBackgroundIntervalMin.value.coerceIn(5, 180) * 60_000L
                 val repostsDue = wasPrivateToPublic ||
                     existingRepostsCount == 0 ||
-                    (now - lastRepostAt >= REPOSTS_REFRESH_INTERVAL_MS)
+                    (now - lastRepostAt >= intervalMs)
                 if (repostsDue) {
-                    syncRepostsForTarget(cleanUser, force = wasPrivateToPublic)
+                    triggerBackgroundRepostSync(cleanUser, force = wasPrivateToPublic)
                 }
             }
         } else {
@@ -1624,6 +1637,40 @@ class ProfileInspector(
         netDelta
     }
 
+    private fun stableRelationshipKey(user: InstagramUserSummary): String {
+        val cleanId = user.id.trim()
+        return if (cleanId.isNotBlank() && cleanId.all(Char::isDigit)) {
+            "id:$cleanId"
+        } else {
+            "u:${user.username.trim().lowercase()}"
+        }
+    }
+
+    suspend fun refreshRelationshipsForTarget(username: String) = withContext(Dispatchers.IO) {
+        val cleanUser = username.trim().trimStart('@').lowercase()
+        val target = database.targetDao().getTarget(cleanUser)
+        val cookie = sessionManager.getCookieString()
+        var targetId = target?.instagramId?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+        var followersTotal = target?.followersCount ?: 0L
+        var followingTotal = target?.followingCount ?: 0L
+        if (targetId == null) {
+            val snap = instagramEngine.fetchProfile(cleanUser, cookie).getOrNull()
+            targetId = snap?.instagramId?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+            if (snap != null) {
+                followersTotal = snap.followersCount
+                followingTotal = snap.followingCount
+                if (target != null && targetId != null) {
+                    database.targetDao().insertTarget(target.copy(instagramId = targetId))
+                }
+            }
+        }
+        if (targetId.isNullOrBlank()) return@withContext
+        val now = System.currentTimeMillis()
+        val guardEnabled = getSettingsManager().listCompletenessGuardEnabled.value
+        inspectFollowersList(cleanUser, targetId, cookie, now, followersTotal, guardEnabled)
+        inspectFollowingList(cleanUser, targetId, cookie, now, followingTotal, guardEnabled)
+    }
+
     private suspend fun inspectFollowersList(
         username: String,
         targetId: String,
@@ -1633,84 +1680,143 @@ class ProfileInspector(
         completenessGuardEnabled: Boolean = true
     ) {
         try {
-            val fetchLimit = if (reportedTotalCount in 1..500) reportedTotalCount.toInt().coerceAtLeast(100) else 500
-            val freshUsers = instagramEngine.fetchFollowersList(targetId, cookie, limit = fetchLimit)
-            if (freshUsers.isEmpty()) return
+            val fetchLimit = when {
+                reportedTotalCount in 1..1500 -> (reportedTotalCount.toInt() + 50).coerceAtLeast(150)
+                else -> 1200
+            }
+            val fetchResult = instagramEngine.fetchFollowersListDetailed(targetId, cookie, limit = fetchLimit)
+            val freshUsers = fetchResult.users
+            if (freshUsers.isEmpty() || fetchResult.rateLimited) return
+
             val decision = ListCompletenessGuard.evaluate(
                 fetchedCount = freshUsers.size,
                 reportedTotalCount = reportedTotalCount,
-                guardEnabled = completenessGuardEnabled
+                guardEnabled = completenessGuardEnabled,
+                reachedEnd = fetchResult.reachedEnd
             )
 
+            // NEVER overwrite or diff against an incomplete/truncated follower slice!
+            if (!decision.allowArchiveOverwrite) {
+                AppLogger.d(
+                    "ProfileInspector",
+                    "Skipped followers diff/overwrite for @$username: status=${decision.status} fetched=${freshUsers.size}/$reportedTotalCount reachedEnd=${fetchResult.reachedEnd}"
+                )
+                return
+            }
+
             val oldJson = ArchiveDirectoryManager.getUserArchiveJson(context, username, "followers.json")
-            if (decision.allowArchiveOverwrite && !oldJson.isNullOrBlank() && (decision.allowGainAlerts || decision.allowLossAlerts)) {
+            val oldUsers: List<InstagramUserSummary> = if (!oldJson.isNullOrBlank()) {
                 val oldType = object : com.google.gson.reflect.TypeToken<List<InstagramUserSummary>>() {}.type
-                val oldUsers: List<InstagramUserSummary> = try {
+                try {
                     gson.fromJson(oldJson, oldType) ?: emptyList()
                 } catch (_: Exception) {
                     emptyList()
                 }
+            } else emptyList()
 
-                if (oldUsers.isNotEmpty()) {
-                    val oldSet = oldUsers.map { it.username.lowercase() }.toSet()
-                    val newSet = freshUsers.map { it.username.lowercase() }.toSet()
+            val strikeMap = pendingFollowerLossStrikes.computeIfAbsent(username) { java.util.concurrent.ConcurrentHashMap() }
+            val mergedBaseline = LinkedHashMap<String, InstagramUserSummary>()
+            for (u in freshUsers) {
+                mergedBaseline[stableRelationshipKey(u)] = u
+            }
 
-                    val gained = if (decision.allowGainAlerts) freshUsers.filter { it.username.lowercase() !in oldSet } else emptyList()
-                    val lost = if (decision.allowLossAlerts) oldUsers.filter { it.username.lowercase() !in newSet } else emptyList()
+            if (oldUsers.isNotEmpty() && (decision.allowGainAlerts || decision.allowLossAlerts)) {
+                val oldByKey = oldUsers.associateBy { stableRelationshipKey(it) }
+                val oldUsernames = oldUsers.map { it.username.lowercase() }.toSet()
+                val newKeys = mergedBaseline.keys
+                val newUsernames = freshUsers.map { it.username.lowercase() }.toSet()
 
-                    for (u in gained) {
-                        val title = LanguageManager.getString(context, R.string.notif_follower_gained_title, username, u.username)
-                        val desc = LanguageManager.getString(context, R.string.notif_follower_gained_desc, u.fullName.ifBlank { "@" + u.username })
-                        database.followerAuditDao().insertAudit(
-                            FollowerAuditEntity(
-                                targetUsername = username,
-                                eventType = "follower_gained",
-                                username = u.username,
-                                fullName = u.fullName,
-                                profilePicUrl = u.profilePicUrl,
-                                timestamp = now
-                            )
-                        )
-                        database.changeLogDao().insertLog(
-                            ChangeLogEntity(
-                                targetUsername = username,
-                                eventType = "follower_gained",
-                                title = title,
-                                newValue = "@${u.username}",
-                                timestamp = now
-                            )
-                        )
-                        dispatchAlert(username, "follower_gained", title, desc, now)
+                // Any user who is present now clears any previous 1-scan miss strike
+                for (key in newKeys) {
+                    strikeMap.remove(key)
+                }
+
+                // True gains: neither stable ID nor username existed in old baseline
+                val gained = if (decision.allowGainAlerts) {
+                    freshUsers.filter { u ->
+                        val k = stableRelationshipKey(u)
+                        k !in oldByKey && u.username.lowercase() !in oldUsernames
                     }
+                } else emptyList()
 
-                    for (u in lost) {
-                        val title = LanguageManager.getString(context, R.string.notif_follower_lost_title, username, u.username)
-                        val desc = LanguageManager.getString(context, R.string.notif_follower_lost_desc, u.fullName.ifBlank { "@" + u.username })
-                        database.followerAuditDao().insertAudit(
-                            FollowerAuditEntity(
-                                targetUsername = username,
-                                eventType = "follower_lost",
-                                username = u.username,
-                                fullName = u.fullName,
-                                profilePicUrl = u.profilePicUrl,
-                                timestamp = now
-                            )
-                        )
-                        database.changeLogDao().insertLog(
-                            ChangeLogEntity(
-                                targetUsername = username,
-                                eventType = "follower_lost",
-                                title = title,
-                                oldValue = "@${u.username}",
-                                timestamp = now
-                            )
-                        )
-                        dispatchAlert(username, "follower_lost", title, desc, now)
+                // Candidate losses: absent by both stable ID and username
+                val missingNow = if (decision.allowLossAlerts) {
+                    oldUsers.filter { u ->
+                        val k = stableRelationshipKey(u)
+                        k !in newKeys && u.username.lowercase() !in newUsernames
                     }
+                } else emptyList()
+
+                val confirmedLost = mutableListOf<InstagramUserSummary>()
+                for (u in missingNow) {
+                    val key = stableRelationshipKey(u)
+                    val strikes = (strikeMap[key] ?: 0) + 1
+                    if (strikes >= CONSECUTIVE_UNFOLLOW_CONFIRMS) {
+                        strikeMap.remove(key)
+                        confirmedLost.add(u)
+                    } else {
+                        // Hold in pending state AND keep in baseline snapshot so transient API omissions
+                        // never emit phantom "unfollowed -> followed" oscillation!
+                        strikeMap[key] = strikes
+                        mergedBaseline.putIfAbsent(key, u)
+                    }
+                }
+
+                // Clean up stale strikes for accounts no longer in oldUsers
+                strikeMap.keys.retainAll(oldByKey.keys)
+
+                for (u in gained) {
+                    val title = LanguageManager.getString(context, R.string.notif_follower_gained_title, username, u.username)
+                    val desc = LanguageManager.getString(context, R.string.notif_follower_gained_desc, u.fullName.ifBlank { "@" + u.username })
+                    database.followerAuditDao().insertAudit(
+                        FollowerAuditEntity(
+                            targetUsername = username,
+                            eventType = "follower_gained",
+                            username = u.username,
+                            fullName = u.fullName,
+                            profilePicUrl = u.profilePicUrl,
+                            timestamp = now
+                        )
+                    )
+                    database.changeLogDao().insertLog(
+                        ChangeLogEntity(
+                            targetUsername = username,
+                            eventType = "follower_gained",
+                            title = title,
+                            newValue = "@${u.username}",
+                            timestamp = now
+                        )
+                    )
+                    dispatchAlert(username, "follower_gained", title, desc, now)
+                }
+
+                for (u in confirmedLost) {
+                    val title = LanguageManager.getString(context, R.string.notif_follower_lost_title, username, u.username)
+                    val desc = LanguageManager.getString(context, R.string.notif_follower_lost_desc, u.fullName.ifBlank { "@" + u.username })
+                    database.followerAuditDao().insertAudit(
+                        FollowerAuditEntity(
+                            targetUsername = username,
+                            eventType = "follower_lost",
+                            username = u.username,
+                            fullName = u.fullName,
+                            profilePicUrl = u.profilePicUrl,
+                            timestamp = now
+                        )
+                    )
+                    database.changeLogDao().insertLog(
+                        ChangeLogEntity(
+                            targetUsername = username,
+                            eventType = "follower_lost",
+                            title = title,
+                            oldValue = "@${u.username}",
+                            timestamp = now
+                        )
+                    )
+                    dispatchAlert(username, "follower_lost", title, desc, now)
                 }
             }
 
-            val newJson = gson.toJson(freshUsers)
+            val newJson = gson.toJson(mergedBaseline.values.toList())
             ArchiveDirectoryManager.saveUserArchiveJson(context, username, "followers.json", newJson)
         } catch (e: Exception) {
             Log.w("ProfileInspector", "Failed to inspect followers list for @$username: ${e.message}")
@@ -1726,84 +1832,137 @@ class ProfileInspector(
         completenessGuardEnabled: Boolean = true
     ) {
         try {
-            val fetchLimit = if (reportedTotalCount in 1..500) reportedTotalCount.toInt().coerceAtLeast(100) else 500
-            val freshUsers = instagramEngine.fetchFollowingList(targetId, cookie, limit = fetchLimit)
-            if (freshUsers.isEmpty()) return
+            val fetchLimit = when {
+                reportedTotalCount in 1..1500 -> (reportedTotalCount.toInt() + 50).coerceAtLeast(150)
+                else -> 1200
+            }
+            val fetchResult = instagramEngine.fetchFollowingListDetailed(targetId, cookie, limit = fetchLimit)
+            val freshUsers = fetchResult.users
+            if (freshUsers.isEmpty() || fetchResult.rateLimited) return
+
             val decision = ListCompletenessGuard.evaluate(
                 fetchedCount = freshUsers.size,
                 reportedTotalCount = reportedTotalCount,
-                guardEnabled = completenessGuardEnabled
+                guardEnabled = completenessGuardEnabled,
+                reachedEnd = fetchResult.reachedEnd
             )
 
+            // NEVER overwrite or diff against an incomplete/truncated following slice!
+            if (!decision.allowArchiveOverwrite) {
+                AppLogger.d(
+                    "ProfileInspector",
+                    "Skipped following diff/overwrite for @$username: status=${decision.status} fetched=${freshUsers.size}/$reportedTotalCount reachedEnd=${fetchResult.reachedEnd}"
+                )
+                return
+            }
+
             val oldJson = ArchiveDirectoryManager.getUserArchiveJson(context, username, "following.json")
-            if (decision.allowArchiveOverwrite && !oldJson.isNullOrBlank() && (decision.allowGainAlerts || decision.allowLossAlerts)) {
+            val oldUsers: List<InstagramUserSummary> = if (!oldJson.isNullOrBlank()) {
                 val oldType = object : com.google.gson.reflect.TypeToken<List<InstagramUserSummary>>() {}.type
-                val oldUsers: List<InstagramUserSummary> = try {
+                try {
                     gson.fromJson(oldJson, oldType) ?: emptyList()
                 } catch (_: Exception) {
                     emptyList()
                 }
+            } else emptyList()
 
-                if (oldUsers.isNotEmpty()) {
-                    val oldSet = oldUsers.map { it.username.lowercase() }.toSet()
-                    val newSet = freshUsers.map { it.username.lowercase() }.toSet()
+            val strikeMap = pendingFollowingLossStrikes.computeIfAbsent(username) { java.util.concurrent.ConcurrentHashMap() }
+            val mergedBaseline = LinkedHashMap<String, InstagramUserSummary>()
+            for (u in freshUsers) {
+                mergedBaseline[stableRelationshipKey(u)] = u
+            }
 
-                    val gained = if (decision.allowGainAlerts) freshUsers.filter { it.username.lowercase() !in oldSet } else emptyList()
-                    val lost = if (decision.allowLossAlerts) oldUsers.filter { it.username.lowercase() !in newSet } else emptyList()
+            if (oldUsers.isNotEmpty() && (decision.allowGainAlerts || decision.allowLossAlerts)) {
+                val oldByKey = oldUsers.associateBy { stableRelationshipKey(it) }
+                val oldUsernames = oldUsers.map { it.username.lowercase() }.toSet()
+                val newKeys = mergedBaseline.keys
+                val newUsernames = freshUsers.map { it.username.lowercase() }.toSet()
 
-                    for (u in gained) {
-                        val title = LanguageManager.getString(context, R.string.notif_following_gained_title, username, u.username)
-                        val desc = LanguageManager.getString(context, R.string.notif_following_gained_desc, u.fullName.ifBlank { "@" + u.username })
-                        database.followerAuditDao().insertAudit(
-                            FollowerAuditEntity(
-                                targetUsername = username,
-                                eventType = "following_gained",
-                                username = u.username,
-                                fullName = u.fullName,
-                                profilePicUrl = u.profilePicUrl,
-                                timestamp = now
-                            )
-                        )
-                        database.changeLogDao().insertLog(
-                            ChangeLogEntity(
-                                targetUsername = username,
-                                eventType = "following_gained",
-                                title = title,
-                                newValue = "@${u.username}",
-                                timestamp = now
-                            )
-                        )
-                        dispatchAlert(username, "following_gained", title, desc, now)
+                for (key in newKeys) {
+                    strikeMap.remove(key)
+                }
+
+                val gained = if (decision.allowGainAlerts) {
+                    freshUsers.filter { u ->
+                        val k = stableRelationshipKey(u)
+                        k !in oldByKey && u.username.lowercase() !in oldUsernames
                     }
+                } else emptyList()
 
-                    for (u in lost) {
-                        val title = LanguageManager.getString(context, R.string.notif_following_lost_title, username, u.username)
-                        val desc = LanguageManager.getString(context, R.string.notif_following_lost_desc, u.fullName.ifBlank { "@" + u.username })
-                        database.followerAuditDao().insertAudit(
-                            FollowerAuditEntity(
-                                targetUsername = username,
-                                eventType = "following_lost",
-                                username = u.username,
-                                fullName = u.fullName,
-                                profilePicUrl = u.profilePicUrl,
-                                timestamp = now
-                            )
-                        )
-                        database.changeLogDao().insertLog(
-                            ChangeLogEntity(
-                                targetUsername = username,
-                                eventType = "following_lost",
-                                title = title,
-                                oldValue = "@${u.username}",
-                                timestamp = now
-                            )
-                        )
-                        dispatchAlert(username, "following_lost", title, desc, now)
+                val missingNow = if (decision.allowLossAlerts) {
+                    oldUsers.filter { u ->
+                        val k = stableRelationshipKey(u)
+                        k !in newKeys && u.username.lowercase() !in newUsernames
                     }
+                } else emptyList()
+
+                val confirmedLost = mutableListOf<InstagramUserSummary>()
+                for (u in missingNow) {
+                    val key = stableRelationshipKey(u)
+                    val strikes = (strikeMap[key] ?: 0) + 1
+                    if (strikes >= CONSECUTIVE_UNFOLLOW_CONFIRMS) {
+                        strikeMap.remove(key)
+                        confirmedLost.add(u)
+                    } else {
+                        strikeMap[key] = strikes
+                        mergedBaseline.putIfAbsent(key, u)
+                    }
+                }
+
+                strikeMap.keys.retainAll(oldByKey.keys)
+
+                for (u in gained) {
+                    val title = LanguageManager.getString(context, R.string.notif_following_gained_title, username, u.username)
+                    val desc = LanguageManager.getString(context, R.string.notif_following_gained_desc, u.fullName.ifBlank { "@" + u.username })
+                    database.followerAuditDao().insertAudit(
+                        FollowerAuditEntity(
+                            targetUsername = username,
+                            eventType = "following_gained",
+                            username = u.username,
+                            fullName = u.fullName,
+                            profilePicUrl = u.profilePicUrl,
+                            timestamp = now
+                        )
+                    )
+                    database.changeLogDao().insertLog(
+                        ChangeLogEntity(
+                            targetUsername = username,
+                            eventType = "following_gained",
+                            title = title,
+                            newValue = "@${u.username}",
+                            timestamp = now
+                        )
+                    )
+                    dispatchAlert(username, "following_gained", title, desc, now)
+                }
+
+                for (u in confirmedLost) {
+                    val title = LanguageManager.getString(context, R.string.notif_following_lost_title, username, u.username)
+                    val desc = LanguageManager.getString(context, R.string.notif_following_lost_desc, u.fullName.ifBlank { "@" + u.username })
+                    database.followerAuditDao().insertAudit(
+                        FollowerAuditEntity(
+                            targetUsername = username,
+                            eventType = "following_lost",
+                            username = u.username,
+                            fullName = u.fullName,
+                            profilePicUrl = u.profilePicUrl,
+                            timestamp = now
+                        )
+                    )
+                    database.changeLogDao().insertLog(
+                        ChangeLogEntity(
+                            targetUsername = username,
+                            eventType = "following_lost",
+                            title = title,
+                            oldValue = "@${u.username}",
+                            timestamp = now
+                        )
+                    )
+                    dispatchAlert(username, "following_lost", title, desc, now)
                 }
             }
 
-            val newJson = gson.toJson(freshUsers)
+            val newJson = gson.toJson(mergedBaseline.values.toList())
             ArchiveDirectoryManager.saveUserArchiveJson(context, username, "following.json", newJson)
         } catch (e: Exception) {
             Log.w("ProfileInspector", "Failed to inspect following list for @$username: ${e.message}")
@@ -2158,7 +2317,9 @@ class ProfileInspector(
                             }
 
                             if (highlightsNeedingArchive.isNotEmpty()) {
-                                val storySem = Semaphore((speedPreset.downloadWorkers / 2).coerceIn(2, 5))
+                                // Keep tray fetch concurrency modest (max 2) and share mediaCacheSemaphore (max 3)
+                                // so CDN media downloads never saturate OkHttp's per-host pool and time out.
+                                val storySem = Semaphore(2)
                                 highlightsNeedingArchive.map { hlEntity ->
                                     async {
                                         storySem.withPermit {
@@ -2169,6 +2330,7 @@ class ProfileInspector(
                                                     notifyChanges = hadHighlightBaseline && !wasPrivateToPublic
                                                 )
                                             } catch (e: Exception) {
+                                                if (e is kotlinx.coroutines.CancellationException) throw e
                                                 AppLogger.w("ProfileInspector", "Highlight stories error (${hlEntity.id}): ${e.message}")
                                             }
                                         }
@@ -2417,13 +2579,12 @@ class ProfileInspector(
         val nowMs = System.currentTimeMillis()
         val vaultManager = VaultStorageManager.getInstance(context)
         val safeHlId = highlight.id.replace(":", "_")
-        val workers = getSettingsManager().archiverSpeedPreset.value.downloadWorkers.coerceIn(2, 10)
-        val itemSem = Semaphore(workers)
+        val failedCount = java.util.concurrent.atomic.AtomicInteger(0)
 
         val mediaEntities = coroutineScope {
             stories.map { story ->
                 async {
-                    itemSem.withPermit {
+                    mediaCacheSemaphore.withPermit {
                         val ext = if (story.mediaType == "video") "mp4" else "jpg"
                         val fileName = "${safeHlId}_${story.id}.$ext"
                         val existingVault = vaultManager.getVaultMediaFile(cleanUser, "highlights", fileName)
@@ -2437,16 +2598,33 @@ class ProfileInspector(
                         } else if (com.instalogger.app.engine.media.MediaUrlGuard.isAllowedMediaUrl(story.mediaUrl)) {
                             val tempMedia = File(context.cacheDir, "hl_item_${story.id}_${System.currentTimeMillis()}.$ext")
                             try {
-                                instagramEngine.downloadMedia(story.mediaUrl, tempMedia)
-                                val valid = com.instalogger.app.engine.media.MediaFileValidator.validateAndHash(tempMedia)
-                                if (valid != null) {
-                                    val encMedia = vaultManager.saveEncryptedFile(cleanUser, "highlights", fileName, tempMedia)
-                                    localPath = encMedia.absolutePath
-                                    fileSize = encMedia.length()
-                                    resolvedMediaType = if (valid.isVideo) "video" else "image"
+                                var downloadedOk = false
+                                for (attempt in 1..2) {
+                                    try {
+                                        instagramEngine.downloadMedia(story.mediaUrl, tempMedia)
+                                        downloadedOk = true
+                                        break
+                                    } catch (e: java.io.InterruptedIOException) {
+                                        if (attempt == 1) {
+                                            kotlinx.coroutines.delay(450L)
+                                        } else {
+                                            throw e
+                                        }
+                                    }
+                                }
+                                if (downloadedOk) {
+                                    val valid = com.instalogger.app.engine.media.MediaFileValidator.validateAndHash(tempMedia)
+                                    if (valid != null) {
+                                        val encMedia = vaultManager.saveEncryptedFile(cleanUser, "highlights", fileName, tempMedia)
+                                        localPath = encMedia.absolutePath
+                                        fileSize = encMedia.length()
+                                        resolvedMediaType = if (valid.isVideo) "video" else "image"
+                                    }
                                 }
                             } catch (e: Exception) {
-                                AppLogger.w("ProfileInspector", "Highlight media cache failed (${story.id}): ${e.message}")
+                                if (e is kotlinx.coroutines.CancellationException) throw e
+                                failedCount.incrementAndGet()
+                                Log.d("ProfileInspector", "Highlight media cache deferred (${story.id}): ${e.message}")
                             } finally {
                                 try { tempMedia.delete() } catch (_: Exception) {}
                             }
@@ -2468,6 +2646,13 @@ class ProfileInspector(
                     }
                 }
             }.awaitAll()
+        }
+
+        if (failedCount.get() > 0) {
+            AppLogger.d(
+                "ProfileInspector",
+                "Highlight '${highlight.title}' (@$cleanUser): ${failedCount.get()}/${stories.size} media items deferred due to network timeout; will retry next cycle"
+            )
         }
 
         if (mediaEntities.isNotEmpty()) {
@@ -2585,20 +2770,38 @@ class ProfileInspector(
                     localPath = existingVault.absolutePath
                     fileSize = existingVault.length()
                 } else if (com.instalogger.app.engine.media.MediaUrlGuard.isAllowedMediaUrl(story.mediaUrl)) {
-                    val tempMedia = File(context.cacheDir, "story_item_${story.id}_${System.currentTimeMillis()}.$ext")
-                    try {
-                        instagramEngine.downloadMedia(story.mediaUrl, tempMedia)
-                        val valid = com.instalogger.app.engine.media.MediaFileValidator.validateAndHash(tempMedia)
-                        if (valid != null) {
-                            val encFile = vaultManager.saveEncryptedFile(cleanUser, "stories", fileName, tempMedia)
-                            localPath = encFile.absolutePath
-                            fileSize = encFile.length()
-                            resolvedMediaType = if (valid.isVideo) "video" else "image"
+                    mediaCacheSemaphore.withPermit {
+                        val tempMedia = File(context.cacheDir, "story_item_${story.id}_${System.currentTimeMillis()}.$ext")
+                        try {
+                            var downloadedOk = false
+                            for (attempt in 1..2) {
+                                try {
+                                    instagramEngine.downloadMedia(story.mediaUrl, tempMedia)
+                                    downloadedOk = true
+                                    break
+                                } catch (e: java.io.InterruptedIOException) {
+                                    if (attempt == 1) {
+                                        kotlinx.coroutines.delay(450L)
+                                    } else {
+                                        throw e
+                                    }
+                                }
+                            }
+                            if (downloadedOk) {
+                                val valid = com.instalogger.app.engine.media.MediaFileValidator.validateAndHash(tempMedia)
+                                if (valid != null) {
+                                    val encFile = vaultManager.saveEncryptedFile(cleanUser, "stories", fileName, tempMedia)
+                                    localPath = encFile.absolutePath
+                                    fileSize = encFile.length()
+                                    resolvedMediaType = if (valid.isVideo) "video" else "image"
+                                }
+                            }
+                        } catch (e: Exception) {
+                            if (e is kotlinx.coroutines.CancellationException) throw e
+                            AppLogger.d("ProfileInspector", "Active story cache deferred (${story.id}): ${e.message}")
+                        } finally {
+                            try { tempMedia.delete() } catch (_: Exception) {}
                         }
-                    } catch (e: Exception) {
-                        AppLogger.w("ProfileInspector", "Active story cache failed (${story.id}): ${e.message}")
-                    } finally {
-                        try { tempMedia.delete() } catch (_: Exception) {}
                     }
                 }
                 val ent = HighlightMediaEntity(
@@ -3050,7 +3253,21 @@ class ProfileInspector(
     }
 
     /**
-     * Metadata-only Reposts tab indexer.
+     * Fires metadata-only Reposts indexing inside appBackgroundScope so leaving the profile screen
+     * or switching tabs NEVER cancels an active scan ("The coroutine scope left the composition").
+     */
+    fun triggerBackgroundRepostSync(username: String, force: Boolean = false) {
+        val cleanUser = username.trim().trimStart('@').lowercase()
+        if (cleanUser.isBlank() || isTargetDeleted(cleanUser)) return
+        appBackgroundScope.launch {
+            syncRepostsForTarget(cleanUser, force = force)
+        }
+    }
+
+    /**
+     * Incremental, background-safe, metadata-only Reposts tab indexer.
+     * - Runs strictly in appBackgroundScope (immune to UI composition cancellation).
+     * - Streams each discovered repost into Room DB ONE-BY-ONE immediately so the UI shows items live as they are indexed.
      * - Never downloads media payloads in background (zero bandwidth/storage waste).
      * - Skips cleanly when account is private & inaccessible; auto-indexes when public/accessible.
      * - On authoritative scans, marks removed reposts as `isVanished = true` and dispatches notifications.
@@ -3058,56 +3275,52 @@ class ProfileInspector(
     suspend fun syncRepostsForTarget(
         username: String,
         force: Boolean = false
-    ): PostSyncStatus = withContext(Dispatchers.IO) {
+    ): PostSyncStatus = appBackgroundScope.async {
         val cleanUser = username.trim().trimStart('@').lowercase()
-        if (cleanUser.isBlank() || isTargetDeleted(cleanUser)) return@withContext PostSyncStatus.IDLE
+        if (cleanUser.isBlank() || isTargetDeleted(cleanUser)) return@async PostSyncStatus.IDLE
 
         val settings = getSettingsManager()
-        if (!settings.repostsEnabled.value && !force) return@withContext PostSyncStatus.IDLE
+        if (!settings.repostsEnabled.value && !force) return@async PostSyncStatus.IDLE
 
         val mutex = repostSyncMutexMap.computeIfAbsent(cleanUser) { Mutex() }
-        if (!mutex.tryLock()) return@withContext (_repostSyncState.value[cleanUser] ?: PostSyncStatus.SYNCING)
+        if (!mutex.tryLock()) return@async (_repostSyncState.value[cleanUser] ?: PostSyncStatus.SYNCING)
 
         try {
             val target = database.targetDao().getTarget(cleanUser)
             val cookie = sessionManager.getCookieString()
             if (target != null && target.isPrivate && cookie.isNullOrBlank()) {
                 _repostSyncState.value = _repostSyncState.value + (cleanUser to PostSyncStatus.REQUIRES_SESSION)
-                return@withContext PostSyncStatus.REQUIRES_SESSION
+                return@async PostSyncStatus.REQUIRES_SESSION
             }
 
             _repostSyncState.value = _repostSyncState.value + (cleanUser to PostSyncStatus.SYNCING)
+            _repostIndexingProgress.value = _repostIndexingProgress.value + (cleanUser to 0)
             val now = System.currentTimeMillis()
             lastRepostsCheckMs[cleanUser] = now
 
-            val result = instagramEngine.fetchUserRepostsDetailed(
-                userId = target?.instagramId,
-                username = cleanUser,
-                cookieString = cookie,
-                limit = 40
-            )
-
-            if (result.isPrivate || result.requiresSession) {
-                _repostSyncState.value = _repostSyncState.value + (cleanUser to PostSyncStatus.REQUIRES_SESSION)
-                return@withContext PostSyncStatus.REQUIRES_SESSION
-            }
-
             val repostDao = database.repostDao()
             val existingList = repostDao.getRepostsListForUser(cleanUser)
-            val existingByCode = existingList.associateBy { it.originalShortcode }
+            val existingByCode = java.util.concurrent.ConcurrentHashMap<String, RepostEntity>().apply {
+                existingList.forEach { put(it.originalShortcode, it) }
+            }
             val wasInitialBaseline = existingList.isEmpty()
-            val seenCodes = HashSet<String>()
-            var newlyDiscoveredCount = 0
+            val seenCodes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+            val newlyDiscoveredCount = java.util.concurrent.atomic.AtomicInteger(0)
+            val streamedCount = java.util.concurrent.atomic.AtomicInteger(0)
+            val streamWriteMutex = Mutex()
+            val streamJobs = java.util.Collections.synchronizedList(mutableListOf<kotlinx.coroutines.Job>())
 
-            val toUpsert = mutableListOf<RepostEntity>()
-            for (item in result.items) {
+            suspend fun persistSingleRepost(item: InstagramRepostItem) {
                 val sc = item.shortcode.trim()
-                if (sc.isBlank() || !seenCodes.add(sc)) continue
-                val rowId = "${cleanUser}_$sc"
-                val prev = existingByCode[sc]
-                if (prev == null) {
-                    newlyDiscoveredCount++
-                    toUpsert.add(
+                if (sc.isBlank()) return
+                streamWriteMutex.withLock {
+                    val isFirstInThisScan = seenCodes.add(sc)
+                    val rowId = "${cleanUser}_$sc"
+                    val prev = existingByCode[sc]
+                    val entity = if (prev == null) {
+                        if (isFirstInThisScan) {
+                            newlyDiscoveredCount.incrementAndGet()
+                        }
                         RepostEntity(
                             id = rowId,
                             targetUsername = cleanUser,
@@ -3126,8 +3339,30 @@ class ProfileInspector(
                             isVanished = false,
                             vanishedAt = null
                         )
-                    )
-                    if (!wasInitialBaseline) {
+                    } else {
+                        prev.copy(
+                            originalMediaId = prev.originalMediaId ?: item.mediaId,
+                            originalAuthorUsername = item.originalAuthorUsername.ifBlank { prev.originalAuthorUsername },
+                            originalAuthorFullName = item.originalAuthorFullName.ifBlank { prev.originalAuthorFullName },
+                            originalAuthorAvatarUrl = item.originalAuthorAvatarUrl ?: prev.originalAuthorAvatarUrl,
+                            mediaType = if (prev.mediaType == "image" && item.mediaType != "image") item.mediaType else prev.mediaType,
+                            caption = item.caption ?: prev.caption,
+                            thumbnailUrl = item.thumbnailUrl.ifBlank { prev.thumbnailUrl },
+                            videoUrl = item.videoUrl ?: prev.videoUrl,
+                            lastSeenAt = now,
+                            isVanished = false,
+                            vanishedAt = null
+                        )
+                    }
+
+                    // Write immediately one-by-one so Room Flow shows each item live as it is indexed!
+                    repostDao.upsertReposts(listOf(entity))
+                    existingByCode[sc] = entity
+                    if (isFirstInThisScan) {
+                        _repostIndexingProgress.value = _repostIndexingProgress.value + (cleanUser to streamedCount.incrementAndGet())
+                    }
+
+                    if (isFirstInThisScan && prev == null && !wasInitialBaseline) {
                         val authorLabel = item.originalAuthorUsername
                             .takeIf { it.isNotBlank() }
                             ?.let { "@$it" }
@@ -3147,25 +3382,7 @@ class ProfileInspector(
                         if (settings.repostsNotifyNew.value) {
                             dispatchAlert(cleanUser, "repost_added", title, desc, now)
                         }
-                    }
-                } else {
-                    val wasVanished = prev.isVanished
-                    toUpsert.add(
-                        prev.copy(
-                            originalMediaId = prev.originalMediaId ?: item.mediaId,
-                            originalAuthorUsername = item.originalAuthorUsername.ifBlank { prev.originalAuthorUsername },
-                            originalAuthorFullName = item.originalAuthorFullName.ifBlank { prev.originalAuthorFullName },
-                            originalAuthorAvatarUrl = item.originalAuthorAvatarUrl ?: prev.originalAuthorAvatarUrl,
-                            mediaType = if (prev.mediaType == "image" && item.mediaType != "image") item.mediaType else prev.mediaType,
-                            caption = item.caption ?: prev.caption,
-                            thumbnailUrl = item.thumbnailUrl.ifBlank { prev.thumbnailUrl },
-                            videoUrl = item.videoUrl ?: prev.videoUrl,
-                            lastSeenAt = now,
-                            isVanished = false,
-                            vanishedAt = null
-                        )
-                    )
-                    if (wasVanished) {
+                    } else if (isFirstInThisScan && prev != null && prev.isVanished) {
                         val authorLabel = prev.originalAuthorUsername
                             .takeIf { it.isNotBlank() }
                             ?.let { "@$it" }
@@ -3186,8 +3403,31 @@ class ProfileInspector(
                 }
             }
 
-            if (toUpsert.isNotEmpty()) {
-                repostDao.upsertReposts(toUpsert)
+            val result = instagramEngine.fetchUserRepostsDetailed(
+                userId = target?.instagramId,
+                username = cleanUser,
+                cookieString = cookie,
+                limit = 40,
+                onItemDiscovered = { discoveredItem ->
+                    val job = appBackgroundScope.launch {
+                        persistSingleRepost(discoveredItem)
+                    }
+                    streamJobs.add(job)
+                }
+            )
+
+            // Wait for all live one-by-one Room writes to settle
+            val pendingJobs = synchronized(streamJobs) { streamJobs.toList() }
+            pendingJobs.forEach { it.join() }
+
+            if (result.isPrivate || result.requiresSession) {
+                _repostSyncState.value = _repostSyncState.value + (cleanUser to PostSyncStatus.REQUIRES_SESSION)
+                return@async PostSyncStatus.REQUIRES_SESSION
+            }
+
+            // Ensure any final enriched items not yet streamed are persisted
+            for (item in result.items) {
+                persistSingleRepost(item)
             }
 
             // Authoritative unrepost / vanished detection (only when scan succeeded completely)
@@ -3221,18 +3461,21 @@ class ProfileInspector(
 
             AppLogger.i(
                 "ProfileInspector",
-                "Reposts indexed for @$cleanUser: found=${result.items.size}, new=$newlyDiscoveredCount, authoritative=${result.authoritative}"
+                "Reposts indexed for @$cleanUser: found=${result.items.size}, new=${newlyDiscoveredCount.get()}, authoritative=${result.authoritative}"
             )
             _repostSyncState.value = _repostSyncState.value + (cleanUser to PostSyncStatus.COMPLETED)
             PostSyncStatus.COMPLETED
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
             AppLogger.w("ProfileInspector", "syncRepostsForTarget(@$cleanUser) failed: ${e.message}")
             _repostSyncState.value = _repostSyncState.value + (cleanUser to PostSyncStatus.FAILED)
             PostSyncStatus.FAILED
         } finally {
+            _repostIndexingProgress.value = _repostIndexingProgress.value - cleanUser
             mutex.unlock()
         }
-    }
+    }.await()
 
     companion object {
         private const val AVATAR_DHASH_THRESHOLD = 6
@@ -3243,6 +3486,7 @@ class ProfileInspector(
         private const val UNFOLLOWED_PRIVATE_COOLDOWN_MS = 30L * 60L * 1000L
         private const val MAX_VERIFY_CANDIDATES_PER_CYCLE = 20
         private const val PRIVATE_MISSING_CONFIRM_CHECKS = 2
+        private const val CONSECUTIVE_UNFOLLOW_CONFIRMS = 2
         private const val POST_VANISHED_DEDUP_WINDOW_MS = 12L * 60L * 60L * 1000L
     }
 }

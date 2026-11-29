@@ -32,6 +32,12 @@ interface PostDao {
     @Query("SELECT * FROM posts WHERE username = :username AND isVanished = 0 ORDER BY postedAt DESC")
     suspend fun getActivePostsListForUser(username: String): List<PostEntity>
 
+    @Query("SELECT * FROM posts WHERE downloadStatus = 'paused' ORDER BY postedAt DESC")
+    suspend fun getPausedPosts(): List<PostEntity>
+
+    @Query("UPDATE posts SET downloadStatus = :status WHERE id = :postId AND downloadStatus != 'complete'")
+    suspend fun updateDownloadStatusIfIncomplete(postId: String, status: String)
+
     @Query("UPDATE posts SET isVanished = 1, vanishedAt = :vanishedAt WHERE id = :postId")
     suspend fun markPostVanished(postId: String, vanishedAt: Long)
 

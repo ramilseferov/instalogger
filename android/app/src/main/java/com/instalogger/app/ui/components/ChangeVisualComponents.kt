@@ -1,0 +1,795 @@
+package com.instalogger.app.ui.components
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.TrendingDown
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.instalogger.app.R
+import com.instalogger.app.ui.theme.AccentBlue
+import com.instalogger.app.ui.theme.StatusAmber
+import com.instalogger.app.ui.theme.StatusGreen
+import com.instalogger.app.ui.theme.StatusRed
+import com.instalogger.app.util.cleanDisplayText
+import java.text.NumberFormat
+import java.util.Locale
+
+data class EventVisualSpec(
+    val icon: ImageVector,
+    val accentColor: Color,
+    val secondaryColor: Color,
+    val badgeLabelRes: Int,
+    val cornerPipIcon: ImageVector? = null,
+    val cornerPipColor: Color? = null
+)
+
+private val numericArrowRegex = Regex("""(\d[\d,.\s]*)\s*(?:->|→)\s*(\d[\d,.\s]*)""")
+private val signedDeltaRegex = Regex("""\(([+-]\d+)\)""")
+
+private fun parseCleanNumber(raw: String?): Long? {
+    if (raw.isNullOrBlank()) return null
+    val cleaned = raw.replace(",", "").replace(" ", "").replace(".", "").trim()
+    return cleaned.toLongOrNull()
+}
+
+private fun detectDeltaDirection(
+    oldValue: String? = null,
+    newValue: String? = null,
+    hintText: String? = null
+): Int {
+    val o = parseCleanNumber(oldValue)
+    val n = parseCleanNumber(newValue)
+    if (o != null && n != null) {
+        return when {
+            n > o -> 1
+            n < o -> -1
+            else -> 0
+        }
+    }
+    if (!hintText.isNullOrBlank()) {
+        val m = numericArrowRegex.find(hintText)
+        if (m != null) {
+            val a = parseCleanNumber(m.groupValues[1])
+            val b = parseCleanNumber(m.groupValues[2])
+            if (a != null && b != null) {
+                return when {
+                    b > a -> 1
+                    b < a -> -1
+                    else -> 0
+                }
+            }
+        }
+        val dm = signedDeltaRegex.find(hintText)?.groupValues?.getOrNull(1)
+        if (!dm.isNullOrBlank()) {
+            if (dm.startsWith("+")) return 1
+            if (dm.startsWith("-")) return -1
+        }
+    }
+    return 0
+}
+
+fun resolveEventVisualSpec(
+    eventType: String,
+    oldValue: String? = null,
+    newValue: String? = null,
+    hintText: String? = null
+): EventVisualSpec {
+    val type = eventType.lowercase(Locale.ROOT)
+    val dir = detectDeltaDirection(oldValue, newValue, hintText)
+
+    return when (type) {
+        "follower_gained" -> EventVisualSpec(
+            icon = Icons.Rounded.PersonAddAlt1,
+            accentColor = StatusGreen,
+            secondaryColor = Color(0xFF059669),
+            badgeLabelRes = R.string.notif_badge_follower_gained,
+            cornerPipIcon = Icons.Rounded.Add,
+            cornerPipColor = StatusGreen
+        )
+        "follower_lost" -> EventVisualSpec(
+            icon = Icons.Rounded.PersonRemoveAlt1,
+            accentColor = StatusRed,
+            secondaryColor = Color(0xFFE11D48),
+            badgeLabelRes = R.string.notif_badge_follower_lost,
+            cornerPipIcon = Icons.Rounded.Remove,
+            cornerPipColor = StatusRed
+        )
+        "following_gained" -> EventVisualSpec(
+            icon = Icons.Rounded.GroupAdd,
+            accentColor = AccentBlue,
+            secondaryColor = Color(0xFF2563EB),
+            badgeLabelRes = R.string.notif_badge_following_gained,
+            cornerPipIcon = Icons.Rounded.Add,
+            cornerPipColor = AccentBlue
+        )
+        "following_lost" -> EventVisualSpec(
+            icon = Icons.Rounded.PersonOff,
+            accentColor = StatusAmber,
+            secondaryColor = Color(0xFFEA580C),
+            badgeLabelRes = R.string.notif_badge_following_lost,
+            cornerPipIcon = Icons.Rounded.Remove,
+            cornerPipColor = StatusAmber
+        )
+        "followers_change", "follower_count_change" -> {
+            if (dir < 0) {
+                EventVisualSpec(
+                    icon = Icons.AutoMirrored.Rounded.TrendingDown,
+                    accentColor = StatusRed,
+                    secondaryColor = Color(0xFFE11D48),
+                    badgeLabelRes = R.string.notif_badge_followers,
+                    cornerPipIcon = Icons.Rounded.SouthEast,
+                    cornerPipColor = StatusRed
+                )
+            } else {
+                EventVisualSpec(
+                    icon = Icons.AutoMirrored.Rounded.TrendingUp,
+                    accentColor = StatusGreen,
+                    secondaryColor = Color(0xFF059669),
+                    badgeLabelRes = R.string.notif_badge_followers,
+                    cornerPipIcon = Icons.Rounded.NorthEast,
+                    cornerPipColor = StatusGreen
+                )
+            }
+        }
+        "following_change", "following_count_change" -> {
+            if (dir < 0) {
+                EventVisualSpec(
+                    icon = Icons.Rounded.GroupRemove,
+                    accentColor = StatusAmber,
+                    secondaryColor = Color(0xFFEA580C),
+                    badgeLabelRes = R.string.notif_badge_following,
+                    cornerPipIcon = Icons.Rounded.SouthEast,
+                    cornerPipColor = StatusAmber
+                )
+            } else {
+                EventVisualSpec(
+                    icon = Icons.Rounded.Groups,
+                    accentColor = Color(0xFF6366F1),
+                    secondaryColor = AccentBlue,
+                    badgeLabelRes = R.string.notif_badge_following,
+                    cornerPipIcon = Icons.Rounded.NorthEast,
+                    cornerPipColor = Color(0xFF6366F1)
+                )
+            }
+        }
+        "follower_spike" -> EventVisualSpec(
+            icon = Icons.Rounded.Bolt,
+            accentColor = StatusAmber,
+            secondaryColor = Color(0xFFF97316),
+            badgeLabelRes = R.string.notif_badge_spike,
+            cornerPipIcon = Icons.AutoMirrored.Rounded.TrendingUp,
+            cornerPipColor = StatusAmber
+        )
+        "follower_pool_flush", "following_pool_flush" -> EventVisualSpec(
+            icon = Icons.Rounded.Layers,
+            accentColor = AccentBlue,
+            secondaryColor = Color(0xFF6366F1),
+            badgeLabelRes = R.string.notif_badge_pool
+        )
+        "avatar_change" -> EventVisualSpec(
+            icon = Icons.Rounded.FaceRetouchingNatural,
+            accentColor = Color(0xFF8B5CF6),
+            secondaryColor = Color(0xFFEC4899),
+            badgeLabelRes = R.string.notif_badge_avatar
+        )
+        "bio_change", "name_change" -> EventVisualSpec(
+            icon = Icons.Rounded.EditNote,
+            accentColor = Color(0xFF14B8A6),
+            secondaryColor = Color(0xFF0EA5E9),
+            badgeLabelRes = R.string.notif_badge_profile
+        )
+        "privacy_change" -> {
+            val isNowPrivate = newValue?.contains("GİZLİ", true) == true ||
+                newValue?.contains("PRIVATE", true) == true ||
+                newValue?.contains("ЗАКРЫТ", true) == true ||
+                hintText?.contains("-> GİZLİ", true) == true ||
+                hintText?.contains("-> PRIVATE", true) == true
+            EventVisualSpec(
+                icon = if (isNowPrivate) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                accentColor = if (isNowPrivate) StatusAmber else StatusGreen,
+                secondaryColor = if (isNowPrivate) Color(0xFFEA580C) else Color(0xFF059669),
+                badgeLabelRes = R.string.notif_badge_privacy
+            )
+        }
+        "post_count_change" -> EventVisualSpec(
+            icon = Icons.Rounded.GridView,
+            accentColor = AccentBlue,
+            secondaryColor = Color(0xFF0EA5E9),
+            badgeLabelRes = R.string.notif_badge_posts,
+            cornerPipIcon = if (dir < 0) Icons.Rounded.Remove else Icons.Rounded.Add,
+            cornerPipColor = if (dir < 0) StatusRed else AccentBlue
+        )
+        "post_vanished" -> EventVisualSpec(
+            icon = Icons.Rounded.HideImage,
+            accentColor = StatusRed,
+            secondaryColor = Color(0xFFE11D48),
+            badgeLabelRes = R.string.notif_badge_posts
+        )
+        "repost_added" -> EventVisualSpec(
+            icon = Icons.Rounded.Repeat,
+            accentColor = Color(0xFF9333EA),
+            secondaryColor = Color(0xFFEC4899),
+            badgeLabelRes = R.string.notif_badge_repost
+        )
+        "repost_vanished" -> EventVisualSpec(
+            icon = Icons.Rounded.DeleteSweep,
+            accentColor = StatusRed,
+            secondaryColor = Color(0xFFE11D48),
+            badgeLabelRes = R.string.notif_badge_repost
+        )
+        "story_posted", "story_added" -> EventVisualSpec(
+            icon = Icons.Rounded.PlayCircle,
+            accentColor = Color(0xFFEC4899),
+            secondaryColor = Color(0xFFF97316),
+            badgeLabelRes = R.string.notif_badge_story
+        )
+        "story_vanished" -> EventVisualSpec(
+            icon = Icons.Rounded.HistoryToggleOff,
+            accentColor = StatusRed,
+            secondaryColor = Color(0xFFEC4899),
+            badgeLabelRes = R.string.notif_badge_story
+        )
+        "highlight_added", "highlight_updated" -> EventVisualSpec(
+            icon = Icons.Rounded.AutoAwesome,
+            accentColor = Color(0xFF06B6D4),
+            secondaryColor = AccentBlue,
+            badgeLabelRes = R.string.notif_badge_highlight
+        )
+        "highlight_vanished", "highlight_item_vanished" -> EventVisualSpec(
+            icon = Icons.Rounded.LayersClear,
+            accentColor = StatusRed,
+            secondaryColor = Color(0xFFF97316),
+            badgeLabelRes = R.string.notif_badge_highlight
+        )
+        else -> EventVisualSpec(
+            icon = Icons.Rounded.NotificationsActive,
+            accentColor = AccentBlue,
+            secondaryColor = Color(0xFF6366F1),
+            badgeLabelRes = R.string.notif_badge_system
+        )
+    }
+}
+
+/**
+ * Animated dual-tone rounded icon badge with semantic gradient ring and optional corner direction pip.
+ * Replaces dull flat icons across notifications, audit timelines, and follower audits.
+ */
+@Composable
+fun AnimatedEventIconBadge(
+    spec: EventVisualSpec,
+    isHighlighted: Boolean = true,
+    animatePulse: Boolean = false,
+    size: Dp = 42.dp,
+    modifier: Modifier = Modifier
+) {
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+
+    val entryScale by animateFloatAsState(
+        targetValue = if (entered) 1f else 0.82f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "event_badge_entry"
+    )
+
+    val pulseScale = if (animatePulse && isHighlighted) {
+        val infinite = rememberInfiniteTransition(label = "event_badge_pulse")
+        infinite.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.06f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "event_badge_pulse_scale"
+        ).value
+    } else {
+        1f
+    }
+
+    val badgeShape = RoundedCornerShape(13.dp)
+    val primaryTint = if (isHighlighted) spec.accentColor else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .graphicsLayer {
+                scaleX = entryScale * pulseScale
+                scaleY = entryScale * pulseScale
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(badgeShape)
+                .background(
+                    if (isHighlighted) {
+                        Brush.linearGradient(
+                            colors = listOf(
+                                spec.accentColor.copy(alpha = 0.22f),
+                                spec.secondaryColor.copy(alpha = 0.10f)
+                            )
+                        )
+                    } else {
+                        Brush.linearGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.surfaceContainerHighest,
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            )
+                        )
+                    }
+                )
+                .border(
+                    width = if (isHighlighted) 1.25.dp else 0.75.dp,
+                    brush = Brush.linearGradient(
+                        colors = if (isHighlighted) {
+                            listOf(
+                                spec.accentColor.copy(alpha = 0.65f),
+                                spec.secondaryColor.copy(alpha = 0.30f)
+                            )
+                        } else {
+                            listOf(
+                                MaterialTheme.colorScheme.outlineVariant,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            )
+                        }
+                    ),
+                    shape = badgeShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = spec.icon,
+                contentDescription = null,
+                tint = primaryTint,
+                modifier = Modifier.size(size * 0.50f)
+            )
+        }
+
+        if (spec.cornerPipIcon != null && isHighlighted) {
+            val pipColor = spec.cornerPipColor ?: spec.accentColor
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = 3.dp, y = 3.dp)
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(pipColor)
+                    .border(1.5.dp, MaterialTheme.colorScheme.surfaceContainer, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = spec.cornerPipIcon,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(10.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Rich structured diff visual for audit logs and notifications — completely eliminates raw ASCII
+ * "old -> new" strings by rendering animated Material 3 pills, directional icons, and delta chips.
+ */
+@Composable
+fun VisualDiffTransitionBlock(
+    eventType: String,
+    oldValue: String?,
+    newValue: String?,
+    fallbackMessage: String? = null,
+    modifier: Modifier = Modifier
+) {
+    val type = eventType.lowercase(Locale.ROOT)
+    val cleanOld = oldValue?.cleanDisplayText()?.trim().orEmpty()
+    val cleanNew = newValue?.cleanDisplayText()?.trim().orEmpty()
+    val cleanFallback = fallbackMessage?.cleanDisplayText()?.trim().orEmpty()
+    val numberFmt = remember { NumberFormat.getNumberInstance(Locale.getDefault()) }
+
+    // 1. Relationship Actor Events (follower_gained, follower_lost, following_gained, following_lost)
+    if (type in setOf("follower_gained", "follower_lost", "following_gained", "following_lost")) {
+        val isGain = type.endsWith("_gained")
+        val accent = when (type) {
+            "follower_gained" -> StatusGreen
+            "follower_lost" -> StatusRed
+            "following_gained" -> AccentBlue
+            else -> StatusAmber
+        }
+        val actorHandle = when {
+            cleanNew.startsWith("@") -> cleanNew
+            cleanOld.startsWith("@") -> cleanOld
+            cleanNew.isNotBlank() && !cleanNew.contains(" ") -> "@$cleanNew"
+            cleanOld.isNotBlank() && !cleanOld.contains(" ") -> "@$cleanOld"
+            else -> Regex("@([A-Za-z0-9._]+)").find(cleanFallback)?.value.orEmpty()
+        }
+        val displaySubtitle = cleanFallback.takeIf { it.isNotBlank() && !it.equals(actorHandle, true) }
+
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = accent.copy(alpha = 0.09f),
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.28f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(accent.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isGain) Icons.Rounded.PersonAddAlt1 else Icons.Rounded.PersonRemoveAlt1,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    if (actorHandle.isNotBlank()) {
+                        Text(
+                            text = actorHandle,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (!displaySubtitle.isNullOrBlank()) {
+                        Text(
+                            text = displaySubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = accent.copy(alpha = 0.18f),
+                    border = BorderStroke(0.75.dp, accent.copy(alpha = 0.45f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isGain) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (isGain) "+1" else "-1",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = accent
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    // 2. Numeric Transition (either explicit old/new numbers or parsed from "120 -> 125" in message)
+    val explicitOldNum = parseCleanNumber(cleanOld)
+    val explicitNewNum = parseCleanNumber(cleanNew)
+    val parsedArrow = if (explicitOldNum == null || explicitNewNum == null) {
+        numericArrowRegex.find(cleanFallback)
+    } else null
+
+    val numOld = explicitOldNum ?: parsedArrow?.groupValues?.getOrNull(1)?.let(::parseCleanNumber)
+    val numNew = explicitNewNum ?: parsedArrow?.groupValues?.getOrNull(2)?.let(::parseCleanNumber)
+
+    if (numOld != null && numNew != null) {
+        val delta = numNew - numOld
+        val isPositive = delta >= 0L
+        val deltaColor = when {
+            delta > 0L -> StatusGreen
+            delta < 0L -> StatusRed
+            else -> AccentBlue
+        }
+        val deltaText = if (delta > 0L) "+${numberFmt.format(delta)}" else numberFmt.format(delta)
+
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer
+                ) {
+                    Text(
+                        text = numberFmt.format(numOld),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                    contentDescription = null,
+                    tint = deltaColor,
+                    modifier = Modifier.size(16.dp)
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = deltaColor.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, deltaColor.copy(alpha = 0.42f))
+                ) {
+                    Text(
+                        text = numberFmt.format(numNew),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                Surface(
+                    shape = CircleShape,
+                    color = deltaColor.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, deltaColor.copy(alpha = 0.48f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isPositive) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
+                            contentDescription = null,
+                            tint = deltaColor,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = deltaText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = deltaColor
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    // 3. Privacy State Transition (Lock -> LockOpen pills)
+    if (type == "privacy_change" && cleanOld.isNotBlank() && cleanNew.isNotBlank()) {
+        val oldPrivate = cleanOld.contains("GİZLİ", true) || cleanOld.contains("PRIVATE", true) || cleanOld.contains("ЗАКРЫТ", true)
+        val newPrivate = cleanNew.contains("GİZLİ", true) || cleanNew.contains("PRIVATE", true) || cleanNew.contains("ЗАКРЫТ", true)
+        val newColor = if (newPrivate) StatusAmber else StatusGreen
+
+        Row(
+            modifier = modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = if (oldPrivate) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = cleanOld,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                contentDescription = null,
+                tint = newColor,
+                modifier = Modifier.size(16.dp)
+            )
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = newColor.copy(alpha = 0.14f),
+                border = BorderStroke(1.25.dp, newColor.copy(alpha = 0.55f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = if (newPrivate) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                        contentDescription = null,
+                        tint = newColor,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = cleanNew,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = newColor
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    // 4. Structured Before / After Diff Block (Bio, Name, etc. — zero ASCII "->")
+    if (cleanOld.isNotBlank() && cleanNew.isNotBlank() && cleanOld != cleanNew) {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            DiffLineStrip(
+                label = stringResource(R.string.audit_diff_before),
+                value = cleanOld,
+                icon = Icons.Rounded.RemoveCircleOutline,
+                accent = StatusRed
+            )
+            DiffLineStrip(
+                label = stringResource(R.string.audit_diff_after),
+                value = cleanNew,
+                icon = Icons.Rounded.AddCircleOutline,
+                accent = StatusGreen
+            )
+        }
+        return
+    }
+
+    // 5. Single structured value / rich info strip
+    val singleText = when {
+        cleanNew.isNotBlank() -> cleanNew
+        cleanOld.isNotBlank() -> cleanOld
+        else -> cleanFallback
+    }
+    if (singleText.isNotBlank()) {
+        val spec = resolveEventVisualSpec(eventType, oldValue, newValue, singleText)
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            color = spec.accentColor.copy(alpha = 0.08f),
+            border = BorderStroke(0.75.dp, spec.accentColor.copy(alpha = 0.24f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 11.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = spec.icon,
+                    contentDescription = null,
+                    tint = spec.accentColor,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = singleText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 17.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiffLineStrip(
+    label: String,
+    value: String,
+    icon: ImageVector,
+    accent: Color
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = accent.copy(alpha = 0.07f),
+        border = BorderStroke(0.75.dp, accent.copy(alpha = 0.26f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier
+                    .padding(top = 1.dp)
+                    .size(15.dp)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = accent
+                )
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}

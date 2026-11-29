@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -16,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -117,26 +119,9 @@ fun FollowerAuditBottomSheet(
             isAuditingLive = true
             withContext(Dispatchers.IO) {
                 try {
-                    val targetEntity = app.database.targetDao().getTarget(targetUsername)
-                    val cookie = app.sessionManager.getCookieString()
-                    var targetId = targetEntity?.instagramId?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
-                    if (targetId == null) {
-                        val snap = app.instagramEngine.fetchProfile(targetUsername, cookie).getOrNull()
-                        targetId = snap?.instagramId?.takeIf { s -> s.isNotBlank() && s.all { ch -> ch.isDigit() } }
-                        if (targetId != null && targetEntity != null) {
-                            app.database.targetDao().insertTarget(targetEntity.copy(instagramId = targetId))
-                        }
-                    }
-                    if (!targetId.isNullOrBlank()) {
-                        val freshFollowers = app.instagramEngine.fetchFollowersList(targetId, cookie, limit = 500)
-                        if (freshFollowers.isNotEmpty()) {
-                            ArchiveDirectoryManager.saveUserArchiveJson(context, targetUsername, "followers.json", gson.toJson(freshFollowers))
-                        }
-                        val freshFollowing = app.instagramEngine.fetchFollowingList(targetId, cookie, limit = 500)
-                        if (freshFollowing.isNotEmpty()) {
-                            ArchiveDirectoryManager.saveUserArchiveJson(context, targetUsername, "following.json", gson.toJson(freshFollowing))
-                        }
-                    }
+                    // Use ProfileInspector's completeness-guarded & 2-scan verified sync
+                    // so partial API slices never overwrite followers.json or cause phantom unfollows.
+                    app.profileInspector.refreshRelationshipsForTarget(targetUsername)
                     loadListsFromDisk()
                 } catch (_: Exception) {}
             }
@@ -155,10 +140,10 @@ fun FollowerAuditBottomSheet(
     }
 
     val filterPills = listOf(
-        FilterPill("follower_lost", R.string.filter_unfollowers, RedLost, Icons.Default.PersonRemove),
-        FilterPill("following_lost", R.string.filter_unfollowed_by_target, OrangeLost, Icons.Default.PersonOff),
-        FilterPill("follower_gained", R.string.filter_new_followers, GreenGained, Icons.Default.PersonAdd),
-        FilterPill("following_gained", R.string.filter_new_following, BlueGained, Icons.Default.GroupAdd)
+        FilterPill("follower_lost", R.string.filter_unfollowers, RedLost, Icons.Rounded.PersonRemoveAlt1),
+        FilterPill("following_lost", R.string.filter_unfollowed_by_target, OrangeLost, Icons.Rounded.PersonOff),
+        FilterPill("follower_gained", R.string.filter_new_followers, GreenGained, Icons.Rounded.PersonAddAlt1),
+        FilterPill("following_gained", R.string.filter_new_following, BlueGained, Icons.Rounded.GroupAdd)
     )
 
     val filteredAudits = remember(audits, selectedFilter) {
@@ -644,28 +629,17 @@ private fun FollowerAuditItemCard(
     onOpenInstagram: () -> Unit
 ) {
     val cardShape = ShapeTokens.MediumShape
-    val timeFormat = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
-    val formattedDate = timeFormat.format(Date(audit.timestamp))
-
-    val badgeColor = when (audit.eventType) {
-        "follower_lost" -> RedLost
-        "following_lost" -> OrangeLost
-        "follower_gained" -> GreenGained
-        else -> BlueGained
-    }
-
-    val badgeIcon = when (audit.eventType) {
-        "follower_lost" -> Icons.Default.Remove
-        "following_lost" -> Icons.Default.ArrowForward
-        "follower_gained" -> Icons.Default.Add
-        else -> Icons.Default.Done
-    }
+    val timeFormat = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()) }
+    val formattedDate = remember(audit.timestamp) { timeFormat.format(Date(audit.timestamp)) }
+    val spec = remember(audit.eventType) { resolveEventVisualSpec(audit.eventType) }
+    val badgeColor = spec.accentColor
+    val isGain = audit.eventType.endsWith("_gained")
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clip(cardShape)
-            .border(ShapeTokens.BorderSubtle, MaterialTheme.colorScheme.outlineVariant, cardShape),
+            .border(1.dp, badgeColor.copy(alpha = 0.28f), cardShape),
         shape = cardShape,
         color = MaterialTheme.colorScheme.surfaceContainer,
         tonalElevation = 1.dp
@@ -673,121 +647,168 @@ private fun FollowerAuditItemCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                .height(IntrinsicSize.Min)
         ) {
             Box(
-                modifier = Modifier.size(52.dp),
-                contentAlignment = Alignment.BottomEnd
-            ) {
-                val localFile = audit.localAvatarPath?.let { File(it) }
-                val avatarModel: Any? = when {
-                    localFile != null && localFile.exists() && localFile.length() > 0L -> localFile
-                    !audit.profilePicUrl.isNullOrBlank() -> audit.profilePicUrl
-                    else -> null
-                }
+                modifier = Modifier
+                    .width(4.dp)
+                    .fillMaxHeight()
+                    .background(badgeColor.copy(alpha = 0.85f))
+            )
 
-                if (avatarModel != null) {
-                    AsyncImage(
-                        model = avatarModel,
-                        contentDescription = audit.username,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape)
-                            .border(ShapeTokens.BorderSubtle, MaterialTheme.colorScheme.outlineVariant, CircleShape)
-                    )
-                } else {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier.size(52.dp),
+                    contentAlignment = Alignment.BottomEnd
+                ) {
+                    val localFile = audit.localAvatarPath?.let { File(it) }
+                    val avatarModel: Any? = when {
+                        localFile != null && localFile.exists() && localFile.length() > 0L -> localFile
+                        !audit.profilePicUrl.isNullOrBlank() -> audit.profilePicUrl
+                        else -> null
+                    }
+
+                    if (avatarModel != null) {
+                        AsyncImage(
+                            model = avatarModel,
+                            contentDescription = audit.username,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                                .border(1.5.dp, badgeColor.copy(alpha = 0.45f), CircleShape)
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                                .background(badgeColor.copy(alpha = 0.12f))
+                                .border(1.5.dp, badgeColor.copy(alpha = 0.35f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = spec.icon,
+                                contentDescription = null,
+                                tint = badgeColor,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+
+                    // Expressive semantic circular badge on bottom-right of avatar
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .offset(x = 2.dp, y = 2.dp)
+                            .size(22.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                            .background(badgeColor)
+                            .border(2.dp, MaterialTheme.colorScheme.surfaceContainer, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Person,
+                            imageVector = spec.icon,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(28.dp)
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
                         )
                     }
                 }
 
-                // Small circular status pill on bottom-right of avatar
-                Box(
-                    modifier = Modifier
-                        .size(18.dp)
-                        .clip(CircleShape)
-                        .background(badgeColor)
-                        .border(1.5.dp, MaterialTheme.colorScheme.surfaceContainer, CircleShape),
-                    contentAlignment = Alignment.Center
+                // User Info + Structured Event Status Pill
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Icon(
-                        imageVector = badgeIcon,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(11.dp)
-                    )
-                }
-            }
-
-            // User Info
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "@${audit.username}",
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                if (audit.fullName.isNotBlank()) {
                     Text(
-                        text = audit.fullName,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = "@${audit.username}",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+
+                    if (audit.fullName.isNotBlank()) {
+                        Text(
+                            text = audit.fullName,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = badgeColor.copy(alpha = 0.14f),
+                            border = BorderStroke(0.75.dp, badgeColor.copy(alpha = 0.4f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isGain) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
+                                    contentDescription = null,
+                                    tint = badgeColor,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = stringResource(spec.badgeLabelRes),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = badgeColor,
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = formattedDate,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                            fontSize = 11.sp
+                        )
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(2.dp))
+                // Quick Actions
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(
+                        onClick = onCopyUsername,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = "Copy",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
 
-                Text(
-                    text = formattedDate,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                    fontSize = 11.sp
-                )
-            }
-
-            // Quick Actions
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                IconButton(
-                    onClick = onCopyUsername,
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ContentCopy,
-                        contentDescription = "Copy",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = onOpenInstagram,
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.OpenInNew,
-                        contentDescription = "Open",
-                        tint = AccentBlue,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    IconButton(
+                        onClick = onOpenInstagram,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.OpenInNew,
+                            contentDescription = "Open",
+                            tint = AccentBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }

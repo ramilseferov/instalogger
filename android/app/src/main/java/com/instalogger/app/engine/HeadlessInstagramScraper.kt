@@ -2761,19 +2761,27 @@ class HeadlessInstagramScraper(context: Context) {
         """.trimIndent()
     }
 
-    suspend fun scrapeUserReposts(username: String, limit: Int = 40): RepostScrapeResult {
+    suspend fun scrapeUserReposts(
+        username: String,
+        limit: Int = 40,
+        onItemDiscovered: ((InstagramRepostItem) -> Unit)? = null
+    ): RepostScrapeResult {
         val cleanUser = username.trim().trimStart('@').lowercase()
         if (cleanUser.isBlank()) return RepostScrapeResult(emptyList(), authoritative = false)
 
         return repostSemaphore.withPermit {
             withTimeoutOrNull(22_000L) {
-                scrapeUserRepostsOnce(cleanUser, limit)
+                scrapeUserRepostsOnce(cleanUser, limit, onItemDiscovered)
             } ?: RepostScrapeResult(emptyList(), authoritative = false)
         }
     }
 
     @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
-    private suspend fun scrapeUserRepostsOnce(username: String, limit: Int): RepostScrapeResult =
+    private suspend fun scrapeUserRepostsOnce(
+        username: String,
+        limit: Int,
+        onItemDiscovered: ((InstagramRepostItem) -> Unit)? = null
+    ): RepostScrapeResult =
         suspendCancellableCoroutine { cont ->
             val finished = AtomicBoolean(false)
             val scheduled = mutableListOf<Runnable>()
@@ -2865,6 +2873,7 @@ class HeadlessInstagramScraper(context: Context) {
                                         }
                                         val arr = obj.getAsJsonArray("items") ?: return
                                         val now = System.currentTimeMillis()
+                                        val newlyEmitted = mutableListOf<InstagramRepostItem>()
                                         synchronized(collected) {
                                             for (el in arr) {
                                                 if (collected.size >= limit) break
@@ -2889,7 +2898,7 @@ class HeadlessInstagramScraper(context: Context) {
 
                                                 val existing = collected[sc]
                                                 if (existing == null) {
-                                                    collected[sc] = InstagramRepostItem(
+                                                    val created = InstagramRepostItem(
                                                         shortcode = sc,
                                                         mediaId = mediaId,
                                                         originalAuthorUsername = authorUser,
@@ -2901,9 +2910,11 @@ class HeadlessInstagramScraper(context: Context) {
                                                         videoUrl = vid,
                                                         repostedAt = repostedAtMs
                                                     )
+                                                    collected[sc] = created
+                                                    newlyEmitted.add(created)
                                                 } else {
                                                     // Enrich DOM stub with richer GraphQL metadata if arrived later
-                                                    collected[sc] = existing.copy(
+                                                    val updated = existing.copy(
                                                         mediaId = existing.mediaId ?: mediaId,
                                                         originalAuthorUsername = existing.originalAuthorUsername.ifBlank { authorUser },
                                                         originalAuthorFullName = existing.originalAuthorFullName.ifBlank { authorName },
@@ -2913,7 +2924,19 @@ class HeadlessInstagramScraper(context: Context) {
                                                         thumbnailUrl = if (existing.thumbnailUrl.contains("/media/?size=")) thumb else existing.thumbnailUrl,
                                                         videoUrl = existing.videoUrl ?: vid
                                                     )
+                                                    collected[sc] = updated
+                                                    if (updated != existing) {
+                                                        newlyEmitted.add(updated)
+                                                    }
                                                 }
+                                            }
+                                        }
+                                        // Stream each discovered item immediately for live one-by-one indexing
+                                        if (onItemDiscovered != null) {
+                                            for (emitted in newlyEmitted) {
+                                                try {
+                                                    onItemDiscovered.invoke(emitted)
+                                                } catch (_: Exception) {}
                                             }
                                         }
                                     }

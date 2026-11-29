@@ -48,68 +48,6 @@ import com.instalogger.app.ui.theme.StatusRed
 import java.text.SimpleDateFormat
 import java.util.*
 
-private data class NotificationVisualSpec(
-    val icon: ImageVector,
-    val accentColor: Color,
-    val badgeLabelRes: Int
-)
-
-@Composable
-private fun resolveNotificationVisuals(eventType: String): NotificationVisualSpec {
-    return when (eventType.lowercase()) {
-        "follower_spike" -> NotificationVisualSpec(
-            icon = Icons.Default.Bolt,
-            accentColor = StatusAmber,
-            badgeLabelRes = R.string.notif_badge_spike
-        )
-        "follower_pool_flush", "following_pool_flush" -> NotificationVisualSpec(
-            icon = Icons.Default.Layers,
-            accentColor = AccentBlue,
-            badgeLabelRes = R.string.notif_badge_pool
-        )
-        "followers_change", "follower_count_change", "follower_gained", "follower_lost" -> NotificationVisualSpec(
-            icon = Icons.AutoMirrored.Filled.TrendingUp,
-            accentColor = StatusGreen,
-            badgeLabelRes = R.string.notif_badge_followers
-        )
-        "following_change", "following_count_change", "following_gained", "following_lost" -> NotificationVisualSpec(
-            icon = Icons.Default.People,
-            accentColor = Color(0xFF6366F1),
-            badgeLabelRes = R.string.notif_badge_following
-        )
-        "avatar_change" -> NotificationVisualSpec(
-            icon = Icons.Default.AccountCircle,
-            accentColor = Color(0xFF8B5CF6),
-            badgeLabelRes = R.string.notif_badge_avatar
-        )
-        "bio_change", "name_change" -> NotificationVisualSpec(
-            icon = Icons.Default.Edit,
-            accentColor = Color(0xFF14B8A6),
-            badgeLabelRes = R.string.notif_badge_profile
-        )
-        "privacy_change" -> NotificationVisualSpec(
-            icon = Icons.Default.LockOpen,
-            accentColor = StatusAmber,
-            badgeLabelRes = R.string.notif_badge_privacy
-        )
-        "post_count_change" -> NotificationVisualSpec(
-            icon = Icons.Default.GridOn,
-            accentColor = AccentBlue,
-            badgeLabelRes = R.string.notif_badge_posts
-        )
-        "story_posted" -> NotificationVisualSpec(
-            icon = Icons.Default.PlayCircle,
-            accentColor = Color(0xFFDD2A7B),
-            badgeLabelRes = R.string.notif_badge_story
-        )
-        else -> NotificationVisualSpec(
-            icon = Icons.Default.Notifications,
-            accentColor = AccentBlue,
-            badgeLabelRes = R.string.notif_badge_system
-        )
-    }
-}
-
 @Composable
 fun NotificationItem(
     notification: NotificationEntity,
@@ -121,7 +59,6 @@ fun NotificationItem(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val cardShape = ShapeTokens.LargeShape
-    val visuals = resolveNotificationVisuals(notification.eventType)
     val currentLang by com.instalogger.app.util.LanguageManager.currentLanguage.collectAsState()
 
     val formattedTime = remember(notification.timestamp, currentLang) {
@@ -129,6 +66,12 @@ fun NotificationItem(
     }
     val (localizedTitle, localizedMessage) = remember(notification.id, notification.title, notification.message, notification.eventType, currentLang) {
         com.instalogger.app.util.LanguageManager.localizeNotification(context, notification)
+    }
+    val visuals = remember(notification.eventType, localizedTitle, localizedMessage) {
+        resolveEventVisualSpec(
+            eventType = notification.eventType,
+            hintText = "$localizedTitle $localizedMessage"
+        )
     }
 
     val isUnread = !notification.isRead
@@ -139,22 +82,12 @@ fun NotificationItem(
         label = "notif_container_color"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (isUnread) visuals.accentColor.copy(alpha = 0.42f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+        targetValue = if (isUnread) visuals.accentColor.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
         animationSpec = tween(260),
         label = "notif_border_color"
     )
-    val iconContainerColor by animateColorAsState(
-        targetValue = if (isUnread) visuals.accentColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHighest,
-        animationSpec = tween(240),
-        label = "notif_icon_bg"
-    )
-    val iconTint by animateColorAsState(
-        targetValue = if (isUnread) visuals.accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = tween(240),
-        label = "notif_icon_tint"
-    )
     val unreadStripAlpha by animateFloatAsState(
-        targetValue = if (isUnread) 1f else 0f,
+        targetValue = if (isUnread) 1f else 0.22f,
         animationSpec = tween(260),
         label = "notif_unread_strip"
     )
@@ -165,7 +98,7 @@ fun NotificationItem(
         label = "read_btn_bg"
     )
     val readBtnBorder by animateColorAsState(
-        targetValue = if (isUnread) AccentBlue.copy(alpha = 0.35f) else StatusGreen.copy(alpha = 0.25f),
+        targetValue = if (isUnread) AccentBlue.copy(alpha = 0.45f) else StatusGreen.copy(alpha = 0.28f),
         animationSpec = tween(240),
         label = "read_btn_border"
     )
@@ -182,7 +115,7 @@ fun NotificationItem(
         modifier = modifier
             .fillMaxWidth()
             .clip(cardShape)
-            .border(ShapeTokens.BorderSubtle, borderColor, cardShape)
+            .border(if (isUnread) 1.25.dp else ShapeTokens.BorderSubtle, borderColor, cardShape)
             .bouncyClickable(pressScale = 0.985f) {
                 if (isUnread) onMarkRead()
                 if (notification.username.isNotBlank()) {
@@ -198,7 +131,7 @@ fun NotificationItem(
                 .fillMaxWidth()
                 .height(IntrinsicSize.Min)
         ) {
-            // Permanent left accent bar slot (animates alpha smoothly without shifting content)
+            // Permanent left semantic accent bar
             Box(
                 modifier = Modifier
                     .width(4.dp)
@@ -210,37 +143,23 @@ fun NotificationItem(
                 modifier = Modifier
                     .weight(1f)
                     .padding(horizontal = 14.dp, vertical = 13.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    val iconShape = ShapeTokens.SmallShape
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(iconShape)
-                            .background(iconContainerColor)
-                            .border(
-                                ShapeTokens.BorderSubtle,
-                                if (isUnread) visuals.accentColor.copy(alpha = 0.32f) else MaterialTheme.colorScheme.outlineVariant,
-                                iconShape
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = visuals.icon,
-                            contentDescription = null,
-                            tint = iconTint,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    AnimatedEventIconBadge(
+                        spec = visuals,
+                        isHighlighted = isUnread,
+                        animatePulse = isUnread,
+                        size = 42.dp
+                    )
 
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -265,13 +184,13 @@ fun NotificationItem(
 
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
-                                color = visuals.accentColor.copy(alpha = if (isUnread) 0.14f else 0.08f)
+                                color = visuals.accentColor.copy(alpha = if (isUnread) 0.16f else 0.10f)
                             ) {
                                 Text(
                                     text = stringResource(visuals.badgeLabelRes),
                                     style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isUnread) visuals.accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isUnread) visuals.accentColor else visuals.accentColor.copy(alpha = 0.8f),
                                     maxLines = 1,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
@@ -376,30 +295,23 @@ fun NotificationItem(
                     }
                 }
 
-                // Main Readable Content Box (Title + Structured Message)
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = localizedTitle,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = if (isUnread) FontWeight.Bold else FontWeight.SemiBold,
-                            color = if (isUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                    }
+                // Title + Rich Structured Visual Diff Strip (zero raw ASCII arrows)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = localizedTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = if (isUnread) FontWeight.Bold else FontWeight.SemiBold,
+                        color = if (isUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
 
                     if (localizedMessage.isNotBlank()) {
-                        Text(
-                            text = localizedMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis
+                        VisualDiffTransitionBlock(
+                            eventType = notification.eventType,
+                            oldValue = null,
+                            newValue = null,
+                            fallbackMessage = localizedMessage
                         )
                     }
                 }

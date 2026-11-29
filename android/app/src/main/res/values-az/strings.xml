@@ -831,4 +831,20 @@
     <string name="reposts_private_desc">Hesab gizli olduğu üçün repostları görmək mümkün deyil. Hesab açıldığı an hamısı avtomatik indekslənəcək.</string>
     <string name="reposts_empty_title">Hələ Repost Tapılmayıb</string>
     <string name="reposts_empty_desc">Bu hesab repost paylaşdıqda yaddaşı doldurmadan burada siyahılanacaq; toxunduğunuzda açılıb keşlənəcək.</string>
+    <string name="reposts_bg_index_title">Arxa Fonda Avtomatik İndeksləmə</string>
+    <string name="reposts_bg_index_desc">Repostları arxa fonda davamlı indeksləyir və hər biri tapıldıqca ekranda bir-bir göstərir</string>
+    <string name="reposts_bg_interval_title">Arxa Fon Yoxlama İntervalı</string>
+    <string name="reposts_bg_interval_desc">Repostların arxa fonda nə qədər tez-tez yoxlanacağını seçin</string>
+    <string name="reposts_interval_min">%1$d dəq</string>
+    <string name="reposts_interval_hour">%1$d saat</string>
+    <string name="reposts_indexing_live">Arxa fonda indekslənir… %1$d tapıldı</string>
+    <string name="reposts_indexing_starting">Repostlar arxa fonda indekslənir…</string>
+    <string name="notif_badge_follower_gained">Yeni İzləyici</string>
+    <string name="notif_badge_follower_lost">Təqibdən Çıxdı</string>
+    <string name="notif_badge_following_gained">Yeni Təqib</string>
+    <string name="notif_badge_following_lost">Təqibi Dayandırdı</string>
+    <string name="notif_badge_repost">Repost</string>
+    <string name="notif_badge_highlight">Seçilmiş</string>
+    <string name="audit_diff_before">Əvvəl</string>
+    <string name="audit_diff_after">Sonra</string>
 </resources>
