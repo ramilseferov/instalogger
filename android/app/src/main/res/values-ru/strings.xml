@@ -875,4 +875,13 @@
     <string name="story_viewer_status_archived">В архиве</string>
     <string name="story_viewer_status_downloading">Архивация…</string>
     <string name="story_viewer_status_paused">На паузе</string>
+    <string name="lang_picker_title">Язык приложения</string>
+    <string name="lang_picker_subtitle">Выберите язык интерфейса (доступно %1$d)</string>
+    <string name="lang_picker_search_hint">Поиск языка…</string>
+    <string name="lang_picker_current_label">АКТИВНЫЙ ЯЗЫК</string>
+    <string name="lang_picker_all_label">ВСЕ ЯЗЫКИ (%1$d)</string>
+    <string name="lang_picker_active_badge">Активен</string>
+    <string name="lang_picker_empty">Язык не найден</string>
+    <string name="lang_picker_count_format">%1$d языков</string>
+    <string name="lang_picker_instant_note">Изменения мгновенно применяются ко всем меню, уведомлениям и журналам.</string>
 </resources>

@@ -31,9 +31,9 @@ data class ReleaseInfo(
 ) {
     fun changelogForLanguage(langCode: String): String {
         return when (langCode.lowercase()) {
-            "en" -> changelogEn.ifBlank { changelogAz }.ifBlank { changelogRu }
+            "az" -> changelogAz.ifBlank { changelogEn }.ifBlank { changelogRu }
             "ru" -> changelogRu.ifBlank { changelogEn }.ifBlank { changelogAz }
-            else -> changelogAz.ifBlank { changelogEn }.ifBlank { changelogRu }
+            else -> changelogEn.ifBlank { changelogAz }.ifBlank { changelogRu }
         }.trim()
     }
 }

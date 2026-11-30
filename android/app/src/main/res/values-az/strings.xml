@@ -875,4 +875,13 @@
     <string name="story_viewer_status_archived">Arxivlənib</string>
     <string name="story_viewer_status_downloading">Arxivlənir…</string>
     <string name="story_viewer_status_paused">Dayandırılıb</string>
+    <string name="lang_picker_title">Tətbiq Dili</string>
+    <string name="lang_picker_subtitle">İnterfeys dilini seçin (%1$d dil mövcuddur)</string>
+    <string name="lang_picker_search_hint">Dil axtar…</string>
+    <string name="lang_picker_current_label">AKTİV DİL</string>
+    <string name="lang_picker_all_label">BÜTÜN DİLLƏR (%1$d)</string>
+    <string name="lang_picker_active_badge">Aktiv</string>
+    <string name="lang_picker_empty">Uyğun dil tapılmadı</string>
+    <string name="lang_picker_count_format">%1$d dil</string>
+    <string name="lang_picker_instant_note">Seçim bütün menyu, bildiriş və jurnallara dərhal tətbiq olunur.</string>
 </resources>

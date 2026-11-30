@@ -83,6 +83,7 @@ import com.instalogger.app.ui.animation.bouncyClickable
 import com.instalogger.app.ui.components.AnimatedSegmentedSelector
 import com.instalogger.app.ui.components.BackupExportImportBottomSheet
 import com.instalogger.app.ui.components.DataManagementBottomSheet
+import com.instalogger.app.ui.components.LanguagePickerBottomSheet
 import com.instalogger.app.ui.components.NotificationSettingsBottomSheet
 import com.instalogger.app.ui.components.ReachabilityHeader
 import com.instalogger.app.ui.components.RepostSettingsBottomSheet
@@ -153,6 +154,7 @@ fun SettingsScreen(
     var isLockConfigured by remember { mutableStateOf(appLockManager.isLockConfigured()) }
 
     var showThemeSheet by remember { mutableStateOf(false) }
+    var showLanguageSheet by remember { mutableStateOf(false) }
     var showNotifSettingsSheet by remember { mutableStateOf(false) }
     var showDataManagementSheet by remember { mutableStateOf(false) }
     var showRepostSettingsSheet by remember { mutableStateOf(false) }
@@ -261,13 +263,21 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                         )
 
+                        val activeLang = remember(currentLanguage) {
+                            LanguageManager.getLanguage(currentLanguage)
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                                .padding(bottom = 14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_open_language_menu_btn")
+                                    .clickable { showLanguageSheet = true }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
@@ -277,52 +287,72 @@ fun SettingsScreen(
                                         text = stringResource(R.string.section_language),
                                         style = MaterialTheme.typography.bodyLarge,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = stringResource(R.string.section_language_desc),
+                                        text = "${activeLang.nativeName} · ${stringResource(R.string.lang_picker_count_format, LanguageManager.SUPPORTED_LANGUAGES.size)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
+                                Surface(
+                                    shape = ShapeTokens.PillShape,
+                                    color = AccentBlue.copy(alpha = 0.13f),
+                                    border = BorderStroke(0.8.dp, AccentBlue.copy(alpha = 0.35f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Image(
+                                            painter = painterResource(activeLang.flagResId),
+                                            contentDescription = activeLang.nativeName,
+                                            modifier = Modifier
+                                                .size(width = 20.dp, height = 14.dp)
+                                                .clip(RoundedCornerShape(3.dp))
+                                                .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(3.dp))
+                                        )
+                                        Text(
+                                            text = activeLang.shortCode,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = AccentBlue
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    imageVector = Icons.Default.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
 
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                LanguageFlagButton(
-                                    code = "az",
-                                    label = "AZ",
-                                    flagResId = R.drawable.ic_flag_az,
-                                    isSelected = currentLanguage == "az",
-                                    onClick = {
-                                        scope.launch { LanguageManager.changeLanguageWithAnimation(context, "az") }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                LanguageFlagButton(
-                                    code = "en",
-                                    label = "EN",
-                                    flagResId = R.drawable.ic_flag_en,
-                                    isSelected = currentLanguage == "en",
-                                    onClick = {
-                                        scope.launch { LanguageManager.changeLanguageWithAnimation(context, "en") }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                LanguageFlagButton(
-                                    code = "ru",
-                                    label = "RU",
-                                    flagResId = R.drawable.ic_flag_ru,
-                                    isSelected = currentLanguage == "ru",
-                                    onClick = {
-                                        scope.launch { LanguageManager.changeLanguageWithAnimation(context, "ru") }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
+                                LanguageManager.SUPPORTED_LANGUAGES.forEach { lang ->
+                                    LanguageFlagButton(
+                                        code = lang.code,
+                                        label = lang.shortCode,
+                                        flagResId = lang.flagResId,
+                                        isSelected = currentLanguage == lang.code,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            scope.launch { LanguageManager.changeLanguageWithAnimation(context, lang.code) }
+                                        },
+                                        modifier = Modifier.widthIn(min = 76.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1512,6 +1542,16 @@ fun SettingsScreen(
                 scope.launch { app.settingsManager.changeThemeWithAnimation(mode) }
             },
             onDismissRequest = { showThemeSheet = false }
+        )
+    }
+
+    if (showLanguageSheet) {
+        LanguagePickerBottomSheet(
+            currentLanguageCode = currentLanguage,
+            onSelectLanguage = { code ->
+                scope.launch { LanguageManager.changeLanguageWithAnimation(context, code) }
+            },
+            onDismissRequest = { showLanguageSheet = false }
         )
     }
 
