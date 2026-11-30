@@ -97,6 +97,7 @@ enum class NotificationCategory(
             return when (eventType?.lowercase()) {
                 "avatar_change", "bio_change", "name_change" -> PROFILE_CHANGES
                 "privacy_change" -> PRIVACY_ALERTS
+                "post_added",
                 "post_count_change",
                 "post_vanished",
                 "follower_count_change",

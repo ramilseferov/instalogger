@@ -14,5 +14,9 @@ data class ChangeLogEntity(
     val newValue: String? = null,
     val oldAvatarPath: String? = null,
     val newAvatarPath: String? = null,
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    val mediaThumbnailPath: String? = null,
+    val mediaType: String? = null,
+    val refId: String? = null,
+    val subtitleMeta: String? = null
 )

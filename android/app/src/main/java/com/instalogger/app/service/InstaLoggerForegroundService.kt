@@ -9,18 +9,21 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import androidx.core.content.ContextCompat
 import androidx.core.app.NotificationCompat
 import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.MainActivity
 import com.instalogger.app.R
+import com.instalogger.app.util.VaultStorageManager
 import com.instalogger.app.settings.NotificationCategory
 import com.instalogger.app.util.AppLogger
 import com.instalogger.app.util.LanguageManager
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 class InstaLoggerForegroundService : Service() {
@@ -263,12 +266,36 @@ class InstaLoggerForegroundService : Service() {
         }
     }
 
+    private fun decodeLocalThumbnailBitmap(path: String?): Bitmap? {
+        if (path.isNullOrBlank() || path.startsWith("http")) return null
+        return runCatching {
+            val file = File(path)
+            if (!file.exists() || file.length() <= 0L) return null
+            val bytes = if (path.endsWith(".enc", ignoreCase = true) || path.contains("/vault/", ignoreCase = true)) {
+                VaultStorageManager.getInstance(this).readEncryptedFile(file) ?: file.readBytes()
+            } else {
+                file.readBytes()
+            }
+            if (bytes.isEmpty()) return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (bounds.outWidth / sample > 256 || bounds.outHeight / sample > 256) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        }.getOrNull()
+    }
+
     fun showAlertNotification(
         id: Long,
         title: String,
         message: String,
         eventType: String? = null,
-        targetUsername: String? = null
+        targetUsername: String? = null,
+        mediaThumbnailPath: String? = null
     ) {
         val app = application as InstaLoggerApp
         val settings = app.settingsManager
@@ -303,10 +330,12 @@ class InstaLoggerForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val largeIcon = decodeLocalThumbnailBitmap(mediaThumbnailPath) ?: getAppLogoBitmap()
+
         val builder = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFFD62976.toInt())
-            .setLargeIcon(getAppLogoBitmap())
+            .setLargeIcon(largeIcon)
             .setContentTitle(title)
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))

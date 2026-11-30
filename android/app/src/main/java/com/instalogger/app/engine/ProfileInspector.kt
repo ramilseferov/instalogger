@@ -94,6 +94,16 @@ class ProfileInspector(
     private val unfollowedPrivateUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val missingPostStreakMap = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val pendingPostCountDropMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val missingHighlightTrayStrikes = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val missingHighlightItemStrikes = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    private fun normalizeMediaId(id: String): String = id.substringBefore("_").trim()
+
+    private fun buildRepostSubtitleMeta(authorUsername: String, caption: String?): String? {
+        val author = authorUsername.trim().takeIf { it.isNotBlank() }?.let { "@$it" }
+        val snippet = caption?.replace("\n", " ")?.trim()?.take(70)?.takeIf { it.isNotBlank() }
+        return listOfNotNull(author, snippet).joinToString(" · ").takeIf { it.isNotBlank() }
+    }
 
     private fun getSettingsManager(): AppSettingsManager {
         return (context.applicationContext as? InstaLoggerApp)?.settingsManager
@@ -105,14 +115,22 @@ class ProfileInspector(
         eventType: String,
         title: String,
         message: String,
-        timestamp: Long
+        timestamp: Long,
+        mediaThumbnailPath: String? = null,
+        mediaType: String? = null,
+        refId: String? = null,
+        subtitleMeta: String? = null
     ) {
         val app = context.applicationContext as? InstaLoggerApp
         val settings = app?.settingsManager
 
-        // Deduplication guard
+        // Deduplication guard (allows distinct items with different refId within the same scan)
         val latestNotif = database.notificationDao().getLatestNotificationForEvent(targetUsername, eventType)
-        if (latestNotif != null && latestNotif.message == message && (timestamp - latestNotif.timestamp) < 60_000L) {
+        if (latestNotif != null &&
+            latestNotif.message == message &&
+            latestNotif.refId == refId &&
+            (timestamp - latestNotif.timestamp) < 60_000L
+        ) {
             return
         }
 
@@ -126,7 +144,11 @@ class ProfileInspector(
                     eventType = eventType,
                     title = title,
                     message = message,
-                    timestamp = timestamp
+                    timestamp = timestamp,
+                    mediaThumbnailPath = mediaThumbnailPath,
+                    mediaType = mediaType,
+                    refId = refId,
+                    subtitleMeta = subtitleMeta
                 )
             )
         }
@@ -136,7 +158,8 @@ class ProfileInspector(
             title = title,
             message = message,
             eventType = eventType,
-            targetUsername = targetUsername
+            targetUsername = targetUsername,
+            mediaThumbnailPath = mediaThumbnailPath
         )
         onAlertNotification(title, message)
     }
@@ -311,7 +334,10 @@ class ProfileInspector(
                                             newValue = newHash,
                                             oldAvatarPath = oldPath,
                                             newAvatarPath = vaultHistory.absolutePath,
-                                            timestamp = now
+                                            timestamp = now,
+                                            mediaThumbnailPath = vaultHistory.absolutePath,
+                                            mediaType = "avatar",
+                                            refId = newHash
                                         )
                                     )
                                     dispatchAlert(
@@ -319,7 +345,10 @@ class ProfileInspector(
                                         eventType = "avatar_change",
                                         title = title,
                                         message = desc,
-                                        timestamp = now
+                                        timestamp = now,
+                                        mediaThumbnailPath = vaultHistory.absolutePath,
+                                        mediaType = "avatar",
+                                        refId = newHash
                                     )
                                 }
                             }
@@ -366,7 +395,9 @@ class ProfileInspector(
             }
         }
 
-        // 3. Check post count change (with downward flicker protection so stale/partial tiers never fire false drops)
+        // 3. Check post count change (only emit generic post_count_change when profile is strictly private & inaccessible;
+        // for accessible profiles, persistAndEnqueuePostPage & markAndNotifyConfirmedDeletedPost emit rich post_added / post_vanished alerts with thumbnails & media type).
+        val isInaccessiblePrivate = snapshot.isPrivate && (cookie.isNullOrBlank() || !snapshot.followedByViewer)
         val hasTrustworthyProfileMetrics = snapshot.mediaCount > 0L ||
             snapshot.followersCount > 0L ||
             snapshot.followingCount > 0L
@@ -378,42 +409,12 @@ class ProfileInspector(
 
         if (existing != null && hasTrustworthyProfileMetrics && existing.mediaCount != snapshot.mediaCount) {
             if (snapshot.mediaCount > existing.mediaCount) {
-                // Upward change (new post published or un-archived) — clear pending drop & notify immediately
                 pendingPostCountDropMap.remove(cleanUser)
-                val latestLog = changeLogDao.getLatestLogForEvent(cleanUser, "post_count_change")
-                if (latestLog?.newValue != snapshot.mediaCount.toString()) {
-                    val diff = snapshot.mediaCount - existing.mediaCount
-                    val sign = "+$diff"
-                    val title = LanguageManager.getString(context, R.string.notif_posts_changed_title, cleanUser, sign)
-                    val desc = LanguageManager.getString(context, R.string.notif_posts_changed_desc, existing.mediaCount.toString(), snapshot.mediaCount.toString(), sign)
-                    changeLogDao.insertLog(
-                        ChangeLogEntity(
-                            targetUsername = cleanUser,
-                            eventType = "post_count_change",
-                            title = title,
-                            oldValue = existing.mediaCount.toString(),
-                            newValue = snapshot.mediaCount.toString(),
-                            timestamp = now
-                        )
-                    )
-                    dispatchAlert(
-                        targetUsername = cleanUser,
-                        eventType = "post_count_change",
-                        title = title,
-                        message = desc,
-                        timestamp = now
-                    )
-                }
-            } else if (postCountDropped) {
-                // Downward change — require 2 consecutive inspections to confirm count drop before emitting post_count_change,
-                // while still triggering immediate full post sync + direct verification to catch genuine deletions on tick 1.
-                val prevPendingDrop = pendingPostCountDropMap[cleanUser]
-                if (prevPendingDrop != null && snapshot.mediaCount <= prevPendingDrop) {
-                    pendingPostCountDropMap.remove(cleanUser)
+                if (isInaccessiblePrivate) {
                     val latestLog = changeLogDao.getLatestLogForEvent(cleanUser, "post_count_change")
                     if (latestLog?.newValue != snapshot.mediaCount.toString()) {
                         val diff = snapshot.mediaCount - existing.mediaCount
-                        val sign = "$diff"
+                        val sign = "+$diff"
                         val title = LanguageManager.getString(context, R.string.notif_posts_changed_title, cleanUser, sign)
                         val desc = LanguageManager.getString(context, R.string.notif_posts_changed_desc, existing.mediaCount.toString(), snapshot.mediaCount.toString(), sign)
                         changeLogDao.insertLog(
@@ -433,6 +434,37 @@ class ProfileInspector(
                             message = desc,
                             timestamp = now
                         )
+                    }
+                }
+            } else if (postCountDropped) {
+                val prevPendingDrop = pendingPostCountDropMap[cleanUser]
+                if (prevPendingDrop != null && snapshot.mediaCount <= prevPendingDrop) {
+                    pendingPostCountDropMap.remove(cleanUser)
+                    if (isInaccessiblePrivate) {
+                        val latestLog = changeLogDao.getLatestLogForEvent(cleanUser, "post_count_change")
+                        if (latestLog?.newValue != snapshot.mediaCount.toString()) {
+                            val diff = snapshot.mediaCount - existing.mediaCount
+                            val sign = "$diff"
+                            val title = LanguageManager.getString(context, R.string.notif_posts_changed_title, cleanUser, sign)
+                            val desc = LanguageManager.getString(context, R.string.notif_posts_changed_desc, existing.mediaCount.toString(), snapshot.mediaCount.toString(), sign)
+                            changeLogDao.insertLog(
+                                ChangeLogEntity(
+                                    targetUsername = cleanUser,
+                                    eventType = "post_count_change",
+                                    title = title,
+                                    oldValue = existing.mediaCount.toString(),
+                                    newValue = snapshot.mediaCount.toString(),
+                                    timestamp = now
+                                )
+                            )
+                            dispatchAlert(
+                                targetUsername = cleanUser,
+                                eventType = "post_count_change",
+                                title = title,
+                                message = desc,
+                                timestamp = now
+                            )
+                        }
                     }
                 } else {
                     pendingPostCountDropMap[cleanUser] = snapshot.mediaCount
@@ -687,9 +719,10 @@ class ProfileInspector(
             nextFollowingPoolState = nextFollowingPoolState.copy(baseline = snapshot.followingCount, startedAt = now)
         }
 
-        // 7. Check active 24-hour story update (zero-login latest_reel_media signal)
+        // 7. Check active 24-hour story update (only emit generic story_posted for inaccessible private accounts;
+        // accessible profiles emit rich per-story story_added cards with thumbnails in syncAndArchiveActiveStoriesInternal)
         val resolvedLatestStoryAt = snapshot.latestStoryAt
-        if (existing != null && resolvedLatestStoryAt > 0L && resolvedLatestStoryAt > existing.latestStoryAt) {
+        if (isInaccessiblePrivate && existing != null && resolvedLatestStoryAt > 0L && resolvedLatestStoryAt > existing.latestStoryAt) {
             val latestLog = changeLogDao.getLatestLogForEvent(cleanUser, "story_posted")
             if (latestLog?.newValue != resolvedLatestStoryAt.toString()) {
                 val title = LanguageManager.getString(context, R.string.notif_story_posted_title, cleanUser)
@@ -709,7 +742,8 @@ class ProfileInspector(
                     eventType = "story_posted",
                     title = title,
                     message = desc,
-                    timestamp = now
+                    timestamp = now,
+                    mediaType = "story_image"
                 )
             }
         }
@@ -1784,10 +1818,24 @@ class ProfileInspector(
                             eventType = "follower_gained",
                             title = title,
                             newValue = "@${u.username}",
-                            timestamp = now
+                            timestamp = now,
+                            mediaThumbnailPath = u.profilePicUrl?.takeIf { it.isNotBlank() },
+                            mediaType = "actor",
+                            refId = u.username,
+                            subtitleMeta = u.fullName.takeIf { it.isNotBlank() }
                         )
                     )
-                    dispatchAlert(username, "follower_gained", title, desc, now)
+                    dispatchAlert(
+                        targetUsername = username,
+                        eventType = "follower_gained",
+                        title = title,
+                        message = desc,
+                        timestamp = now,
+                        mediaThumbnailPath = u.profilePicUrl?.takeIf { it.isNotBlank() },
+                        mediaType = "actor",
+                        refId = u.username,
+                        subtitleMeta = u.fullName.takeIf { it.isNotBlank() }
+                    )
                 }
 
                 for (u in confirmedLost) {
@@ -1809,10 +1857,24 @@ class ProfileInspector(
                             eventType = "follower_lost",
                             title = title,
                             oldValue = "@${u.username}",
-                            timestamp = now
+                            timestamp = now,
+                            mediaThumbnailPath = u.profilePicUrl?.takeIf { it.isNotBlank() },
+                            mediaType = "actor",
+                            refId = u.username,
+                            subtitleMeta = u.fullName.takeIf { it.isNotBlank() }
                         )
                     )
-                    dispatchAlert(username, "follower_lost", title, desc, now)
+                    dispatchAlert(
+                        targetUsername = username,
+                        eventType = "follower_lost",
+                        title = title,
+                        message = desc,
+                        timestamp = now,
+                        mediaThumbnailPath = u.profilePicUrl?.takeIf { it.isNotBlank() },
+                        mediaType = "actor",
+                        refId = u.username,
+                        subtitleMeta = u.fullName.takeIf { it.isNotBlank() }
+                    )
                 }
             }
 
@@ -1930,10 +1992,24 @@ class ProfileInspector(
                             eventType = "following_gained",
                             title = title,
                             newValue = "@${u.username}",
-                            timestamp = now
+                            timestamp = now,
+                            mediaThumbnailPath = u.profilePicUrl?.takeIf { it.isNotBlank() },
+                            mediaType = "actor",
+                            refId = u.username,
+                            subtitleMeta = u.fullName.takeIf { it.isNotBlank() }
                         )
                     )
-                    dispatchAlert(username, "following_gained", title, desc, now)
+                    dispatchAlert(
+                        targetUsername = username,
+                        eventType = "following_gained",
+                        title = title,
+                        message = desc,
+                        timestamp = now,
+                        mediaThumbnailPath = u.profilePicUrl?.takeIf { it.isNotBlank() },
+                        mediaType = "actor",
+                        refId = u.username,
+                        subtitleMeta = u.fullName.takeIf { it.isNotBlank() }
+                    )
                 }
 
                 for (u in confirmedLost) {
@@ -1955,10 +2031,24 @@ class ProfileInspector(
                             eventType = "following_lost",
                             title = title,
                             oldValue = "@${u.username}",
-                            timestamp = now
+                            timestamp = now,
+                            mediaThumbnailPath = u.profilePicUrl?.takeIf { it.isNotBlank() },
+                            mediaType = "actor",
+                            refId = u.username,
+                            subtitleMeta = u.fullName.takeIf { it.isNotBlank() }
                         )
                     )
-                    dispatchAlert(username, "following_lost", title, desc, now)
+                    dispatchAlert(
+                        targetUsername = username,
+                        eventType = "following_lost",
+                        title = title,
+                        message = desc,
+                        timestamp = now,
+                        mediaThumbnailPath = u.profilePicUrl?.takeIf { it.isNotBlank() },
+                        mediaType = "actor",
+                        refId = u.username,
+                        subtitleMeta = u.fullName.takeIf { it.isNotBlank() }
+                    )
                 }
             }
 
@@ -1978,6 +2068,10 @@ class ProfileInspector(
         val existingPostsMap = postDao.getPostsListForUser(cleanUser).associateBy { it.id }
         val postEntities = mutableListOf<PostEntity>()
         val orchestratorQueue = mutableListOf<Pair<PostEntity, List<CarouselSlideHint>>>()
+
+        val hadExistingPosts = existingPostsMap.isNotEmpty()
+        val maxExistingPostedAt = existingPostsMap.values.maxOfOrNull { it.postedAt } ?: 0L
+        val newlyDiscoveredPosts = mutableListOf<PostEntity>()
 
         for (rawPost in rawPosts) {
             val existingPost = existingPostsMap[rawPost.shortcode]
@@ -2027,6 +2121,14 @@ class ProfileInspector(
             )
             postEntities.add(entity)
             orchestratorQueue.add(entity to rawPost.slides)
+            if (hadExistingPosts && existingPost == null) {
+                val isRecentOrNew = entity.postedAt <= 0L ||
+                    maxExistingPostedAt <= 0L ||
+                    entity.postedAt >= (maxExistingPostedAt - 24L * 60L * 60L * 1000L)
+                if (isRecentOrNew) {
+                    newlyDiscoveredPosts.add(entity)
+                }
+            }
         }
 
         if (postEntities.isNotEmpty()) {
@@ -2040,6 +2142,53 @@ class ProfileInspector(
                 database.targetDao().insertTarget(cur.copy(mediaCount = activeInDb))
             }
             mediaDownloadOrchestrator?.enqueueBatch(cleanUser, orchestratorQueue)
+
+            // Emit rich specific post_added notifications (with media type, thumbnail, caption) — never bulk-spam historical backfills
+            if (newlyDiscoveredPosts.isNotEmpty() && newlyDiscoveredPosts.size <= 5) {
+                val nowMs = System.currentTimeMillis()
+                for (newPost in newlyDiscoveredPosts) {
+                    val prevAdded = database.changeLogDao().getLatestLogForEventAndOldValue(cleanUser, "post_added", newPost.id)
+                    if (prevAdded != null && (nowMs - prevAdded.timestamp) < POST_VANISHED_DEDUP_WINDOW_MS) continue
+                    val typeLabel = when (newPost.mediaType) {
+                        "video" -> LanguageManager.getString(context, R.string.notif_media_type_video)
+                        "carousel" -> LanguageManager.getString(context, R.string.notif_media_type_carousel)
+                        else -> LanguageManager.getString(context, R.string.notif_media_type_photo)
+                    }
+                    val snippet = newPost.caption?.replace("\n", " ")?.trim()?.take(80).orEmpty()
+                    val title = LanguageManager.getString(context, R.string.notif_post_added_title, cleanUser, typeLabel)
+                    val desc = if (snippet.isNotBlank()) {
+                        LanguageManager.getString(context, R.string.notif_post_added_desc_caption, typeLabel, snippet)
+                    } else {
+                        LanguageManager.getString(context, R.string.notif_post_added_desc_short, typeLabel, newPost.id)
+                    }
+                    val thumb = newPost.localThumbPath ?: newPost.localPath ?: newPost.displayUrl.takeIf { it.isNotBlank() }
+                    database.changeLogDao().insertLog(
+                        ChangeLogEntity(
+                            targetUsername = cleanUser,
+                            eventType = "post_added",
+                            title = title,
+                            oldValue = newPost.id,
+                            newValue = desc,
+                            timestamp = nowMs,
+                            mediaThumbnailPath = thumb,
+                            mediaType = newPost.mediaType,
+                            refId = newPost.id,
+                            subtitleMeta = snippet.takeIf { it.isNotBlank() } ?: "/p/${newPost.id}"
+                        )
+                    )
+                    dispatchAlert(
+                        targetUsername = cleanUser,
+                        eventType = "post_added",
+                        title = title,
+                        message = desc,
+                        timestamp = nowMs,
+                        mediaThumbnailPath = thumb,
+                        mediaType = newPost.mediaType,
+                        refId = newPost.id,
+                        subtitleMeta = snippet.takeIf { it.isNotBlank() } ?: "/p/${newPost.id}"
+                    )
+                }
+            }
         }
         return postEntities.size
     }
@@ -2175,8 +2324,22 @@ class ProfileInspector(
                             val highlights = trayResult.highlights
                             if (trayResult.authoritative && hadHighlightBaseline) {
                                 val liveHlIds = highlights.map { it.id }.toHashSet()
+                                for (liveId in liveHlIds) {
+                                    missingHighlightTrayStrikes.remove("$cleanUser:$liveId")
+                                }
                                 for (oldHl in existingHighlights) {
                                     if (!oldHl.isVanished && oldHl.id !in liveHlIds) {
+                                        val strikeKey = "$cleanUser:${oldHl.id}"
+                                        val strikes = (missingHighlightTrayStrikes[strikeKey] ?: 0) + 1
+                                        if (strikes < HIGHLIGHT_VANISH_CONFIRM_SCANS) {
+                                            missingHighlightTrayStrikes[strikeKey] = strikes
+                                            AppLogger.d(
+                                                "ProfileInspector",
+                                                "Highlight vanish confirmation $strikes/$HIGHLIGHT_VANISH_CONFIRM_SCANS for '${oldHl.title}' (@$cleanUser)"
+                                            )
+                                            continue
+                                        }
+                                        missingHighlightTrayStrikes.remove(strikeKey)
                                         highlightDao.markHighlightVanished(oldHl.id, nowMs)
                                         val title = LanguageManager.getString(
                                             context,
@@ -2188,6 +2351,7 @@ class ProfileInspector(
                                             R.string.notif_highlight_vanished_desc,
                                             oldHl.title
                                         )
+                                        val thumb = oldHl.localCoverPath ?: oldHl.coverUrl.takeIf { it.isNotBlank() }
                                         database.changeLogDao().insertLog(
                                             ChangeLogEntity(
                                                 targetUsername = cleanUser,
@@ -2195,7 +2359,11 @@ class ProfileInspector(
                                                 title = title,
                                                 oldValue = oldHl.title,
                                                 newValue = desc,
-                                                timestamp = nowMs
+                                                timestamp = nowMs,
+                                                mediaThumbnailPath = thumb,
+                                                mediaType = "highlight",
+                                                refId = oldHl.id,
+                                                subtitleMeta = oldHl.title
                                             )
                                         )
                                         dispatchAlert(
@@ -2203,7 +2371,11 @@ class ProfileInspector(
                                             eventType = "highlight_vanished",
                                             title = title,
                                             message = desc,
-                                            timestamp = nowMs
+                                            timestamp = nowMs,
+                                            mediaThumbnailPath = thumb,
+                                            mediaType = "highlight",
+                                            refId = oldHl.id,
+                                            subtitleMeta = oldHl.title
                                         )
                                     }
                                 }
@@ -2270,6 +2442,7 @@ class ProfileInspector(
                                                     hlEnt.title,
                                                     hlEnt.mediaCount
                                                 )
+                                                val thumb = hlEnt.localCoverPath ?: hlEnt.coverUrl.takeIf { it.isNotBlank() }
                                                 database.changeLogDao().insertLog(
                                                     ChangeLogEntity(
                                                         targetUsername = cleanUser,
@@ -2277,7 +2450,11 @@ class ProfileInspector(
                                                         title = title,
                                                         oldValue = null,
                                                         newValue = hlEnt.title,
-                                                        timestamp = nowMs
+                                                        timestamp = nowMs,
+                                                        mediaThumbnailPath = thumb,
+                                                        mediaType = "highlight",
+                                                        refId = hlEnt.id,
+                                                        subtitleMeta = hlEnt.title
                                                     )
                                                 )
                                                 dispatchAlert(
@@ -2285,7 +2462,11 @@ class ProfileInspector(
                                                     eventType = "highlight_added",
                                                     title = title,
                                                     message = desc,
-                                                    timestamp = nowMs
+                                                    timestamp = nowMs,
+                                                    mediaThumbnailPath = thumb,
+                                                    mediaType = "highlight",
+                                                    refId = hlEnt.id,
+                                                    subtitleMeta = hlEnt.title
                                                 )
                                             }
                                         }
@@ -2301,13 +2482,14 @@ class ProfileInspector(
                         }
 
                         if (highlightEntities.isNotEmpty()) {
-                            // Phase B: Download & diff stories inside each highlight tray
+                            // Phase B: Diff & queue stories inside each highlight tray (respecting manual pause)
                             val highlightsNeedingArchive = highlightEntities.filter { hlEntity ->
                                 val cachedMedia = highlightDao.getMediaListForHighlight(hlEntity.id)
                                 if (cachedMedia.isEmpty()) return@filter true
                                 val countChanged = hlEntity.mediaCount > 0 && hlEntity.mediaCount != cachedMedia.count { !it.isVanished }
                                 val anyMissingVault = cachedMedia.any { item ->
-                                    !item.isVanished && (
+                                    !item.isVanished &&
+                                        item.downloadStatus !in setOf("paused", "cancelled") && (
                                         item.localPath.startsWith("http") ||
                                             !File(item.localPath).exists() ||
                                             File(item.localPath).length() == 0L
@@ -2572,6 +2754,7 @@ class ProfileInspector(
         val dao = database.highlightDao()
         val existingMedia = dao.getMediaListForHighlight(highlight.id)
         val existingById = existingMedia.associateBy { it.id }
+        val existingByNormId = existingMedia.associateBy { normalizeMediaId(it.id) }
 
         val stories = instagramEngine.fetchHighlightStories(highlight.id, cookie)
         if (stories.isEmpty()) return@withContext existingMedia
@@ -2579,110 +2762,148 @@ class ProfileInspector(
         val nowMs = System.currentTimeMillis()
         val vaultManager = VaultStorageManager.getInstance(context)
         val safeHlId = highlight.id.replace(":", "_")
-        val failedCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val mediaEntities = mutableListOf<HighlightMediaEntity>()
+        val unarchivedToQueue = mutableListOf<HighlightMediaEntity>()
+        val newlyAddedItems = mutableListOf<HighlightMediaEntity>()
 
-        val mediaEntities = coroutineScope {
-            stories.map { story ->
-                async {
-                    mediaCacheSemaphore.withPermit {
-                        val ext = if (story.mediaType == "video") "mp4" else "jpg"
-                        val fileName = "${safeHlId}_${story.id}.$ext"
-                        val existingVault = vaultManager.getVaultMediaFile(cleanUser, "highlights", fileName)
-                        var localPath = story.mediaUrl
-                        var resolvedMediaType = story.mediaType
-                        var fileSize = existingById[story.id]?.fileSize ?: 0L
+        for (story in stories) {
+            val normId = normalizeMediaId(story.id)
+            val prev = existingById[story.id] ?: existingByNormId[normId]
+            val canonicalId = prev?.id ?: story.id
+            val ext = if (story.mediaType == "video") "mp4" else "jpg"
+            val fileName = "${safeHlId}_${canonicalId}.$ext"
+            val existingVault = vaultManager.getVaultMediaFile(cleanUser, "highlights", fileName)
+            val prevLocalFile = prev?.localPath?.takeIf { !it.startsWith("http") }?.let { File(it) }
+                ?.takeIf { it.exists() && it.length() > 0L }
 
-                        if (existingVault != null && existingVault.exists() && existingVault.length() > 0L) {
-                            localPath = existingVault.absolutePath
-                            fileSize = existingVault.length()
-                        } else if (com.instalogger.app.engine.media.MediaUrlGuard.isAllowedMediaUrl(story.mediaUrl)) {
-                            val tempMedia = File(context.cacheDir, "hl_item_${story.id}_${System.currentTimeMillis()}.$ext")
-                            try {
-                                var downloadedOk = false
-                                for (attempt in 1..2) {
-                                    try {
-                                        instagramEngine.downloadMedia(story.mediaUrl, tempMedia)
-                                        downloadedOk = true
-                                        break
-                                    } catch (e: java.io.InterruptedIOException) {
-                                        if (attempt == 1) {
-                                            kotlinx.coroutines.delay(450L)
-                                        } else {
-                                            throw e
-                                        }
-                                    }
-                                }
-                                if (downloadedOk) {
-                                    val valid = com.instalogger.app.engine.media.MediaFileValidator.validateAndHash(tempMedia)
-                                    if (valid != null) {
-                                        val encMedia = vaultManager.saveEncryptedFile(cleanUser, "highlights", fileName, tempMedia)
-                                        localPath = encMedia.absolutePath
-                                        fileSize = encMedia.length()
-                                        resolvedMediaType = if (valid.isVideo) "video" else "image"
-                                    }
-                                }
-                            } catch (e: Exception) {
-                                if (e is kotlinx.coroutines.CancellationException) throw e
-                                failedCount.incrementAndGet()
-                                Log.d("ProfileInspector", "Highlight media cache deferred (${story.id}): ${e.message}")
-                            } finally {
-                                try { tempMedia.delete() } catch (_: Exception) {}
-                            }
-                        }
+            val archivedFile = when {
+                existingVault != null && existingVault.exists() && existingVault.length() > 0L -> existingVault
+                prevLocalFile != null -> prevLocalFile
+                else -> null
+            }
 
-                        HighlightMediaEntity(
-                            id = story.id,
-                            highlightId = highlight.id,
-                            username = cleanUser,
-                            mediaType = resolvedMediaType,
-                            mediaUrl = story.mediaUrl,
-                            localPath = localPath,
-                            takenAt = story.takenAt,
-                            fileSize = fileSize,
-                            isVanished = false,
-                            vanishedAt = null,
-                            archivedAt = existingById[story.id]?.archivedAt ?: nowMs
-                        )
-                    }
-                }
-            }.awaitAll()
-        }
+            val localPath = archivedFile?.absolutePath ?: story.mediaUrl
+            val fileSize = archivedFile?.length() ?: prev?.fileSize ?: 0L
+            val downloadStatus = when {
+                archivedFile != null -> "complete"
+                prev?.downloadStatus in setOf("paused", "cancelled") -> prev!!.downloadStatus
+                else -> "pending"
+            }
 
-        if (failedCount.get() > 0) {
-            AppLogger.d(
-                "ProfileInspector",
-                "Highlight '${highlight.title}' (@$cleanUser): ${failedCount.get()}/${stories.size} media items deferred due to network timeout; will retry next cycle"
+            val ent = HighlightMediaEntity(
+                id = canonicalId,
+                highlightId = highlight.id,
+                username = cleanUser,
+                mediaType = story.mediaType,
+                mediaUrl = story.mediaUrl,
+                localPath = localPath,
+                takenAt = story.takenAt,
+                fileSize = fileSize,
+                isVanished = false,
+                vanishedAt = null,
+                archivedAt = prev?.archivedAt ?: nowMs,
+                downloadStatus = downloadStatus
             )
+            mediaEntities.add(ent)
+            if (prev == null) {
+                newlyAddedItems.add(ent)
+            }
+            if (archivedFile == null && downloadStatus !in setOf("paused", "cancelled")) {
+                unarchivedToQueue.add(ent)
+            }
         }
 
         if (mediaEntities.isNotEmpty()) {
             dao.insertHighlightMedia(mediaEntities)
-            val liveIds = mediaEntities.map { it.id }.toHashSet()
-            val addedCount = mediaEntities.count { it.id !in existingById }
-            val removedItems = existingMedia.filter { !it.isVanished && it.id !in liveIds }
+
+            // Route all unarchived highlight items through the unified MediaDownloadOrchestrator
+            if (unarchivedToQueue.isNotEmpty()) {
+                mediaDownloadOrchestrator?.enqueueHighlightMediaBatch(
+                    items = unarchivedToQueue,
+                    highlightTitle = highlight.title,
+                    userInitiated = false
+                )
+            }
+
+            val liveNormIds = mediaEntities.map { normalizeMediaId(it.id) }.toHashSet()
+            for (nid in liveNormIds) {
+                missingHighlightItemStrikes.remove("${highlight.id}:$nid")
+            }
+
+            // Completeness guard: NEVER mark items vanished when Instagram returned a partial/truncated slice
+            // (e.g. highlight.mediaCount is 9 but fetchHighlightStories returned fewer items).
+            val isTruncatedResponse = highlight.mediaCount > 0 && stories.size < highlight.mediaCount
+            val confirmedRemoved = mutableListOf<HighlightMediaEntity>()
+
+            if (isTruncatedResponse) {
+                AppLogger.d(
+                    "ProfileInspector",
+                    "Highlight '${highlight.title}' (@$cleanUser) partial response (${stories.size}/${highlight.mediaCount}); skipping vanish detection to prevent false positives"
+                )
+            } else {
+                val missingNow = existingMedia.filter { !it.isVanished && normalizeMediaId(it.id) !in liveNormIds }
+                for (rem in missingNow) {
+                    val strikeKey = "${highlight.id}:${normalizeMediaId(rem.id)}"
+                    val strikes = (missingHighlightItemStrikes[strikeKey] ?: 0) + 1
+                    if (strikes >= HIGHLIGHT_VANISH_CONFIRM_SCANS) {
+                        missingHighlightItemStrikes.remove(strikeKey)
+                        confirmedRemoved.add(rem)
+                    } else {
+                        missingHighlightItemStrikes[strikeKey] = strikes
+                        AppLogger.d(
+                            "ProfileInspector",
+                            "Highlight item vanish confirmation $strikes/$HIGHLIGHT_VANISH_CONFIRM_SCANS in '${highlight.title}' (${rem.id})"
+                        )
+                    }
+                }
+            }
 
             if (existingMedia.isNotEmpty() && notifyChanges) {
-                if (addedCount > 0) {
+                if (newlyAddedItems.isNotEmpty()) {
+                    val firstAdded = newlyAddedItems.first()
+                    val thumb = firstAdded.localPath.takeIf { it.isNotBlank() }
+                        ?: highlight.localCoverPath
+                        ?: highlight.coverUrl.takeIf { it.isNotBlank() }
+                    val mType = if (firstAdded.mediaType == "video") "highlight_video" else "highlight_image"
                     val title = LanguageManager.getString(context, R.string.notif_highlight_updated_title, cleanUser)
-                    val desc = LanguageManager.getString(context, R.string.notif_highlight_updated_desc, highlight.title, addedCount)
+                    val desc = LanguageManager.getString(context, R.string.notif_highlight_updated_desc, highlight.title, newlyAddedItems.size)
                     database.changeLogDao().insertLog(
                         ChangeLogEntity(
                             targetUsername = cleanUser,
                             eventType = "highlight_updated",
                             title = title,
                             oldValue = existingMedia.size.toString(),
-                            newValue = "${highlight.title} (+$addedCount)",
-                            timestamp = nowMs
+                            newValue = "${highlight.title} (+${newlyAddedItems.size})",
+                            timestamp = nowMs,
+                            mediaThumbnailPath = thumb,
+                            mediaType = mType,
+                            refId = highlight.id,
+                            subtitleMeta = highlight.title
                         )
                     )
-                    dispatchAlert(cleanUser, "highlight_updated", title, desc, nowMs)
+                    dispatchAlert(
+                        targetUsername = cleanUser,
+                        eventType = "highlight_updated",
+                        title = title,
+                        message = desc,
+                        timestamp = nowMs,
+                        mediaThumbnailPath = thumb,
+                        mediaType = mType,
+                        refId = highlight.id,
+                        subtitleMeta = highlight.title
+                    )
                 }
-                if (removedItems.isNotEmpty()) {
-                    for (rem in removedItems) {
+                if (confirmedRemoved.isNotEmpty()) {
+                    for (rem in confirmedRemoved) {
                         dao.markHighlightMediaVanished(rem.id, nowMs)
                     }
+                    val firstRem = confirmedRemoved.first()
+                    val thumb = firstRem.localPath.takeIf { it.isNotBlank() }
+                        ?: highlight.localCoverPath
+                        ?: highlight.coverUrl.takeIf { it.isNotBlank() }
+                    val mType = if (firstRem.mediaType == "video") "highlight_video" else "highlight_image"
                     val title = LanguageManager.getString(context, R.string.notif_highlight_item_vanished_title, cleanUser)
-                    val desc = LanguageManager.getString(context, R.string.notif_highlight_item_vanished_desc, highlight.title, removedItems.size)
+                    val desc = LanguageManager.getString(context, R.string.notif_highlight_item_vanished_desc, highlight.title, confirmedRemoved.size)
                     database.changeLogDao().insertLog(
                         ChangeLogEntity(
                             targetUsername = cleanUser,
@@ -2690,13 +2911,27 @@ class ProfileInspector(
                             title = title,
                             oldValue = highlight.title,
                             newValue = desc,
-                            timestamp = nowMs
+                            timestamp = nowMs,
+                            mediaThumbnailPath = thumb,
+                            mediaType = mType,
+                            refId = highlight.id,
+                            subtitleMeta = highlight.title
                         )
                     )
-                    dispatchAlert(cleanUser, "highlight_item_vanished", title, desc, nowMs)
+                    dispatchAlert(
+                        targetUsername = cleanUser,
+                        eventType = "highlight_item_vanished",
+                        title = title,
+                        message = desc,
+                        timestamp = nowMs,
+                        mediaThumbnailPath = thumb,
+                        mediaType = mType,
+                        refId = highlight.id,
+                        subtitleMeta = highlight.title
+                    )
                 }
-            } else {
-                for (rem in removedItems) {
+            } else if (confirmedRemoved.isNotEmpty()) {
+                for (rem in confirmedRemoved) {
                     dao.markHighlightMediaVanished(rem.id, nowMs)
                 }
             }
@@ -2711,7 +2946,11 @@ class ProfileInspector(
     suspend fun fetchHighlightMediaOnDemand(highlight: HighlightEntity): List<HighlightMediaEntity> = withContext(Dispatchers.IO) {
         val cached = database.highlightDao().getMediaListForHighlight(highlight.id)
         if (highlight.isVanished) return@withContext cached
-        val anyMissing = cached.any { !it.isVanished && (it.localPath.startsWith("http") || !File(it.localPath).exists()) }
+        val anyMissing = cached.any {
+            !it.isVanished &&
+                it.downloadStatus !in setOf("paused", "cancelled") &&
+                (it.localPath.startsWith("http") || !File(it.localPath).exists())
+        }
         if (cached.isNotEmpty() && !anyMissing) return@withContext cached
         val cookie = sessionManager.getCookieString().takeIf { it.isNotBlank() }
         val fresh = archiveHighlightStoriesForEntity(highlight, cookie, notifyChanges = false)
@@ -2728,6 +2967,7 @@ class ProfileInspector(
         val dao = database.highlightDao()
         val existingStories = dao.getArchivedStoriesListForUser(cleanUser)
         val existingById = existingStories.associateBy { it.id }
+        val existingByNormId = existingStories.associateBy { normalizeMediaId(it.id) }
         val viewerDsUserId = instagramEngine.extractDsUserId(cookie)
 
         var resolvedTargetId = target.instagramId?.takeIf { it.isNotBlank() }
@@ -2753,110 +2993,170 @@ class ProfileInspector(
         val freshStories = feedResult.stories
         val nowMs = System.currentTimeMillis()
         val newlyAdded = mutableListOf<HighlightMediaEntity>()
+        val unarchivedToQueue = mutableListOf<HighlightMediaEntity>()
 
         if (freshStories.isNotEmpty()) {
             val vaultManager = VaultStorageManager.getInstance(context)
             val entities = mutableListOf<HighlightMediaEntity>()
 
             for (story in freshStories) {
+                val normId = normalizeMediaId(story.id)
+                val prev = existingById[story.id] ?: existingByNormId[normId]
+                val canonicalId = prev?.id ?: story.id
                 val ext = if (story.mediaType == "video") "mp4" else "jpg"
-                val fileName = "story_${story.id}.$ext"
+                val fileName = "story_${canonicalId}.$ext"
                 val existingVault = vaultManager.getVaultMediaFile(cleanUser, "stories", fileName)
-                var localPath = story.mediaUrl
-                var resolvedMediaType = story.mediaType
-                var fileSize = existingById[story.id]?.fileSize ?: 0L
+                val prevLocalFile = prev?.localPath?.takeIf { !it.startsWith("http") }?.let { File(it) }
+                    ?.takeIf { it.exists() && it.length() > 0L }
 
-                if (existingVault != null && existingVault.exists() && existingVault.length() > 0L) {
-                    localPath = existingVault.absolutePath
-                    fileSize = existingVault.length()
-                } else if (com.instalogger.app.engine.media.MediaUrlGuard.isAllowedMediaUrl(story.mediaUrl)) {
-                    mediaCacheSemaphore.withPermit {
-                        val tempMedia = File(context.cacheDir, "story_item_${story.id}_${System.currentTimeMillis()}.$ext")
-                        try {
-                            var downloadedOk = false
-                            for (attempt in 1..2) {
-                                try {
-                                    instagramEngine.downloadMedia(story.mediaUrl, tempMedia)
-                                    downloadedOk = true
-                                    break
-                                } catch (e: java.io.InterruptedIOException) {
-                                    if (attempt == 1) {
-                                        kotlinx.coroutines.delay(450L)
-                                    } else {
-                                        throw e
-                                    }
-                                }
-                            }
-                            if (downloadedOk) {
-                                val valid = com.instalogger.app.engine.media.MediaFileValidator.validateAndHash(tempMedia)
-                                if (valid != null) {
-                                    val encFile = vaultManager.saveEncryptedFile(cleanUser, "stories", fileName, tempMedia)
-                                    localPath = encFile.absolutePath
-                                    fileSize = encFile.length()
-                                    resolvedMediaType = if (valid.isVideo) "video" else "image"
-                                }
-                            }
-                        } catch (e: Exception) {
-                            if (e is kotlinx.coroutines.CancellationException) throw e
-                            AppLogger.d("ProfileInspector", "Active story cache deferred (${story.id}): ${e.message}")
-                        } finally {
-                            try { tempMedia.delete() } catch (_: Exception) {}
-                        }
-                    }
+                val archivedFile = when {
+                    existingVault != null && existingVault.exists() && existingVault.length() > 0L -> existingVault
+                    prevLocalFile != null -> prevLocalFile
+                    else -> null
                 }
+
+                val localPath = archivedFile?.absolutePath ?: story.mediaUrl
+                val fileSize = archivedFile?.length() ?: prev?.fileSize ?: 0L
+                val downloadStatus = when {
+                    archivedFile != null -> "complete"
+                    prev?.downloadStatus in setOf("paused", "cancelled") -> prev!!.downloadStatus
+                    else -> "pending"
+                }
+
                 val ent = HighlightMediaEntity(
-                    id = story.id,
+                    id = canonicalId,
                     highlightId = virtualId,
                     username = cleanUser,
-                    mediaType = resolvedMediaType,
+                    mediaType = story.mediaType,
                     mediaUrl = story.mediaUrl,
                     localPath = localPath,
                     takenAt = story.takenAt,
                     fileSize = fileSize,
                     isVanished = false,
                     vanishedAt = null,
-                    archivedAt = existingById[story.id]?.archivedAt ?: nowMs
+                    archivedAt = prev?.archivedAt ?: nowMs,
+                    downloadStatus = downloadStatus
                 )
                 entities.add(ent)
-                if (story.id !in existingById) {
+                if (prev == null) {
                     newlyAdded.add(ent)
+                }
+                if (archivedFile == null && downloadStatus !in setOf("paused", "cancelled")) {
+                    unarchivedToQueue.add(ent)
                 }
             }
 
             if (entities.isNotEmpty()) {
                 dao.insertHighlightMedia(entities)
             }
+            if (unarchivedToQueue.isNotEmpty()) {
+                mediaDownloadOrchestrator?.enqueueHighlightMediaBatch(
+                    items = unarchivedToQueue,
+                    highlightTitle = null,
+                    userInitiated = false
+                )
+            }
         }
 
-        // Notify newly added stories (when rule allows)
+        // Notify newly added stories with rich per-story visual cards (thumbnail, media type, timestamp)
         if (notifyChanges && newlyAdded.isNotEmpty()) {
-            val title = LanguageManager.getString(context, R.string.notif_story_added_title, cleanUser)
-            val desc = LanguageManager.getString(context, R.string.notif_story_added_desc, newlyAdded.size)
-            database.changeLogDao().insertLog(
-                ChangeLogEntity(
+            val timeFmt = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault())
+            val individualItems = if (newlyAdded.size <= 5) newlyAdded else newlyAdded.take(4)
+            for (ent in individualItems) {
+                val timeLabel = timeFmt.format(Date(ent.takenAt.takeIf { it > 0L } ?: nowMs))
+                val typeLabel = if (ent.mediaType == "video") {
+                    LanguageManager.getString(context, R.string.notif_media_type_video)
+                } else {
+                    LanguageManager.getString(context, R.string.notif_media_type_photo)
+                }
+                val title = LanguageManager.getString(context, R.string.notif_story_added_single_title, cleanUser, typeLabel)
+                val desc = LanguageManager.getString(context, R.string.notif_story_added_single_desc, typeLabel, timeLabel)
+                val thumb = ent.localPath.takeIf { it.isNotBlank() } ?: ent.mediaUrl.takeIf { it.isNotBlank() }
+                val mType = if (ent.mediaType == "video") "story_video" else "story_image"
+                database.changeLogDao().insertLog(
+                    ChangeLogEntity(
+                        targetUsername = cleanUser,
+                        eventType = "story_added",
+                        title = title,
+                        oldValue = ent.id,
+                        newValue = desc,
+                        timestamp = nowMs,
+                        mediaThumbnailPath = thumb,
+                        mediaType = mType,
+                        refId = ent.id,
+                        subtitleMeta = timeLabel
+                    )
+                )
+                dispatchAlert(
                     targetUsername = cleanUser,
                     eventType = "story_added",
                     title = title,
-                    oldValue = existingStories.size.toString(),
-                    newValue = "+${newlyAdded.size}",
-                    timestamp = nowMs
+                    message = desc,
+                    timestamp = nowMs,
+                    mediaThumbnailPath = thumb,
+                    mediaType = mType,
+                    refId = ent.id,
+                    subtitleMeta = timeLabel
                 )
-            )
-            dispatchAlert(cleanUser, "story_added", title, desc, nowMs)
+            }
+            if (newlyAdded.size > 5) {
+                val remaining = newlyAdded.size - 4
+                val sample = newlyAdded[4]
+                val title = LanguageManager.getString(context, R.string.notif_story_added_title, cleanUser)
+                val desc = LanguageManager.getString(context, R.string.notif_story_added_desc, remaining)
+                val thumb = sample.localPath.takeIf { it.isNotBlank() } ?: sample.mediaUrl.takeIf { it.isNotBlank() }
+                val mType = if (sample.mediaType == "video") "story_video" else "story_image"
+                database.changeLogDao().insertLog(
+                    ChangeLogEntity(
+                        targetUsername = cleanUser,
+                        eventType = "story_added",
+                        title = title,
+                        oldValue = existingStories.size.toString(),
+                        newValue = "+$remaining",
+                        timestamp = nowMs,
+                        mediaThumbnailPath = thumb,
+                        mediaType = mType,
+                        refId = sample.id
+                    )
+                )
+                dispatchAlert(
+                    targetUsername = cleanUser,
+                    eventType = "story_added",
+                    title = title,
+                    message = desc,
+                    timestamp = nowMs,
+                    mediaThumbnailPath = thumb,
+                    mediaType = mType,
+                    refId = sample.id
+                )
+            }
         }
 
-        // Detect early-deleted active stories (vanished before 23.5h expiry while feed is authoritative)
+        // Detect early-deleted active stories (vanished before 23.5h expiry across 2 authoritative scans)
         if (feedResult.authoritative && existingStories.isNotEmpty()) {
-            val liveIds = freshStories.map { it.id }.toHashSet()
+            val liveNormIds = freshStories.map { normalizeMediaId(it.id) }.toHashSet()
+            for (nid in liveNormIds) {
+                missingHighlightItemStrikes.remove("active_story:$cleanUser:$nid")
+            }
             val earlyExpiryWindowMs = (23L * 60L + 30L) * 60L * 1000L
             val timeFmt = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault())
             for (oldStory in existingStories) {
                 val ageMs = nowMs - oldStory.takenAt
-                if (!oldStory.isVanished && ageMs in 0L until earlyExpiryWindowMs && oldStory.id !in liveIds) {
+                val normId = normalizeMediaId(oldStory.id)
+                if (!oldStory.isVanished && ageMs in 0L until earlyExpiryWindowMs && normId !in liveNormIds) {
+                    val strikeKey = "active_story:$cleanUser:$normId"
+                    val strikes = (missingHighlightItemStrikes[strikeKey] ?: 0) + 1
+                    if (strikes < HIGHLIGHT_VANISH_CONFIRM_SCANS) {
+                        missingHighlightItemStrikes[strikeKey] = strikes
+                        continue
+                    }
+                    missingHighlightItemStrikes.remove(strikeKey)
                     dao.markHighlightMediaVanished(oldStory.id, nowMs)
                     val timeLabel = timeFmt.format(Date(oldStory.takenAt))
                     val title = LanguageManager.getString(context, R.string.notif_story_vanished_title, cleanUser)
                     val desc = LanguageManager.getString(context, R.string.notif_story_vanished_desc, timeLabel)
+                    val thumb = oldStory.localPath.takeIf { it.isNotBlank() } ?: oldStory.mediaUrl.takeIf { it.isNotBlank() }
+                    val mType = if (oldStory.mediaType == "video") "story_video" else "story_image"
                     database.changeLogDao().insertLog(
                         ChangeLogEntity(
                             targetUsername = cleanUser,
@@ -2864,11 +3164,25 @@ class ProfileInspector(
                             title = title,
                             oldValue = oldStory.id,
                             newValue = desc,
-                            timestamp = nowMs
+                            timestamp = nowMs,
+                            mediaThumbnailPath = thumb,
+                            mediaType = mType,
+                            refId = oldStory.id,
+                            subtitleMeta = timeLabel
                         )
                     )
                     if (notifyChanges) {
-                        dispatchAlert(cleanUser, "story_vanished", title, desc, nowMs)
+                        dispatchAlert(
+                            targetUsername = cleanUser,
+                            eventType = "story_vanished",
+                            title = title,
+                            message = desc,
+                            timestamp = nowMs,
+                            mediaThumbnailPath = thumb,
+                            mediaType = mType,
+                            refId = oldStory.id,
+                            subtitleMeta = timeLabel
+                        )
                     }
                 }
             }
@@ -3233,6 +3547,10 @@ class ProfileInspector(
             captionPart
         ).trim()
 
+        val thumb = oldPost.localThumbPath
+            ?: oldPost.localPath
+            ?: oldPost.displayUrl.takeIf { it.isNotBlank() }
+
         database.changeLogDao().insertLog(
             ChangeLogEntity(
                 targetUsername = cleanUser,
@@ -3240,7 +3558,11 @@ class ProfileInspector(
                 title = "$title (/p/${oldPost.id})",
                 oldValue = oldPost.id,
                 newValue = desc,
-                timestamp = nowMs
+                timestamp = nowMs,
+                mediaThumbnailPath = thumb,
+                mediaType = oldPost.mediaType,
+                refId = oldPost.id,
+                subtitleMeta = snippet.takeIf { it.isNotBlank() } ?: "/p/${oldPost.id}"
             )
         )
         dispatchAlert(
@@ -3248,7 +3570,11 @@ class ProfileInspector(
             eventType = "post_vanished",
             title = title,
             message = desc,
-            timestamp = nowMs
+            timestamp = nowMs,
+            mediaThumbnailPath = thumb,
+            mediaType = oldPost.mediaType,
+            refId = oldPost.id,
+            subtitleMeta = snippet.takeIf { it.isNotBlank() } ?: "/p/${oldPost.id}"
         )
     }
 
@@ -3369,6 +3695,9 @@ class ProfileInspector(
                             ?: "/p/$sc"
                         val title = LanguageManager.getString(context, R.string.notif_repost_added_title, cleanUser)
                         val desc = LanguageManager.getString(context, R.string.notif_repost_added_desc, authorLabel)
+                        val thumb = entity.thumbnailUrl.takeIf { it.isNotBlank() } ?: entity.originalAuthorAvatarUrl
+                        val repostMediaType = "repost_${entity.mediaType}"
+                        val subMeta = buildRepostSubtitleMeta(entity.originalAuthorUsername, entity.caption)
                         database.changeLogDao().insertLog(
                             ChangeLogEntity(
                                 targetUsername = cleanUser,
@@ -3376,11 +3705,25 @@ class ProfileInspector(
                                 title = title,
                                 oldValue = sc,
                                 newValue = desc,
-                                timestamp = now
+                                timestamp = now,
+                                mediaThumbnailPath = thumb,
+                                mediaType = repostMediaType,
+                                refId = sc,
+                                subtitleMeta = subMeta
                             )
                         )
                         if (settings.repostsNotifyNew.value) {
-                            dispatchAlert(cleanUser, "repost_added", title, desc, now)
+                            dispatchAlert(
+                                targetUsername = cleanUser,
+                                eventType = "repost_added",
+                                title = title,
+                                message = desc,
+                                timestamp = now,
+                                mediaThumbnailPath = thumb,
+                                mediaType = repostMediaType,
+                                refId = sc,
+                                subtitleMeta = subMeta
+                            )
                         }
                     } else if (isFirstInThisScan && prev != null && prev.isVanished) {
                         val authorLabel = prev.originalAuthorUsername
@@ -3389,6 +3732,9 @@ class ProfileInspector(
                             ?: "/p/$sc"
                         val title = LanguageManager.getString(context, R.string.notif_repost_added_title, cleanUser)
                         val desc = LanguageManager.getString(context, R.string.notif_repost_added_desc, authorLabel)
+                        val thumb = entity.thumbnailUrl.takeIf { it.isNotBlank() } ?: entity.originalAuthorAvatarUrl
+                        val repostMediaType = "repost_${entity.mediaType}"
+                        val subMeta = buildRepostSubtitleMeta(entity.originalAuthorUsername, entity.caption)
                         database.changeLogDao().insertLog(
                             ChangeLogEntity(
                                 targetUsername = cleanUser,
@@ -3396,7 +3742,11 @@ class ProfileInspector(
                                 title = title,
                                 oldValue = sc,
                                 newValue = desc,
-                                timestamp = now
+                                timestamp = now,
+                                mediaThumbnailPath = thumb,
+                                mediaType = repostMediaType,
+                                refId = sc,
+                                subtitleMeta = subMeta
                             )
                         )
                     }
@@ -3442,6 +3792,9 @@ class ProfileInspector(
                             ?: "/p/${prev.originalShortcode}"
                         val title = LanguageManager.getString(context, R.string.notif_repost_vanished_title, cleanUser)
                         val desc = LanguageManager.getString(context, R.string.notif_repost_vanished_desc, authorLabel)
+                        val thumb = prev.thumbnailUrl.takeIf { it.isNotBlank() } ?: prev.originalAuthorAvatarUrl
+                        val repostMediaType = "repost_${prev.mediaType}"
+                        val subMeta = buildRepostSubtitleMeta(prev.originalAuthorUsername, prev.caption)
                         database.changeLogDao().insertLog(
                             ChangeLogEntity(
                                 targetUsername = cleanUser,
@@ -3449,11 +3802,25 @@ class ProfileInspector(
                                 title = title,
                                 oldValue = prev.originalShortcode,
                                 newValue = desc,
-                                timestamp = now
+                                timestamp = now,
+                                mediaThumbnailPath = thumb,
+                                mediaType = repostMediaType,
+                                refId = prev.originalShortcode,
+                                subtitleMeta = subMeta
                             )
                         )
                         if (settings.repostsNotifyVanished.value) {
-                            dispatchAlert(cleanUser, "repost_vanished", title, desc, now)
+                            dispatchAlert(
+                                targetUsername = cleanUser,
+                                eventType = "repost_vanished",
+                                title = title,
+                                message = desc,
+                                timestamp = now,
+                                mediaThumbnailPath = thumb,
+                                mediaType = repostMediaType,
+                                refId = prev.originalShortcode,
+                                subtitleMeta = subMeta
+                            )
                         }
                     }
                 }
@@ -3486,6 +3853,7 @@ class ProfileInspector(
         private const val UNFOLLOWED_PRIVATE_COOLDOWN_MS = 30L * 60L * 1000L
         private const val MAX_VERIFY_CANDIDATES_PER_CYCLE = 20
         private const val PRIVATE_MISSING_CONFIRM_CHECKS = 2
+        private const val HIGHLIGHT_VANISH_CONFIRM_SCANS = 2
         private const val CONSECUTIVE_UNFOLLOW_CONFIRMS = 2
         private const val POST_VANISHED_DEDUP_WINDOW_MS = 12L * 60L * 60L * 1000L
     }

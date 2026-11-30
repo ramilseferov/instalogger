@@ -377,58 +377,116 @@ object LanguageManager {
                             res.getString(R.string.notif_following_lost_desc, display)
                     } else rawTitle to rawMsg
                 }
+                "post_added" -> {
+                    val mType = notification.mediaType.orEmpty().lowercase(Locale.ROOT)
+                    val typeLabel = when {
+                        mType.contains("video") -> res.getString(R.string.notif_media_type_video)
+                        mType.contains("carousel") -> res.getString(R.string.notif_media_type_carousel)
+                        mType.contains("reel") -> res.getString(R.string.notif_media_type_reel)
+                        else -> res.getString(R.string.notif_media_type_photo)
+                    }
+                    val title = res.getString(R.string.notif_post_added_title, user, typeLabel)
+                    val sub = notification.subtitleMeta?.trim().orEmpty()
+                    val code = notification.refId?.takeIf { it.isNotBlank() }
+                        ?: shortcodeRegex.find(rawMsg)?.groupValues?.get(1)
+                    val msg = when {
+                        sub.isNotBlank() && !sub.startsWith("/p/") ->
+                            res.getString(R.string.notif_post_added_desc_caption, typeLabel, sub)
+                        !code.isNullOrBlank() ->
+                            res.getString(R.string.notif_post_added_desc_short, typeLabel, code)
+                        else -> rawMsg
+                    }
+                    title to msg
+                }
                 "post_vanished" -> {
-                    val code = shortcodeRegex.find(rawMsg)?.groupValues?.get(1)
+                    val code = notification.refId?.takeIf { it.isNotBlank() }
+                        ?: shortcodeRegex.find(rawMsg)?.groupValues?.get(1)
                     val title = res.getString(R.string.notif_post_vanished_title, user)
                     val msg = if (code != null) {
-                        val suffix = rawMsg.substringAfter("/p/$code").trim()
+                        val sub = notification.subtitleMeta?.trim().orEmpty()
+                        val suffix = when {
+                            sub.isNotBlank() && !sub.startsWith("/p/") -> "— $sub"
+                            else -> rawMsg.substringAfter("/p/$code", "").trim()
+                        }
                         res.getString(R.string.notif_post_vanished_desc, code, suffix).trim()
                     } else rawMsg
                     title to msg
                 }
                 "repost_added" -> {
-                    res.getString(R.string.notif_repost_added_title, user) to rawMsg
+                    val author = notification.subtitleMeta?.substringBefore("·")?.trim()
+                        ?.takeIf { it.startsWith("@") }
+                        ?: Regex("""@([A-Za-z0-9._]+)""").find(rawMsg)?.value
+                        ?: notification.refId?.takeIf { it.isNotBlank() }?.let { "/p/$it" }
+                    val title = res.getString(R.string.notif_repost_added_title, user)
+                    val msg = if (!author.isNullOrBlank()) {
+                        res.getString(R.string.notif_repost_added_desc, author)
+                    } else rawMsg
+                    title to msg
                 }
                 "repost_vanished" -> {
-                    res.getString(R.string.notif_repost_vanished_title, user) to rawMsg
+                    val author = notification.subtitleMeta?.substringBefore("·")?.trim()
+                        ?.takeIf { it.startsWith("@") }
+                        ?: Regex("""@([A-Za-z0-9._]+)""").find(rawMsg)?.value
+                        ?: notification.refId?.takeIf { it.isNotBlank() }?.let { "/p/$it" }
+                    val title = res.getString(R.string.notif_repost_vanished_title, user)
+                    val msg = if (!author.isNullOrBlank()) {
+                        res.getString(R.string.notif_repost_vanished_desc, author)
+                    } else rawMsg
+                    title to msg
                 }
                 "story_posted" -> {
                     res.getString(R.string.notif_story_posted_title, user) to
                         res.getString(R.string.notif_story_posted_desc)
                 }
                 "story_added" -> {
-                    val count = intNumbersRegex.find(rawMsg)?.value?.toIntOrNull() ?: 1
-                    res.getString(R.string.notif_story_added_title, user) to
-                        res.getString(R.string.notif_story_added_desc, count)
+                    val subTime = notification.subtitleMeta?.trim().orEmpty()
+                    if (subTime.isNotBlank()) {
+                        val typeLabel = if (notification.mediaType == "story_video") {
+                            res.getString(R.string.notif_media_type_video)
+                        } else {
+                            res.getString(R.string.notif_media_type_photo)
+                        }
+                        res.getString(R.string.notif_story_added_single_title, user, typeLabel) to
+                            res.getString(R.string.notif_story_added_single_desc, typeLabel, subTime)
+                    } else {
+                        val count = intNumbersRegex.find(rawMsg)?.value?.toIntOrNull() ?: 1
+                        res.getString(R.string.notif_story_added_title, user) to
+                            res.getString(R.string.notif_story_added_desc, count)
+                    }
                 }
                 "story_vanished" -> {
-                    val timePart = rawMsg.substringAfter("(", "").substringBefore(")", "")
+                    val timePart = notification.subtitleMeta?.takeIf { it.isNotBlank() }
+                        ?: rawMsg.substringAfter("(", "").substringBefore(")", "")
                     res.getString(R.string.notif_story_vanished_title, user) to
                         if (timePart.isNotBlank()) res.getString(R.string.notif_story_vanished_desc, timePart) else rawMsg
                 }
                 "highlight_added" -> {
-                    val hlTitle = quotedTitleRegex.find(rawMsg)?.groupValues?.get(1) ?: "Highlight"
+                    val hlTitle = notification.subtitleMeta?.takeIf { it.isNotBlank() }
+                        ?: quotedTitleRegex.find(rawMsg)?.groupValues?.get(1) ?: "Highlight"
                     val nums = intNumbersRegex.findAll(rawMsg).mapNotNull { it.value.toIntOrNull() }.toList()
                     val count = nums.lastOrNull() ?: 1
                     res.getString(R.string.notif_highlight_added_title, user) to
                         res.getString(R.string.notif_highlight_added_desc, hlTitle, count)
                 }
                 "highlight_updated" -> {
-                    val hlTitle = quotedTitleRegex.find(rawMsg)?.groupValues?.get(1) ?: "Highlight"
+                    val hlTitle = notification.subtitleMeta?.takeIf { it.isNotBlank() }
+                        ?: quotedTitleRegex.find(rawMsg)?.groupValues?.get(1) ?: "Highlight"
                     val nums = intNumbersRegex.findAll(rawMsg).mapNotNull { it.value.toIntOrNull() }.toList()
                     val count = nums.lastOrNull() ?: 1
                     res.getString(R.string.notif_highlight_updated_title, user) to
                         res.getString(R.string.notif_highlight_updated_desc, hlTitle, count)
                 }
                 "highlight_vanished" -> {
-                    val hlTitle = quotedTitleRegex.find(rawMsg)?.groupValues?.get(1) ?: "Highlight"
+                    val hlTitle = notification.subtitleMeta?.takeIf { it.isNotBlank() }
+                        ?: quotedTitleRegex.find(rawMsg)?.groupValues?.get(1) ?: "Highlight"
                     res.getString(R.string.notif_highlight_vanished_title, user) to
                         res.getString(R.string.notif_highlight_vanished_desc, hlTitle)
                 }
                 "highlight_item_vanished" -> {
-                    val hlTitle = quotedTitleRegex.find(rawMsg)?.groupValues?.get(1) ?: "Highlight"
+                    val hlTitle = notification.subtitleMeta?.takeIf { it.isNotBlank() }
+                        ?: quotedTitleRegex.find(rawMsg)?.groupValues?.get(1) ?: "Highlight"
                     val nums = intNumbersRegex.findAll(rawMsg).mapNotNull { it.value.toIntOrNull() }.toList()
-                    val count = nums.lastOrNull() ?: 1
+                    val count = nums.firstOrNull() ?: 1
                     res.getString(R.string.notif_highlight_item_vanished_title, user) to
                         res.getString(R.string.notif_highlight_item_vanished_desc, hlTitle, count)
                 }
@@ -514,11 +572,33 @@ object LanguageManager {
                         ?: trailingHandleRegex.find(rawTitle)?.groupValues?.get(1) ?: ""
                     if (actor.isNotBlank()) res.getString(R.string.notif_following_lost_title, user, actor) else rawTitle
                 }
+                "post_added" -> {
+                    val mType = log.mediaType.orEmpty().lowercase(Locale.ROOT)
+                    val typeLabel = when {
+                        mType.contains("video") -> res.getString(R.string.notif_media_type_video)
+                        mType.contains("carousel") -> res.getString(R.string.notif_media_type_carousel)
+                        mType.contains("reel") -> res.getString(R.string.notif_media_type_reel)
+                        else -> res.getString(R.string.notif_media_type_photo)
+                    }
+                    res.getString(R.string.notif_post_added_title, user, typeLabel)
+                }
                 "post_vanished" -> res.getString(R.string.notif_post_vanished_title, user)
                 "repost_added" -> res.getString(R.string.notif_repost_added_title, user)
                 "repost_vanished" -> res.getString(R.string.notif_repost_vanished_title, user)
                 "story_posted" -> res.getString(R.string.notif_story_posted_title, user)
-                "story_added" -> res.getString(R.string.notif_story_added_title, user)
+                "story_added" -> {
+                    val subTime = log.subtitleMeta?.trim().orEmpty()
+                    if (subTime.isNotBlank()) {
+                        val typeLabel = if (log.mediaType == "story_video") {
+                            res.getString(R.string.notif_media_type_video)
+                        } else {
+                            res.getString(R.string.notif_media_type_photo)
+                        }
+                        res.getString(R.string.notif_story_added_single_title, user, typeLabel)
+                    } else {
+                        res.getString(R.string.notif_story_added_title, user)
+                    }
+                }
                 "story_vanished" -> res.getString(R.string.notif_story_vanished_title, user)
                 "highlight_added" -> res.getString(R.string.notif_highlight_added_title, user)
                 "highlight_updated" -> res.getString(R.string.notif_highlight_updated_title, user)

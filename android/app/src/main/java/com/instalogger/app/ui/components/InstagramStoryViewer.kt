@@ -28,12 +28,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
 import com.instalogger.app.data.local.HighlightEntity
 import com.instalogger.app.data.local.HighlightMediaEntity
+import com.instalogger.app.engine.media.PostDownloadState
 import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.ShapeTokens
+import com.instalogger.app.ui.theme.StatusAmber
+import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.util.VaultPlaybackBridge
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -54,6 +59,10 @@ fun InstagramStoryViewer(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val app = remember(context) { context.applicationContext as? InstaLoggerApp }
+    val downloadStates by (app?.mediaDownloadOrchestrator?.downloadStates
+        ?: remember { kotlinx.coroutines.flow.MutableStateFlow<Map<String, PostDownloadState>>(emptyMap()) })
+        .collectAsStateWithLifecycle()
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -313,6 +322,73 @@ fun InstagramStoryViewer(
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.78f)
                         )
+                    }
+
+                    val dlState = downloadStates[currentMedia.id]
+                    val isArchivedOnDisk = !currentMedia.localPath.startsWith("http") &&
+                        localFile.exists() && localFile.length() > 0L
+                    val isActivelyDownloading = dlState?.isActive == true
+                    val isItemPaused = dlState?.isPaused == true || currentMedia.downloadStatus == "paused"
+
+                    if (app != null && !currentMedia.isVanished) {
+                        IconButton(
+                            onClick = {
+                                val hlTitle = if (highlight.id.startsWith("active_story:")) null else highlight.title
+                                when {
+                                    isActivelyDownloading -> {
+                                        app.mediaDownloadOrchestrator.pauseDownload(currentMedia.id)
+                                        Toast.makeText(context, context.getString(R.string.story_viewer_status_paused), Toast.LENGTH_SHORT).show()
+                                    }
+                                    isArchivedOnDisk -> {
+                                        Toast.makeText(context, context.getString(R.string.story_viewer_status_archived), Toast.LENGTH_SHORT).show()
+                                    }
+                                    else -> {
+                                        app.mediaDownloadOrchestrator.enqueueHighlightMedia(
+                                            item = currentMedia,
+                                            highlightTitle = hlTitle,
+                                            userInitiated = true,
+                                            forceRedownload = false
+                                        )
+                                        Toast.makeText(context, context.getString(R.string.story_archive_toast_queued_format, 1), Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            when {
+                                isActivelyDownloading -> {
+                                    CircularProgressIndicator(
+                                        color = AccentBlue,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                isArchivedOnDisk -> {
+                                    Icon(
+                                        imageVector = Icons.Default.CloudDone,
+                                        contentDescription = stringResource(R.string.story_viewer_status_archived),
+                                        tint = StatusGreen,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                isItemPaused -> {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayCircleOutline,
+                                        contentDescription = stringResource(R.string.dl_action_resume),
+                                        tint = StatusAmber,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                else -> {
+                                    Icon(
+                                        imageVector = Icons.Default.Download,
+                                        contentDescription = stringResource(R.string.story_viewer_btn_archive),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     if (onDeleteItem != null) {

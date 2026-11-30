@@ -99,7 +99,9 @@ data class DownloadQueueItem(
     val speedBytesPerSec: Long = 0L,
     val etaSeconds: Long = -1L,
     val progress: Float = 0f,
-    val detail: String? = null
+    val detail: String? = null,
+    val contentCategory: String = "post", // "post", "story", "highlight"
+    val displayTitle: String? = null
 )
 
 data class ParsedYtDlpTelemetry(

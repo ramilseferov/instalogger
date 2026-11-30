@@ -53,7 +53,7 @@ fun NotificationItem(
     notification: NotificationEntity,
     onMarkRead: () -> Unit,
     onDelete: () -> Unit,
-    onOpenTarget: (String) -> Unit = {},
+    onOpenTarget: (String, Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -64,14 +64,29 @@ fun NotificationItem(
     val formattedTime = remember(notification.timestamp, currentLang) {
         formatRelativeTimestamp(context, notification.timestamp)
     }
-    val (localizedTitle, localizedMessage) = remember(notification.id, notification.title, notification.message, notification.eventType, currentLang) {
+    val (localizedTitle, localizedMessage) = remember(
+        notification.id,
+        notification.title,
+        notification.message,
+        notification.eventType,
+        notification.mediaType,
+        notification.subtitleMeta,
+        currentLang
+    ) {
         com.instalogger.app.util.LanguageManager.localizeNotification(context, notification)
     }
-    val visuals = remember(notification.eventType, localizedTitle, localizedMessage) {
+    val visuals = remember(notification.eventType, notification.mediaType, localizedTitle, localizedMessage) {
         resolveEventVisualSpec(
             eventType = notification.eventType,
-            hintText = "$localizedTitle $localizedMessage"
+            hintText = "$localizedTitle $localizedMessage",
+            mediaType = notification.mediaType
         )
+    }
+    val targetTab = remember(notification.eventType) {
+        resolveProfileTabForEvent(notification.eventType)
+    }
+    val showRichMediaCard = remember(notification.eventType, notification.mediaThumbnailPath, notification.mediaType) {
+        isRichMediaEventType(notification.eventType)
     }
 
     val isUnread = !notification.isRead
@@ -119,7 +134,7 @@ fun NotificationItem(
             .bouncyClickable(pressScale = 0.985f) {
                 if (isUnread) onMarkRead()
                 if (notification.username.isNotBlank()) {
-                    onOpenTarget(notification.username)
+                    onOpenTarget(notification.username, targetTab)
                 }
             },
         shape = cardShape,
@@ -295,7 +310,7 @@ fun NotificationItem(
                     }
                 }
 
-                // Title + Rich Structured Visual Diff Strip (zero raw ASCII arrows)
+                // Title + Rich Media Preview Card OR Structured Visual Diff Strip
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = localizedTitle,
@@ -306,12 +321,22 @@ fun NotificationItem(
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    if (localizedMessage.isNotBlank()) {
+                    if (showRichMediaCard) {
+                        RichEventMediaPreviewCard(
+                            eventType = notification.eventType,
+                            mediaThumbnailPath = notification.mediaThumbnailPath,
+                            mediaType = notification.mediaType,
+                            refId = notification.refId,
+                            subtitleMeta = notification.subtitleMeta,
+                            detailMessage = localizedMessage
+                        )
+                    } else if (localizedMessage.isNotBlank()) {
                         VisualDiffTransitionBlock(
                             eventType = notification.eventType,
                             oldValue = null,
                             newValue = null,
-                            fallbackMessage = localizedMessage
+                            fallbackMessage = localizedMessage,
+                            actorAvatarUrl = notification.mediaThumbnailPath
                         )
                     }
                 }

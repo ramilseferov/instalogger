@@ -23,5 +23,6 @@ data class HighlightMediaEntity(
     val fileSize: Long = 0L,
     val isVanished: Boolean = false,
     val vanishedAt: Long? = null,
-    val archivedAt: Long = System.currentTimeMillis()
+    val archivedAt: Long = System.currentTimeMillis(),
+    val downloadStatus: String = "pending" // "pending", "complete", "paused", "cancelled", "failed"
 )

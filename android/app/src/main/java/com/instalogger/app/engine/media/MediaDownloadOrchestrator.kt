@@ -5,8 +5,10 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
 import com.instalogger.app.data.local.AppDatabase
+import com.instalogger.app.data.local.HighlightMediaEntity
 import com.instalogger.app.data.local.MediaAssetEntity
 import com.instalogger.app.data.local.PostEntity
+import com.instalogger.app.engine.InstagramEngine
 import com.instalogger.app.engine.SessionManager
 import com.instalogger.app.settings.AppSettingsManager
 import com.instalogger.app.util.AppLogger
@@ -37,7 +39,8 @@ class MediaDownloadOrchestrator(
     val ytDlpProvider: YtDlpEmbeddedProvider,
     val nativeGraphProvider: NativeGraphProvider,
     val daemonBridgeProvider: DaemonBridgeProvider,
-    val healthTracker: ProviderHealthTracker
+    val healthTracker: ProviderHealthTracker,
+    private val instagramEngine: InstagramEngine? = null
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -52,6 +55,7 @@ class MediaDownloadOrchestrator(
     private val generationCounter = AtomicLong(0L)
     private val jobGenerations = ConcurrentHashMap<String, Long>()
     private val itemSpecs = ConcurrentHashMap<String, Pair<PostEntity, List<CarouselSlideHint>>>()
+    private val highlightSpecs = ConcurrentHashMap<String, Pair<HighlightMediaEntity, String?>>()
     private val queueMap = ConcurrentHashMap<String, DownloadQueueItem>()
 
     private val _downloadStates = MutableStateFlow<Map<String, PostDownloadState>>(emptyMap())
@@ -84,7 +88,8 @@ class MediaDownloadOrchestrator(
     private suspend fun restorePersistedPausedPosts() {
         try {
             val pausedPosts = database.postDao().getPausedPosts()
-            if (pausedPosts.isEmpty()) return
+            val pausedMedia = database.highlightDao().getPausedHighlightMedia()
+            if (pausedPosts.isEmpty() && pausedMedia.isEmpty()) return
             val now = System.currentTimeMillis()
             for (post in pausedPosts) {
                 val fileOk = !post.localPath.isNullOrBlank() &&
@@ -101,9 +106,35 @@ class MediaDownloadOrchestrator(
                     slideCount = post.slideCount.coerceAtLeast(1),
                     state = PostDownloadState.Paused,
                     enqueuedAt = now,
-                    updatedAt = now
+                    updatedAt = now,
+                    contentCategory = "post"
                 )
                 _downloadStates.value = _downloadStates.value + (post.id to PostDownloadState.Paused)
+            }
+            for (hlItem in pausedMedia) {
+                val fileOk = !hlItem.localPath.startsWith("http") &&
+                    File(hlItem.localPath).exists() &&
+                    File(hlItem.localPath).length() > 0L
+                if (fileOk) continue
+                val category = if (hlItem.highlightId.startsWith("active_story:")) "story" else "highlight"
+                val hlTitle = if (category == "highlight") {
+                    database.highlightDao().getHighlightById(hlItem.highlightId)?.title
+                } else null
+                pausedPostIds.add(hlItem.id)
+                highlightSpecs[hlItem.id] = hlItem to hlTitle
+                queueMap[hlItem.id] = DownloadQueueItem(
+                    postId = hlItem.id,
+                    username = hlItem.username,
+                    mediaType = hlItem.mediaType.ifBlank { "image" },
+                    thumbnailUrl = hlItem.mediaUrl,
+                    slideCount = 1,
+                    state = PostDownloadState.Paused,
+                    enqueuedAt = now,
+                    updatedAt = now,
+                    contentCategory = category,
+                    displayTitle = hlTitle
+                )
+                _downloadStates.value = _downloadStates.value + (hlItem.id to PostDownloadState.Paused)
             }
             publishQueueSnapshot()
             AppLogger.i(TAG, "Restored ${pausedPostIds.size} manually paused downloads from DB")
@@ -329,6 +360,228 @@ class MediaDownloadOrchestrator(
         _queuedDownloadCount.value = activeJobs.size
     }
 
+    /**
+     * Enqueues a Story or Highlight media item into the unified Download Queue with live byte
+     * progress, Vault encryption, and strict manual pause persistence.
+     */
+    fun enqueueHighlightMedia(
+        item: HighlightMediaEntity,
+        highlightTitle: String? = null,
+        userInitiated: Boolean = true,
+        forceRedownload: Boolean = false
+    ) {
+        val itemId = item.id
+        val isStory = item.highlightId.startsWith("active_story:")
+        val category = if (isStory) "story" else "highlight"
+
+        if (!userInitiated) {
+            if (_isAutoEnqueueSuppressed.value || userCancelledPostIds.contains(itemId)) return
+            if (_isQueuePaused.value || pausedPostIds.contains(itemId)) return
+            if (item.downloadStatus == "paused" || item.downloadStatus == "cancelled") return
+            if (activeJobs[itemId]?.isActive == true && !forceRedownload) return
+        } else {
+            userCancelledPostIds.remove(itemId)
+            pausedPostIds.remove(itemId)
+            scope.launch {
+                try {
+                    database.highlightDao().updateDownloadStatusIfIncomplete(itemId, "pending")
+                } catch (_: Exception) {}
+            }
+        }
+
+        val alreadyArchived = !forceRedownload &&
+            !item.localPath.startsWith("http") &&
+            File(item.localPath).exists() &&
+            File(item.localPath).length() > 0L
+        if (alreadyArchived) return
+
+        if (!MediaUrlGuard.isAllowedMediaUrl(item.mediaUrl)) return
+
+        if (activeJobs[itemId]?.isActive == true) {
+            if (!forceRedownload) return
+            cancelActiveProcessOnly(itemId)
+        }
+
+        highlightSpecs[itemId] = item to highlightTitle
+        val existingQueueItem = queueMap[itemId]
+        val now = System.currentTimeMillis()
+        val myGen = bumpGeneration(itemId)
+
+        queueMap[itemId] = DownloadQueueItem(
+            postId = itemId,
+            username = item.username,
+            mediaType = item.mediaType.ifBlank { "image" },
+            thumbnailUrl = item.localPath.takeIf { !it.startsWith("http") && File(it).exists() } ?: item.mediaUrl,
+            slideCount = 1,
+            state = PostDownloadState.Queued,
+            providerName = if (isStory) "StoryVault" else "HighlightVault",
+            enqueuedAt = existingQueueItem?.enqueuedAt ?: now,
+            updatedAt = now,
+            contentCategory = category,
+            displayTitle = highlightTitle
+        )
+        updateState(itemId, PostDownloadState.Queued, expectedGen = myGen)
+        _queuedDownloadCount.value = activeJobs.size + 1
+
+        val job = scope.launch {
+            val cleanUser = item.username.trim().trimStart('@').lowercase()
+            val ext = if (item.mediaType == "video") "mp4" else "jpg"
+            val tempMedia = File(appContext.cacheDir, "hlq_${itemId}_${System.currentTimeMillis()}.$ext")
+            try {
+                withDynamicSlot(itemId, myGen, userInitiated) {
+                    if (!isCurrentGeneration(itemId, myGen) || userCancelledPostIds.contains(itemId)) return@withDynamicSlot
+                    if (pausedPostIds.contains(itemId) || (!userInitiated && _isQueuePaused.value)) {
+                        updateState(itemId, PostDownloadState.Paused, expectedGen = myGen)
+                        return@withDynamicSlot
+                    }
+                    val engine = instagramEngine ?: throw IllegalStateException("Media engine unavailable")
+                    updateState(itemId, PostDownloadState.Extracting, expectedGen = myGen)
+
+                    var downloadedBytes = 0L
+                    for (attempt in 1..2) {
+                        try {
+                            downloadedBytes = engine.downloadMedia(
+                                url = item.mediaUrl,
+                                destFile = tempMedia,
+                                isCancelled = {
+                                    !isCurrentGeneration(itemId, myGen) ||
+                                        pausedPostIds.contains(itemId) ||
+                                        userCancelledPostIds.contains(itemId) ||
+                                        (!userInitiated && _isQueuePaused.value)
+                                },
+                                onByteProgress = { dlBytes, totalBytes, speed, eta ->
+                                    if (isCurrentGeneration(itemId, myGen) &&
+                                        !pausedPostIds.contains(itemId) &&
+                                        !userCancelledPostIds.contains(itemId)
+                                    ) {
+                                        val pct = if (totalBytes > 0L) {
+                                            ((dlBytes.toDouble() / totalBytes.toDouble()) * 100.0).toFloat().coerceIn(0f, 99f)
+                                        } else 50f
+                                        updateState(
+                                            itemId,
+                                            PostDownloadState.Downloading(
+                                                progress = pct,
+                                                etaSeconds = eta,
+                                                detail = DownloadTelemetryFormatter.formatSpeed(speed),
+                                                downloadedBytes = dlBytes,
+                                                totalBytes = totalBytes,
+                                                speedBytesPerSec = speed
+                                            ),
+                                            expectedGen = myGen
+                                        )
+                                    }
+                                }
+                            )
+                            if (downloadedBytes > 0L || downloadedBytes == -1L) break
+                        } catch (e: java.io.InterruptedIOException) {
+                            if (attempt == 1) delay(450L) else throw e
+                        }
+                    }
+
+                    if (!isCurrentGeneration(itemId, myGen) || userCancelledPostIds.contains(itemId)) return@withDynamicSlot
+                    if (pausedPostIds.contains(itemId) || (!userInitiated && _isQueuePaused.value)) {
+                        updateState(itemId, PostDownloadState.Paused, expectedGen = myGen)
+                        return@withDynamicSlot
+                    }
+                    if (downloadedBytes <= 0L) {
+                        database.highlightDao().updateDownloadStatusIfIncomplete(itemId, "failed")
+                        updateState(itemId, PostDownloadState.Failed("Media download returned empty response"), expectedGen = myGen)
+                        return@withDynamicSlot
+                    }
+
+                    updateState(itemId, PostDownloadState.Encrypting, expectedGen = myGen)
+                    val valid = MediaFileValidator.validateAndHash(tempMedia)
+                    if (valid == null) {
+                        database.highlightDao().updateDownloadStatusIfIncomplete(itemId, "failed")
+                        updateState(itemId, PostDownloadState.Failed("Media integrity validation failed"), expectedGen = myGen)
+                        return@withDynamicSlot
+                    }
+
+                    val vaultFolder = if (isStory) "stories" else "highlights"
+                    val safeHlId = item.highlightId.replace(":", "_")
+                    val finalExt = if (valid.isVideo) "mp4" else valid.extension
+                    val fileName = if (isStory) "story_${itemId}.$finalExt" else "${safeHlId}_${itemId}.$finalExt"
+                    val encFile = vaultStorageManager.saveEncryptedFile(cleanUser, vaultFolder, fileName, tempMedia)
+                    val resolvedType = if (valid.isVideo) "video" else "image"
+
+                    database.highlightDao().updateMediaArchived(
+                        id = itemId,
+                        localPath = encFile.absolutePath,
+                        fileSize = encFile.length(),
+                        mediaType = resolvedType,
+                        downloadStatus = "complete"
+                    )
+                    highlightSpecs[itemId] = item.copy(
+                        localPath = encFile.absolutePath,
+                        fileSize = encFile.length(),
+                        mediaType = resolvedType,
+                        downloadStatus = "complete"
+                    ) to highlightTitle
+                    updateState(
+                        itemId,
+                        PostDownloadState.Completed(if (isStory) "StoryVault" else "HighlightVault"),
+                        expectedGen = myGen
+                    )
+                }
+            } catch (_: PausedSignalException) {
+                updateState(itemId, PostDownloadState.Paused, expectedGen = myGen)
+            } catch (_: CancellationException) {
+                if (pausedPostIds.contains(itemId) || (!userInitiated && _isQueuePaused.value)) {
+                    updateState(itemId, PostDownloadState.Paused, expectedGen = myGen)
+                } else {
+                    updateState(itemId, PostDownloadState.Cancelled, expectedGen = myGen)
+                }
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (!isCurrentGeneration(itemId, myGen)) {
+                    // Superseded
+                } else if (pausedPostIds.contains(itemId) || (!userInitiated && _isQueuePaused.value)) {
+                    updateState(itemId, PostDownloadState.Paused, expectedGen = myGen)
+                } else {
+                    val safeMsg = LogSanitizer.redact(e.message ?: e::class.java.simpleName)
+                    database.highlightDao().updateDownloadStatusIfIncomplete(itemId, "failed")
+                    updateState(itemId, PostDownloadState.Failed(safeMsg), expectedGen = myGen)
+                }
+            } finally {
+                activeJobs.remove(itemId, coroutineContext[Job])
+                _queuedDownloadCount.value = activeJobs.size
+                try { tempMedia.delete() } catch (_: Exception) {}
+            }
+        }
+
+        activeJobs[itemId] = job
+        _queuedDownloadCount.value = activeJobs.size
+    }
+
+    fun enqueueHighlightMediaBatch(
+        items: List<HighlightMediaEntity>,
+        highlightTitle: String? = null,
+        userInitiated: Boolean = false
+    ): Int {
+        if (!userInitiated && isAutoQueueSuppressed()) return 0
+        var queued = 0
+        for (item in items) {
+            if (!userInitiated && isAutoQueueSuppressed()) break
+            if (!userInitiated) {
+                if (userCancelledPostIds.contains(item.id) || pausedPostIds.contains(item.id)) continue
+                if (item.downloadStatus == "paused" || item.downloadStatus == "cancelled") continue
+            }
+            val alreadyArchived = !item.localPath.startsWith("http") &&
+                File(item.localPath).exists() &&
+                File(item.localPath).length() > 0L
+            if (alreadyArchived) continue
+            if (!MediaUrlGuard.isAllowedMediaUrl(item.mediaUrl)) continue
+            enqueueHighlightMedia(
+                item = item,
+                highlightTitle = highlightTitle,
+                userInitiated = userInitiated,
+                forceRedownload = false
+            )
+            queued++
+        }
+        return queued
+    }
+
     private fun cancelActiveProcessOnly(postId: String) {
         val processId = activeProcessIds.remove(postId)
         val provider = activeProviderMap.remove(postId)
@@ -349,7 +602,11 @@ class MediaDownloadOrchestrator(
         _queuedDownloadCount.value = activeJobs.size
         scope.launch {
             try {
-                database.postDao().updateDownloadStatusIfIncomplete(postId, "paused")
+                if (highlightSpecs.containsKey(postId) || queueMap[postId]?.contentCategory in setOf("story", "highlight")) {
+                    database.highlightDao().updateDownloadStatusIfIncomplete(postId, "paused")
+                } else {
+                    database.postDao().updateDownloadStatusIfIncomplete(postId, "paused")
+                }
             } catch (_: Exception) {}
         }
         AppLogger.i(TAG, "Paused download (persisted): $postId")
@@ -358,6 +615,16 @@ class MediaDownloadOrchestrator(
     fun resumeDownload(postId: String) {
         pausedPostIds.remove(postId)
         userCancelledPostIds.remove(postId)
+        val hlSpec = highlightSpecs[postId]
+        if (hlSpec != null) {
+            enqueueHighlightMedia(
+                item = hlSpec.first.copy(downloadStatus = "pending"),
+                highlightTitle = hlSpec.second,
+                userInitiated = true,
+                forceRedownload = true
+            )
+            return
+        }
         val spec = itemSpecs[postId]
         if (spec != null) {
             enqueuePost(
@@ -368,12 +635,25 @@ class MediaDownloadOrchestrator(
             )
         } else {
             scope.launch {
-                val post = database.postDao().getPostById(postId) ?: return@launch
-                enqueuePost(
-                    post = post.copy(downloadStatus = "pending"),
-                    userInitiated = true,
-                    forceRedownload = true
-                )
+                val post = database.postDao().getPostById(postId)
+                if (post != null) {
+                    enqueuePost(
+                        post = post.copy(downloadStatus = "pending"),
+                        userInitiated = true,
+                        forceRedownload = true
+                    )
+                } else {
+                    val hlItem = database.highlightDao().getMediaById(postId) ?: return@launch
+                    val title = if (!hlItem.highlightId.startsWith("active_story:")) {
+                        database.highlightDao().getHighlightById(hlItem.highlightId)?.title
+                    } else null
+                    enqueueHighlightMedia(
+                        item = hlItem.copy(downloadStatus = "pending"),
+                        highlightTitle = title,
+                        userInitiated = true,
+                        forceRedownload = true
+                    )
+                }
             }
         }
     }
@@ -392,7 +672,11 @@ class MediaDownloadOrchestrator(
         scope.launch {
             idsToPause.forEach { postId ->
                 try {
-                    database.postDao().updateDownloadStatusIfIncomplete(postId, "paused")
+                    if (highlightSpecs.containsKey(postId) || queueMap[postId]?.contentCategory in setOf("story", "highlight")) {
+                        database.highlightDao().updateDownloadStatusIfIncomplete(postId, "paused")
+                    } else {
+                        database.postDao().updateDownloadStatusIfIncomplete(postId, "paused")
+                    }
                 } catch (_: Exception) {}
             }
         }
@@ -406,24 +690,7 @@ class MediaDownloadOrchestrator(
         pausedPostIds.clear()
         idsToResume.forEach { postId ->
             userCancelledPostIds.remove(postId)
-            val spec = itemSpecs[postId]
-            if (spec != null) {
-                enqueuePost(
-                    post = spec.first.copy(downloadStatus = "pending"),
-                    slideHints = spec.second,
-                    userInitiated = true,
-                    forceRedownload = true
-                )
-            } else {
-                scope.launch {
-                    val post = database.postDao().getPostById(postId) ?: return@launch
-                    enqueuePost(
-                        post = post.copy(downloadStatus = "pending"),
-                        userInitiated = true,
-                        forceRedownload = true
-                    )
-                }
-            }
+            resumeDownload(postId)
         }
         publishQueueSnapshot()
         AppLogger.i(TAG, "Resumed all downloads (${idsToResume.size} items)")
@@ -447,7 +714,11 @@ class MediaDownloadOrchestrator(
         _queuedDownloadCount.value = activeJobs.size
         scope.launch {
             try {
-                database.postDao().updateDownloadStatusIfIncomplete(postId, "cancelled")
+                if (highlightSpecs.containsKey(postId) || queueMap[postId]?.contentCategory in setOf("story", "highlight")) {
+                    database.highlightDao().updateDownloadStatusIfIncomplete(postId, "cancelled")
+                } else {
+                    database.postDao().updateDownloadStatusIfIncomplete(postId, "cancelled")
+                }
             } catch (_: Exception) {}
         }
         AppLogger.i(TAG, "Cancelled download: $postId")
@@ -469,7 +740,11 @@ class MediaDownloadOrchestrator(
         scope.launch {
             ids.forEach { postId ->
                 try {
-                    database.postDao().updateDownloadStatusIfIncomplete(postId, "cancelled")
+                    if (highlightSpecs.containsKey(postId) || queueMap[postId]?.contentCategory in setOf("story", "highlight")) {
+                        database.highlightDao().updateDownloadStatusIfIncomplete(postId, "cancelled")
+                    } else {
+                        database.postDao().updateDownloadStatusIfIncomplete(postId, "cancelled")
+                    }
                 } catch (_: Exception) {}
             }
         }
@@ -495,41 +770,60 @@ class MediaDownloadOrchestrator(
         }
         queueMap.remove(postId)
         itemSpecs.remove(postId)
+        highlightSpecs.remove(postId)
         _downloadStates.value = _downloadStates.value - postId
         publishQueueSnapshot()
     }
 
     fun deleteDownloadedMedia(postId: String, deleteVaultFiles: Boolean) {
+        val isHlItem = highlightSpecs.containsKey(postId) || queueMap[postId]?.contentCategory in setOf("story", "highlight")
         userCancelledPostIds.add(postId)
         pausedPostIds.remove(postId)
         bumpGeneration(postId)
         cancelActiveProcessOnly(postId)
         queueMap.remove(postId)
         itemSpecs.remove(postId)
+        highlightSpecs.remove(postId)
         _downloadStates.value = _downloadStates.value - postId
         publishQueueSnapshot()
 
         if (deleteVaultFiles) {
             scope.launch {
                 try {
-                    val assets = database.mediaAssetDao().getAssetsForPost(postId)
-                    for (asset in assets) {
-                        asset.localVaultPath?.let { path -> runCatching { File(path).delete() } }
-                        asset.thumbVaultPath?.let { path -> runCatching { File(path).delete() } }
-                    }
-                    database.mediaAssetDao().deleteAssetsForPost(postId)
-                    database.postDao().getPostById(postId)?.let { post ->
-                        post.localPath?.let { path -> runCatching { File(path).delete() } }
-                        post.localThumbPath?.let { path -> runCatching { File(path).delete() } }
-                        database.postDao().insertPost(
-                            post.copy(
-                                localPath = null,
-                                localThumbPath = null,
+                    if (isHlItem) {
+                        database.highlightDao().getMediaById(postId)?.let { item ->
+                            if (!item.localPath.startsWith("http")) {
+                                runCatching { File(item.localPath).delete() }
+                            }
+                            database.highlightDao().updateMediaArchived(
+                                id = item.id,
+                                localPath = item.mediaUrl,
+                                fileSize = 0L,
+                                mediaType = item.mediaType,
                                 downloadStatus = "cancelled"
                             )
-                        )
+                        }
+                        AppLogger.i(TAG, "Deleted archived Vault file for story/highlight item $postId")
+                    } else {
+                        val assets = database.mediaAssetDao().getAssetsForPost(postId)
+                        for (asset in assets) {
+                            asset.localVaultPath?.let { path -> runCatching { File(path).delete() } }
+                            asset.thumbVaultPath?.let { path -> runCatching { File(path).delete() } }
+                        }
+                        database.mediaAssetDao().deleteAssetsForPost(postId)
+                        database.postDao().getPostById(postId)?.let { post ->
+                            post.localPath?.let { path -> runCatching { File(path).delete() } }
+                            post.localThumbPath?.let { path -> runCatching { File(path).delete() } }
+                            database.postDao().insertPost(
+                                post.copy(
+                                    localPath = null,
+                                    localThumbPath = null,
+                                    downloadStatus = "cancelled"
+                                )
+                            )
+                        }
+                        AppLogger.i(TAG, "Deleted archived Vault files for post $postId")
                     }
-                    AppLogger.i(TAG, "Deleted archived Vault files for post $postId")
                 } catch (e: Exception) {
                     AppLogger.w(TAG, "Failed to delete Vault files for $postId: ${e.message}")
                 }
@@ -542,6 +836,7 @@ class MediaDownloadOrchestrator(
         terminalIds.forEach { id ->
             queueMap.remove(id)
             itemSpecs.remove(id)
+            highlightSpecs.remove(id)
             _downloadStates.value = _downloadStates.value - id
         }
         publishQueueSnapshot()
@@ -863,6 +1158,7 @@ class MediaDownloadOrchestrator(
             terminal.drop(40).forEach { old ->
                 queueMap.remove(old.postId)
                 itemSpecs.remove(old.postId)
+                highlightSpecs.remove(old.postId)
             }
         }
 
