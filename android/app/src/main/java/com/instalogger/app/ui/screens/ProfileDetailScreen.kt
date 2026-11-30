@@ -13,8 +13,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
@@ -80,6 +82,7 @@ import java.util.*
 @Composable
 fun ProfileDetailScreen(
     username: String,
+    initialTab: Int = 0,
     onBack: () -> Unit,
     onNavigateToSession: (() -> Unit)? = null
 ) {
@@ -126,7 +129,7 @@ fun ProfileDetailScreen(
 
     var isRefreshing by remember { mutableStateOf(false) }
     var isFetchingPosts by remember { mutableStateOf(posts.isEmpty()) }
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by remember(username, initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 4)) }
     var repostFilterMode by remember { mutableStateOf(RepostFilterMode.ALL) }
     var selectedRepostForViewer by remember { mutableStateOf<RepostEntity?>(null) }
     var repostBadgeMap by remember { mutableStateOf<Map<String, RepostQuickBadgeInfo>>(emptyMap()) }
@@ -948,6 +951,160 @@ fun ProfileDetailScreen(
                                         }
                                     }
 
+                                    // Manual Archiving Box for Stories & Highlights (matches Posts manual archive system)
+                                    val allArchivableMedia = remember(archivedStories, allHighlightMedia) {
+                                        (archivedStories + allHighlightMedia).filter { !it.isVanished }
+                                    }
+                                    val archivedMediaCount = remember(allArchivableMedia) {
+                                        allArchivableMedia.count { m ->
+                                            !m.localPath.startsWith("http") &&
+                                                File(m.localPath).exists() &&
+                                                File(m.localPath).length() > 0L
+                                        }
+                                    }
+                                    val pendingMediaItems = remember(allArchivableMedia) {
+                                        allArchivableMedia.filter { m ->
+                                            m.localPath.startsWith("http") ||
+                                                !File(m.localPath).exists() ||
+                                                File(m.localPath).length() == 0L
+                                        }
+                                    }
+                                    val activeStoryHlDownloads = remember(allArchivableMedia, downloadStates) {
+                                        allArchivableMedia.count { downloadStates[it.id]?.isActive == true }
+                                    }
+                                    val hlTitleById = remember(highlights) {
+                                        highlights.associate { it.id to it.title }
+                                    }
+
+                                    if (allArchivableMedia.isNotEmpty() || highlights.isNotEmpty()) {
+                                        Surface(
+                                            shape = ShapeTokens.MediumShape,
+                                            color = if (pendingMediaItems.isEmpty() && allArchivableMedia.isNotEmpty()) {
+                                                Color(0xFF10B981).copy(alpha = 0.10f)
+                                            } else {
+                                                AccentBlue.copy(alpha = 0.09f)
+                                            },
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (pendingMediaItems.isEmpty() && allArchivableMedia.isNotEmpty()) {
+                                                    Color(0xFF10B981).copy(alpha = 0.35f)
+                                                } else {
+                                                    AccentBlue.copy(alpha = 0.35f)
+                                                }
+                                            )
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(
+                                                            if (pendingMediaItems.isEmpty() && allArchivableMedia.isNotEmpty()) {
+                                                                Color(0xFF10B981).copy(alpha = 0.18f)
+                                                            } else {
+                                                                AccentBlue.copy(alpha = 0.18f)
+                                                            }
+                                                        ),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    if (activeStoryHlDownloads > 0) {
+                                                        CircularProgressIndicator(
+                                                            color = AccentBlue,
+                                                            strokeWidth = 2.dp,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    } else {
+                                                        Icon(
+                                                            imageVector = if (pendingMediaItems.isEmpty() && allArchivableMedia.isNotEmpty()) {
+                                                                Icons.Default.CloudDone
+                                                            } else {
+                                                                Icons.Default.CloudDownload
+                                                            },
+                                                            contentDescription = null,
+                                                            tint = if (pendingMediaItems.isEmpty() && allArchivableMedia.isNotEmpty()) {
+                                                                Color(0xFF10B981)
+                                                            } else {
+                                                                AccentBlue
+                                                            },
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                }
+
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = stringResource(R.string.story_archive_manual_box_title),
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = if (pendingMediaItems.isEmpty() && allArchivableMedia.isNotEmpty()) {
+                                                            stringResource(R.string.story_archive_all_archived, allArchivableMedia.size)
+                                                        } else {
+                                                            stringResource(
+                                                                R.string.story_archive_pending_format,
+                                                                archivedMediaCount,
+                                                                allArchivableMedia.size,
+                                                                pendingMediaItems.size
+                                                            )
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+
+                                                if (pendingMediaItems.isNotEmpty()) {
+                                                    Button(
+                                                        onClick = {
+                                                            var totalQueued = 0
+                                                            val grouped = pendingMediaItems.groupBy { it.highlightId }
+                                                            grouped.forEach { (hlId, items) ->
+                                                                val title = if (hlId.startsWith("active_story:")) null else hlTitleById[hlId]
+                                                                totalQueued += app.mediaDownloadOrchestrator.enqueueHighlightMediaBatch(
+                                                                    items = items,
+                                                                    highlightTitle = title,
+                                                                    userInitiated = true
+                                                                )
+                                                            }
+                                                            scope.launch {
+                                                                snackbarHostState.showSnackbar(
+                                                                    context.getString(R.string.story_archive_toast_queued_format, totalQueued)
+                                                                )
+                                                            }
+                                                        },
+                                                        shape = ShapeTokens.SmallShape,
+                                                        colors = ButtonDefaults.buttonColors(
+                                                            containerColor = AccentBlue,
+                                                            contentColor = Color.White
+                                                        ),
+                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                        modifier = Modifier.height(34.dp)
+                                                    ) {
+                                                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                        Spacer(Modifier.width(5.dp))
+                                                        Text(
+                                                            text = stringResource(R.string.story_archive_btn_archive_all),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1031,6 +1188,22 @@ fun ProfileDetailScreen(
                                         else -> "$hlBytes B"
                                     }
                                 }
+                                val hlArchivedCount = remember(hlMedia) {
+                                    hlMedia.count { m ->
+                                        !m.localPath.startsWith("http") &&
+                                            File(m.localPath).exists() &&
+                                            File(m.localPath).length() > 0L
+                                    }
+                                }
+                                val hlTotalCount = maxOf(hl.mediaCount, hlMedia.size)
+                                val hlIsDownloading = hlMedia.any { downloadStates[it.id]?.isActive == true }
+                                val hlPendingItems = hlMedia.filter { m ->
+                                    !m.isVanished && (
+                                        m.localPath.startsWith("http") ||
+                                            !File(m.localPath).exists() ||
+                                            File(m.localPath).length() == 0L
+                                        )
+                                }
                                 Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1109,10 +1282,76 @@ fun ProfileDetailScreen(
                                                 }
                                             }
                                             Text(
-                                                text = "${maxOf(hl.mediaCount, hlMedia.size)} · $hlSizeLabel",
+                                                text = "$hlArchivedCount/$hlTotalCount · $hlSizeLabel",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
+                                        }
+                                        if (!hl.isVanished) {
+                                            IconButton(
+                                                onClick = {
+                                                    if (hlMedia.isEmpty()) {
+                                                        scope.launch {
+                                                            val fetched = app.profileInspector.fetchHighlightMediaOnDemand(hl)
+                                                            val q = app.mediaDownloadOrchestrator.enqueueHighlightMediaBatch(
+                                                                items = fetched,
+                                                                highlightTitle = hl.title,
+                                                                userInitiated = true
+                                                            )
+                                                            if (q > 0) {
+                                                                snackbarHostState.showSnackbar(
+                                                                    context.getString(R.string.story_archive_toast_queued_format, q)
+                                                                )
+                                                            }
+                                                        }
+                                                    } else if (hlPendingItems.isNotEmpty()) {
+                                                        val q = app.mediaDownloadOrchestrator.enqueueHighlightMediaBatch(
+                                                            items = hlPendingItems,
+                                                            highlightTitle = hl.title,
+                                                            userInitiated = true
+                                                        )
+                                                        if (q > 0) {
+                                                            scope.launch {
+                                                                snackbarHostState.showSnackbar(
+                                                                    context.getString(R.string.story_archive_toast_queued_format, q)
+                                                                )
+                                                            }
+                                                        }
+                                                    } else {
+                                                        scope.launch {
+                                                            snackbarHostState.showSnackbar(
+                                                                context.getString(R.string.story_viewer_status_archived)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            ) {
+                                                when {
+                                                    hlIsDownloading -> {
+                                                        CircularProgressIndicator(
+                                                            color = AccentBlue,
+                                                            strokeWidth = 2.dp,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                    hlPendingItems.isEmpty() && hlMedia.isNotEmpty() -> {
+                                                        Icon(
+                                                            imageVector = Icons.Default.CloudDone,
+                                                            contentDescription = stringResource(R.string.story_viewer_status_archived),
+                                                            tint = Color(0xFF10B981),
+                                                            modifier = Modifier.size(19.dp)
+                                                        )
+                                                    }
+                                                    else -> {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Download,
+                                                            contentDescription = stringResource(R.string.story_viewer_btn_archive),
+                                                            tint = AccentBlue,
+                                                            modifier = Modifier.size(19.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                         IconButton(onClick = { highlightToDelete = hl }) {
                                             Icon(
@@ -1155,6 +1394,11 @@ fun ProfileDetailScreen(
                                 val dateFmt = remember { java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()) }
                                 val thumbFile = remember(story.localPath) { File(story.localPath) }
                                 val thumbModel: Any = if (!story.localPath.startsWith("http") && thumbFile.exists() && thumbFile.length() > 0L) thumbFile else story.mediaUrl
+                                val storyDlState = downloadStates[story.id]
+                                val storyIsArchived = !story.localPath.startsWith("http") &&
+                                    thumbFile.exists() && thumbFile.length() > 0L
+                                val storyIsDownloading = storyDlState?.isActive == true
+                                val storyIsPaused = storyDlState?.isPaused == true || story.downloadStatus == "paused"
 
                                 Surface(
                                     modifier = Modifier
@@ -1250,11 +1494,96 @@ fun ProfileDetailScreen(
                                                 fontWeight = FontWeight.Medium,
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
-                                            Text(
-                                                text = sizeStr,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = sizeStr,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                if (storyIsDownloading) {
+                                                    Text(
+                                                        text = "· ${stringResource(R.string.story_viewer_status_downloading)}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = AccentBlue
+                                                    )
+                                                } else if (storyIsPaused && !storyIsArchived) {
+                                                    Text(
+                                                        text = "· ${stringResource(R.string.story_viewer_status_paused)}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = Color(0xFFF59E0B)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (!story.isVanished) {
+                                            IconButton(
+                                                onClick = {
+                                                    when {
+                                                        storyIsDownloading -> {
+                                                            app.mediaDownloadOrchestrator.pauseDownload(story.id)
+                                                        }
+                                                        !storyIsArchived -> {
+                                                            app.mediaDownloadOrchestrator.enqueueHighlightMedia(
+                                                                item = story,
+                                                                highlightTitle = null,
+                                                                userInitiated = true,
+                                                                forceRedownload = false
+                                                            )
+                                                            scope.launch {
+                                                                snackbarHostState.showSnackbar(
+                                                                    context.getString(R.string.story_archive_toast_queued_format, 1)
+                                                                )
+                                                            }
+                                                        }
+                                                        else -> {
+                                                            scope.launch {
+                                                                snackbarHostState.showSnackbar(
+                                                                    context.getString(R.string.story_viewer_status_archived)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            ) {
+                                                when {
+                                                    storyIsDownloading -> {
+                                                        CircularProgressIndicator(
+                                                            color = AccentBlue,
+                                                            strokeWidth = 2.dp,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                    storyIsArchived -> {
+                                                        Icon(
+                                                            imageVector = Icons.Default.CloudDone,
+                                                            contentDescription = stringResource(R.string.story_viewer_status_archived),
+                                                            tint = Color(0xFF10B981),
+                                                            modifier = Modifier.size(19.dp)
+                                                        )
+                                                    }
+                                                    storyIsPaused -> {
+                                                        Icon(
+                                                            imageVector = Icons.Default.PlayArrow,
+                                                            contentDescription = stringResource(R.string.dl_action_resume),
+                                                            tint = Color(0xFFF59E0B),
+                                                            modifier = Modifier.size(19.dp)
+                                                        )
+                                                    }
+                                                    else -> {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Download,
+                                                            contentDescription = stringResource(R.string.story_viewer_btn_archive),
+                                                            tint = AccentBlue,
+                                                            modifier = Modifier.size(19.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                         IconButton(onClick = { storyItemToDelete = story }) {
                                             Icon(
@@ -1909,13 +2238,17 @@ private fun AuditLogCard(
     val (localizedTitle, localizedOld, localizedNew) = remember(log.id, log.title, log.oldValue, log.newValue, log.eventType, currentLang) {
         com.instalogger.app.util.LanguageManager.localizeChangeLog(context, log)
     }
-    val visualSpec = remember(log.eventType, localizedOld, localizedNew, localizedTitle) {
+    val visualSpec = remember(log.eventType, log.mediaType, localizedOld, localizedNew, localizedTitle) {
         resolveEventVisualSpec(
             eventType = log.eventType,
             oldValue = localizedOld,
             newValue = localizedNew,
-            hintText = localizedTitle
+            hintText = localizedTitle,
+            mediaType = log.mediaType
         )
+    }
+    val showRichMediaCard = remember(log.eventType) {
+        isRichMediaEventType(log.eventType)
     }
     val formattedTime = remember(log.timestamp) {
         SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(log.timestamp))
@@ -2004,11 +2337,22 @@ private fun AuditLogCard(
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    if (!localizedOld.isNullOrBlank() || !localizedNew.isNullOrBlank()) {
+                    if (showRichMediaCard) {
+                        RichEventMediaPreviewCard(
+                            eventType = log.eventType,
+                            mediaThumbnailPath = log.mediaThumbnailPath ?: log.newAvatarPath,
+                            mediaType = log.mediaType,
+                            refId = log.refId ?: log.oldValue,
+                            subtitleMeta = log.subtitleMeta,
+                            detailMessage = localizedNew,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    } else if (!localizedOld.isNullOrBlank() || !localizedNew.isNullOrBlank()) {
                         VisualDiffTransitionBlock(
                             eventType = log.eventType,
                             oldValue = localizedOld,
                             newValue = localizedNew,
+                            actorAvatarUrl = log.mediaThumbnailPath,
                             modifier = Modifier.padding(top = 2.dp)
                         )
                     }

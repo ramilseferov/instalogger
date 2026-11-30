@@ -166,7 +166,8 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
             ytDlpProvider = ytDlpProvider,
             nativeGraphProvider = nativeGraphProvider,
             daemonBridgeProvider = daemonBridgeProvider,
-            healthTracker = providerHealthTracker
+            healthTracker = providerHealthTracker,
+            instagramEngine = instagramEngine
         )
         ytDlpProvider.warmUpAsync()
 

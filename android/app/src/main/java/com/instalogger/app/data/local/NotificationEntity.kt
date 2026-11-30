@@ -13,5 +13,9 @@ data class NotificationEntity(
     val title: String,
     val message: String,
     val timestamp: Long = System.currentTimeMillis(),
-    val isRead: Boolean = false
+    val isRead: Boolean = false,
+    val mediaThumbnailPath: String? = null,
+    val mediaType: String? = null,
+    val refId: String? = null,
+    val subtitleMeta: String? = null
 )

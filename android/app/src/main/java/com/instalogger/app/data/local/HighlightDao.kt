@@ -38,6 +38,21 @@ interface HighlightDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertHighlightMedia(media: List<HighlightMediaEntity>)
 
+    @Query("SELECT * FROM highlights WHERE id = :id LIMIT 1")
+    suspend fun getHighlightById(id: String): HighlightEntity?
+
+    @Query("SELECT * FROM highlight_media WHERE id = :id LIMIT 1")
+    suspend fun getMediaById(id: String): HighlightMediaEntity?
+
+    @Query("SELECT * FROM highlight_media WHERE downloadStatus = 'paused'")
+    suspend fun getPausedHighlightMedia(): List<HighlightMediaEntity>
+
+    @Query("UPDATE highlight_media SET downloadStatus = :status WHERE id = :id AND downloadStatus != 'complete'")
+    suspend fun updateDownloadStatusIfIncomplete(id: String, status: String)
+
+    @Query("UPDATE highlight_media SET localPath = :localPath, fileSize = :fileSize, mediaType = :mediaType, downloadStatus = :downloadStatus WHERE id = :id")
+    suspend fun updateMediaArchived(id: String, localPath: String, fileSize: Long, mediaType: String, downloadStatus: String)
+
     @Query("UPDATE highlights SET isVanished = 1, vanishedAt = :vanishedAt WHERE id = :id")
     suspend fun markHighlightVanished(id: String, vanishedAt: Long)
 
@@ -46,6 +61,9 @@ interface HighlightDao {
 
     @Query("UPDATE highlight_media SET isVanished = 1, vanishedAt = :vanishedAt WHERE id = :id")
     suspend fun markHighlightMediaVanished(id: String, vanishedAt: Long)
+
+    @Query("UPDATE highlight_media SET isVanished = 0, vanishedAt = NULL WHERE id = :id")
+    suspend fun markHighlightMediaActive(id: String)
 
     @Query("DELETE FROM highlights WHERE id = :id")
     suspend fun deleteHighlightById(id: String)

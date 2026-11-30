@@ -23,7 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PostCommentEntity::class,
         RepostEntity::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -221,6 +221,31 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE notifications ADD COLUMN mediaThumbnailPath TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE notifications ADD COLUMN mediaType TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE notifications ADD COLUMN refId TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE notifications ADD COLUMN subtitleMeta TEXT DEFAULT NULL")
+
+                db.execSQL("ALTER TABLE change_logs ADD COLUMN mediaThumbnailPath TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE change_logs ADD COLUMN mediaType TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE change_logs ADD COLUMN refId TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE change_logs ADD COLUMN subtitleMeta TEXT DEFAULT NULL")
+
+                db.execSQL("ALTER TABLE highlight_media ADD COLUMN downloadStatus TEXT NOT NULL DEFAULT 'pending'")
+                db.execSQL(
+                    """
+                    UPDATE highlight_media
+                    SET downloadStatus = CASE
+                        WHEN localPath IS NOT NULL AND localPath != '' AND localPath NOT LIKE 'http%' THEN 'complete'
+                        ELSE 'pending'
+                    END
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -228,7 +253,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "instalogger_standalone.db"
                 )
-                    .addMigrations(MIGRATION_3_4, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .fallbackToDestructiveMigration()
                     .build()

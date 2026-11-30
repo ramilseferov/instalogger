@@ -68,7 +68,7 @@ private enum class NotificationFilter(val key: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NotificationCenterScreen(
-    onNavigateToDetail: (String) -> Unit = {}
+    onNavigateToDetail: (String, Int) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as InstaLoggerApp
@@ -309,8 +309,8 @@ fun NotificationCenterScreen(
                                         }
                                     }
                                 },
-                                onOpenTarget = { username ->
-                                    onNavigateToDetail(username)
+                                onOpenTarget = { username, tabIndex ->
+                                    onNavigateToDetail(username, tabIndex)
                                 },
                                 modifier = Modifier.animateItem()
                             )

@@ -29,18 +29,23 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.instalogger.app.R
 import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.StatusAmber
 import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.ui.theme.StatusRed
 import com.instalogger.app.util.cleanDisplayText
+import java.io.File
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -98,14 +103,44 @@ private fun detectDeltaDirection(
     return 0
 }
 
+fun resolveProfileTabForEvent(eventType: String): Int {
+    return when (eventType.lowercase(Locale.ROOT)) {
+        "post_added", "post_vanished", "post_count_change" -> 1
+        "repost_added", "repost_vanished" -> 2
+        "story_posted", "story_added", "story_vanished",
+        "highlight_added", "highlight_updated", "highlight_vanished", "highlight_item_vanished" -> 3
+        "avatar_change" -> 4
+        else -> 0
+    }
+}
+
+fun isRichMediaEventType(eventType: String): Boolean {
+    return eventType.lowercase(Locale.ROOT) in setOf(
+        "post_added",
+        "post_vanished",
+        "repost_added",
+        "repost_vanished",
+        "story_posted",
+        "story_added",
+        "story_vanished",
+        "highlight_added",
+        "highlight_updated",
+        "highlight_vanished",
+        "highlight_item_vanished",
+        "avatar_change"
+    )
+}
+
 fun resolveEventVisualSpec(
     eventType: String,
     oldValue: String? = null,
     newValue: String? = null,
-    hintText: String? = null
+    hintText: String? = null,
+    mediaType: String? = null
 ): EventVisualSpec {
     val type = eventType.lowercase(Locale.ROOT)
     val dir = detectDeltaDirection(oldValue, newValue, hintText)
+    val mType = mediaType.orEmpty().lowercase(Locale.ROOT)
 
     return when (type) {
         "follower_gained" -> EventVisualSpec(
@@ -221,6 +256,18 @@ fun resolveEventVisualSpec(
                 badgeLabelRes = R.string.notif_badge_privacy
             )
         }
+        "post_added" -> EventVisualSpec(
+            icon = when {
+                mType.contains("video") || mType.contains("reel") -> Icons.Rounded.VideoLibrary
+                mType.contains("carousel") -> Icons.Rounded.Collections
+                else -> Icons.Rounded.AddPhotoAlternate
+            },
+            accentColor = StatusGreen,
+            secondaryColor = AccentBlue,
+            badgeLabelRes = R.string.notif_badge_new_post,
+            cornerPipIcon = Icons.Rounded.Add,
+            cornerPipColor = StatusGreen
+        )
         "post_count_change" -> EventVisualSpec(
             icon = Icons.Rounded.GridView,
             accentColor = AccentBlue,
@@ -233,7 +280,9 @@ fun resolveEventVisualSpec(
             icon = Icons.Rounded.HideImage,
             accentColor = StatusRed,
             secondaryColor = Color(0xFFE11D48),
-            badgeLabelRes = R.string.notif_badge_posts
+            badgeLabelRes = R.string.notif_badge_posts,
+            cornerPipIcon = Icons.Rounded.DeleteOutline,
+            cornerPipColor = StatusRed
         )
         "repost_added" -> EventVisualSpec(
             icon = Icons.Rounded.Repeat,
@@ -412,8 +461,10 @@ fun VisualDiffTransitionBlock(
     oldValue: String?,
     newValue: String?,
     fallbackMessage: String? = null,
+    actorAvatarUrl: String? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val type = eventType.lowercase(Locale.ROOT)
     val cleanOld = oldValue?.cleanDisplayText()?.trim().orEmpty()
     val cleanNew = newValue?.cleanDisplayText()?.trim().orEmpty()
@@ -453,17 +504,33 @@ fun VisualDiffTransitionBlock(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
-                        .background(accent.copy(alpha = 0.16f)),
+                        .background(accent.copy(alpha = 0.16f))
+                        .border(1.25.dp, accent.copy(alpha = 0.45f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (isGain) Icons.Rounded.PersonAddAlt1 else Icons.Rounded.PersonRemoveAlt1,
-                        contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    if (!actorAvatarUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = remember(actorAvatarUrl) {
+                                ImageRequest.Builder(context)
+                                    .data(actorAvatarUrl)
+                                    .size(120)
+                                    .crossfade(true)
+                                    .build()
+                            },
+                            contentDescription = actorHandle,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (isGain) Icons.Rounded.PersonAddAlt1 else Icons.Rounded.PersonRemoveAlt1,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
@@ -789,6 +856,302 @@ private fun DiffLineStrip(
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Rich visual media preview card embedded inside Notifications and Profile Audit Timeline entries.
+ * Displays a crisp sized thumbnail (Vault file or CDN URL), media type pill (Photo/Video/Carousel/Reel/Story/Highlight/Repost),
+ * context line (original author for reposts, highlight title, or shortcode), caption snippet, and archive/deleted status pill.
+ */
+@Composable
+fun RichEventMediaPreviewCard(
+    eventType: String,
+    mediaThumbnailPath: String?,
+    mediaType: String?,
+    refId: String?,
+    subtitleMeta: String?,
+    detailMessage: String?,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val type = eventType.lowercase(Locale.ROOT)
+    val mType = mediaType.orEmpty().lowercase(Locale.ROOT)
+    val spec = remember(type, mType) {
+        resolveEventVisualSpec(eventType = type, mediaType = mType)
+    }
+
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    val enterScale by animateFloatAsState(
+        targetValue = if (entered) 1f else 0.96f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "rich_media_enter"
+    )
+
+    val isVanished = type.endsWith("_vanished")
+    val isStoryOrHighlight = type.startsWith("story_") || type.startsWith("highlight_")
+    val isAvatar = type == "avatar_change" || mType == "avatar"
+    val isRepost = type.startsWith("repost_") || mType.startsWith("repost_")
+    val isVideo = mType.contains("video") || mType.contains("reel")
+    val isCarousel = mType.contains("carousel")
+
+    val localFile = remember(mediaThumbnailPath) {
+        if (!mediaThumbnailPath.isNullOrBlank() && !mediaThumbnailPath.startsWith("http")) {
+            File(mediaThumbnailPath).takeIf { it.exists() && it.length() > 0L }
+        } else null
+    }
+    val hasLocalVaultFile = localFile != null
+    val imageModel: Any? = localFile ?: mediaThumbnailPath?.takeIf { it.startsWith("http") }
+
+    val mediaTypeLabel = when {
+        isAvatar -> stringResource(R.string.notif_badge_avatar)
+        mType == "story_video" -> "${stringResource(R.string.notif_media_type_story)} · ${stringResource(R.string.notif_media_type_video)}"
+        mType == "story_image" || type.startsWith("story_") -> stringResource(R.string.notif_media_type_story)
+        mType == "highlight_video" -> "${stringResource(R.string.notif_media_type_highlight)} · ${stringResource(R.string.notif_media_type_video)}"
+        mType == "highlight_image" || type.startsWith("highlight_") -> stringResource(R.string.notif_media_type_highlight)
+        isRepost && isVideo -> "${stringResource(R.string.notif_media_type_repost)} · ${stringResource(R.string.notif_media_type_video)}"
+        isRepost && isCarousel -> "${stringResource(R.string.notif_media_type_repost)} · ${stringResource(R.string.notif_media_type_carousel)}"
+        isRepost -> stringResource(R.string.notif_media_type_repost)
+        mType.contains("reel") -> stringResource(R.string.notif_media_type_reel)
+        isVideo -> stringResource(R.string.notif_media_type_video)
+        isCarousel -> stringResource(R.string.notif_media_type_carousel)
+        else -> stringResource(R.string.notif_media_type_photo)
+    }
+
+    val mediaTypeIcon = when {
+        isAvatar -> Icons.Rounded.AccountCircle
+        isRepost -> Icons.Rounded.Repeat
+        type.startsWith("highlight_") -> Icons.Rounded.AutoAwesome
+        type.startsWith("story_") -> Icons.Rounded.PlayCircle
+        isVideo -> Icons.Rounded.Videocam
+        isCarousel -> Icons.Rounded.Collections
+        else -> Icons.Rounded.Photo
+    }
+
+    val cleanSub = subtitleMeta?.cleanDisplayText()?.trim().orEmpty()
+    val cleanDetail = detailMessage?.cleanDisplayText()?.trim().orEmpty()
+    val primaryContext = when {
+        isRepost && cleanSub.startsWith("@") -> {
+            val author = cleanSub.substringBefore("·").trim()
+            stringResource(R.string.notif_repost_by_format, author)
+        }
+        cleanSub.isNotBlank() -> cleanSub
+        !refId.isNullOrBlank() && (type.startsWith("post_") || isRepost) -> "/p/$refId"
+        else -> ""
+    }
+    val secondaryCaption = when {
+        isRepost && cleanSub.contains("·") -> cleanSub.substringAfter("·").trim()
+        cleanDetail.isNotBlank() && !cleanDetail.equals(primaryContext, ignoreCase = true) -> cleanDetail
+        else -> ""
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = enterScale
+                scaleY = enterScale
+            },
+        shape = RoundedCornerShape(14.dp),
+        color = spec.accentColor.copy(alpha = 0.07f),
+        border = BorderStroke(1.dp, spec.accentColor.copy(alpha = 0.25f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(11.dp)
+        ) {
+            // Left Thumbnail Box (Portrait 3:4 for Story/Highlight, Circle for Avatar, Square for Post/Repost)
+            val thumbShape = when {
+                isAvatar -> CircleShape
+                else -> RoundedCornerShape(11.dp)
+            }
+            val thumbModifier = when {
+                isAvatar -> Modifier.size(50.dp)
+                isStoryOrHighlight -> Modifier.width(50.dp).height(66.dp)
+                else -> Modifier.size(62.dp)
+            }
+
+            Box(
+                modifier = thumbModifier
+                    .clip(thumbShape)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                spec.accentColor.copy(alpha = 0.18f),
+                                spec.secondaryColor.copy(alpha = 0.10f)
+                            )
+                        )
+                    )
+                    .border(
+                        width = if (isAvatar) 1.5.dp else 1.dp,
+                        color = spec.accentColor.copy(alpha = 0.45f),
+                        shape = thumbShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (imageModel != null && !(isVideo && localFile != null && localFile.name.endsWith(".mp4.enc", ignoreCase = true))) {
+                    AsyncImage(
+                        model = remember(imageModel) {
+                            ImageRequest.Builder(context)
+                                .data(imageModel)
+                                .size(220)
+                                .crossfade(true)
+                                .build()
+                        },
+                        contentDescription = mediaTypeLabel,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = mediaTypeIcon,
+                        contentDescription = null,
+                        tint = spec.accentColor,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+
+                // Subtle corner overlay badge on thumbnail (video play / carousel / repost / deleted)
+                if (!isAvatar) {
+                    val overlayIcon = when {
+                        isVanished -> Icons.Rounded.DeleteOutline
+                        isVideo -> Icons.Rounded.PlayArrow
+                        isCarousel -> Icons.Rounded.Collections
+                        isRepost -> Icons.Rounded.Repeat
+                        else -> null
+                    }
+                    if (overlayIcon != null) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(4.dp)
+                                .size(19.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isVanished) StatusRed.copy(alpha = 0.88f)
+                                    else Color.Black.copy(alpha = 0.68f)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = overlayIcon,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Right Metadata Column
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // Media Type Chip
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = spec.accentColor.copy(alpha = 0.16f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = mediaTypeIcon,
+                                contentDescription = null,
+                                tint = spec.accentColor,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = mediaTypeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = spec.accentColor,
+                                fontSize = 10.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    // Status Chip (Archived locally or Removed)
+                    if (isVanished) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = StatusRed.copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.notif_status_vanished_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = StatusRed,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else if (hasLocalVaultFile) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = StatusGreen.copy(alpha = 0.14f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Verified,
+                                    contentDescription = null,
+                                    tint = StatusGreen,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.notif_status_archived_badge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = StatusGreen,
+                                    fontSize = 10.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (primaryContext.isNotBlank()) {
+                    Text(
+                        text = primaryContext,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (secondaryCaption.isNotBlank()) {
+                    Text(
+                        text = secondaryCaption,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        lineHeight = 16.sp
+                    )
+                }
             }
         }
     }

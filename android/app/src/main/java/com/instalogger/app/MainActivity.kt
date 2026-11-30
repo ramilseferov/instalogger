@@ -60,8 +60,8 @@ sealed class Screen(val route: String, @StringRes val titleRes: Int, val icon: I
     object Session : Screen("session", R.string.nav_session, Icons.Default.AccountCircle)
     object Settings : Screen("settings", R.string.nav_settings, Icons.Default.Settings)
     object DeveloperLogs : Screen("developer_logs", R.string.dev_logs_title, Icons.Default.Terminal)
-    object TargetDetail : Screen("target/{username}", R.string.target_detail_title, Icons.Default.Dashboard) {
-        fun createRoute(username: String) = "target/$username"
+    object TargetDetail : Screen("target/{username}?tab={tab}", R.string.target_detail_title, Icons.Default.Dashboard) {
+        fun createRoute(username: String, initialTab: Int = 0) = "target/$username?tab=$initialTab"
     }
 }
 
@@ -277,8 +277,8 @@ class MainActivity : FragmentActivity() {
                                                     }
                                                     Screen.Notifications -> {
                                                         NotificationCenterScreen(
-                                                            onNavigateToDetail = { username ->
-                                                                navController.navigate(Screen.TargetDetail.createRoute(username))
+                                                            onNavigateToDetail = { username, initialTab ->
+                                                                navController.navigate(Screen.TargetDetail.createRoute(username, initialTab))
                                                             }
                                                         )
                                                     }
@@ -306,11 +306,19 @@ class MainActivity : FragmentActivity() {
                                         }
                                         composable(
                                             route = Screen.TargetDetail.route,
-                                            arguments = listOf(navArgument("username") { type = NavType.StringType })
+                                            arguments = listOf(
+                                                navArgument("username") { type = NavType.StringType },
+                                                navArgument("tab") {
+                                                    type = NavType.IntType
+                                                    defaultValue = 0
+                                                }
+                                            )
                                         ) { backStackEntry ->
                                             val username = backStackEntry.arguments?.getString("username") ?: ""
+                                            val initialTab = backStackEntry.arguments?.getInt("tab") ?: 0
                                             ProfileDetailScreen(
                                                 username = username,
+                                                initialTab = initialTab,
                                                 onBack = { navController.popBackStack() },
                                                 onNavigateToSession = {
                                                     selectedTabRoute = Screen.Session.route

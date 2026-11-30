@@ -1054,9 +1054,14 @@ private fun DownloadQueueCard(
                 }
 
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    val (catLabel, catColor) = when (item.contentCategory) {
+                        "story" -> stringResource(R.string.dl_cat_story) to Color(0xFFEC4899)
+                        "highlight" -> stringResource(R.string.dl_cat_highlight) to StatusAmber
+                        else -> stringResource(R.string.dl_cat_post) to AccentBlue
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Text(
                             text = if (item.username.isNotBlank()) "@${item.username}" else item.postId,
@@ -1066,6 +1071,19 @@ private fun DownloadQueueCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Text(
+                            text = catLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = catColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(catColor.copy(alpha = 0.14f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
                         )
                         if (!item.providerName.isNullOrBlank()) {
                             Text(
@@ -1085,7 +1103,7 @@ private fun DownloadQueueCard(
                     }
 
                     Text(
-                        text = stageLabel,
+                        text = if (!item.displayTitle.isNullOrBlank()) "${item.displayTitle} · $stageLabel" else stageLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = accentColor,
                         fontWeight = FontWeight.SemiBold,
