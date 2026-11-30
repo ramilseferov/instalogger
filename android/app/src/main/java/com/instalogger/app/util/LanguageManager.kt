@@ -12,6 +12,7 @@ import android.os.LocaleList
 import android.view.LayoutInflater
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -33,7 +34,9 @@ import java.util.Locale
 data class SupportedLanguage(
     val code: String,
     val nameEn: String,
-    val nativeName: String
+    val nativeName: String,
+    @DrawableRes val flagResId: Int,
+    val shortCode: String = code.uppercase(Locale.ROOT)
 )
 
 object LanguageManager {
@@ -42,9 +45,14 @@ object LanguageManager {
     const val DEFAULT_LANGUAGE = "en"
 
     val SUPPORTED_LANGUAGES = listOf(
-        SupportedLanguage("en", "English", "English"),
-        SupportedLanguage("az", "Azerbaijani", "Azərbaycan"),
-        SupportedLanguage("ru", "Russian", "Русский")
+        SupportedLanguage("az", "Azerbaijani", "Azərbaycan", R.drawable.ic_flag_az, "AZ"),
+        SupportedLanguage("tr", "Turkish", "Türkçe", R.drawable.ic_flag_tr, "TR"),
+        SupportedLanguage("en", "English", "English", R.drawable.ic_flag_en, "EN"),
+        SupportedLanguage("ru", "Russian", "Русский", R.drawable.ic_flag_ru, "RU"),
+        SupportedLanguage("es", "Spanish", "Español", R.drawable.ic_flag_es, "ES"),
+        SupportedLanguage("zh", "Chinese (Simplified)", "简体中文", R.drawable.ic_flag_zh, "ZH"),
+        SupportedLanguage("de", "German", "Deutsch", R.drawable.ic_flag_de, "DE"),
+        SupportedLanguage("fr", "French", "Français", R.drawable.ic_flag_fr, "FR")
     )
 
     private val lock = Any()
@@ -63,14 +71,26 @@ object LanguageManager {
     private val intNumbersRegex = Regex("""\d+""")
 
     fun normalizeLanguageCode(languageCode: String?): String? {
-        val normalized = languageCode?.trim()?.lowercase(Locale.ROOT) ?: return null
-        return if (SUPPORTED_LANGUAGES.any { it.code == normalized }) normalized else null
+        val raw = languageCode?.trim()?.lowercase(Locale.ROOT) ?: return null
+        val primary = raw.substringBefore('-').substringBefore('_')
+        return if (SUPPORTED_LANGUAGES.any { it.code == primary }) primary else null
+    }
+
+    fun getLanguage(languageCode: String?): SupportedLanguage {
+        val normalized = normalizeLanguageCode(languageCode) ?: DEFAULT_LANGUAGE
+        return SUPPORTED_LANGUAGES.firstOrNull { it.code == normalized }
+            ?: SUPPORTED_LANGUAGES.first { it.code == DEFAULT_LANGUAGE }
     }
 
     fun getLocale(languageCode: String): Locale {
-        return when (languageCode.trim().lowercase(Locale.ROOT)) {
+        return when (normalizeLanguageCode(languageCode)) {
             "az" -> Locale("az", "AZ")
+            "tr" -> Locale("tr", "TR")
             "ru" -> Locale("ru", "RU")
+            "es" -> Locale("es", "ES")
+            "zh" -> Locale.SIMPLIFIED_CHINESE
+            "de" -> Locale("de", "DE")
+            "fr" -> Locale("fr", "FR")
             else -> Locale("en", "US")
         }
     }
@@ -293,7 +313,11 @@ object LanguageManager {
                 "privacy_change" -> {
                     val isPriv = rawMsg.contains("GİZLİ", ignoreCase = true) ||
                         rawMsg.contains("PRIVATE", ignoreCase = true) ||
-                        rawMsg.contains("ЗАКРЫТ", ignoreCase = true)
+                        rawMsg.contains("ЗАКРЫТ", ignoreCase = true) ||
+                        rawMsg.contains("PRIVAD", ignoreCase = true) ||
+                        rawMsg.contains("PRIVAT", ignoreCase = true) ||
+                        rawMsg.contains("PRIVÉ", ignoreCase = true) ||
+                        rawMsg.contains("私密")
                     val statusLabel = if (isPriv) {
                         res.getString(R.string.notif_privacy_private)
                     } else {
@@ -511,9 +535,13 @@ object LanguageManager {
         fun localizePrivacyValue(v: String?): String? {
             if (v.isNullOrBlank()) return v
             return when {
-                v.equals("GİZLİ", true) || v.equals("PRIVATE", true) || v.equals("ЗАКРЫТЫЙ", true) ->
+                v.equals("GİZLİ", true) || v.equals("PRIVATE", true) || v.equals("ЗАКРЫТЫЙ", true) ||
+                    v.equals("PRIVADA", true) || v.equals("PRIVAT", true) || v.equals("PRIVÉ", true) ||
+                    v == "私密" ->
                     res.getString(R.string.notif_privacy_private)
-                v.equals("AÇIQ", true) || v.equals("PUBLIC", true) || v.equals("ОТКРЫТЫЙ", true) ->
+                v.equals("AÇIQ", true) || v.equals("AÇIK", true) || v.equals("PUBLIC", true) ||
+                    v.equals("ОТКРЫТЫЙ", true) || v.equals("PÚBLICA", true) || v.equals("ÖFFENTLICH", true) ||
+                    v == "公开" ->
                     res.getString(R.string.notif_privacy_public)
                 else -> v
             }

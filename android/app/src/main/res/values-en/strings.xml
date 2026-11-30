@@ -875,4 +875,13 @@
     <string name="story_viewer_status_archived">Archived</string>
     <string name="story_viewer_status_downloading">Archiving…</string>
     <string name="story_viewer_status_paused">Paused</string>
+    <string name="lang_picker_title">App Language</string>
+    <string name="lang_picker_subtitle">Choose your preferred display language (%1$d available)</string>
+    <string name="lang_picker_search_hint">Search language…</string>
+    <string name="lang_picker_current_label">ACTIVE LANGUAGE</string>
+    <string name="lang_picker_all_label">ALL LANGUAGES (%1$d)</string>
+    <string name="lang_picker_active_badge">Active</string>
+    <string name="lang_picker_empty">No matching language found</string>
+    <string name="lang_picker_count_format">%1$d languages</string>
+    <string name="lang_picker_instant_note">Changes apply instantly across menus, alerts, and logs.</string>
 </resources>
