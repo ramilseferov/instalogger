@@ -434,17 +434,11 @@ fun InstagramStoryViewer(
                         }
                     }
 
-                    IconButton(
+                    SheetCloseButton(
                         onClick = onDismiss,
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
+                        contentDescription = stringResource(R.string.action_close),
+                        isDarkOverlay = true
+                    )
                 }
             }
         }
@@ -467,14 +461,14 @@ private fun HighlightEmptyOrLoadingOverlay(
             .systemBarsPadding(),
         contentAlignment = Alignment.Center
     ) {
-        IconButton(
+        SheetCloseButton(
             onClick = onDismiss,
+            contentDescription = stringResource(R.string.action_close),
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(12.dp)
-        ) {
-            Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
-        }
+                .padding(12.dp),
+            isDarkOverlay = true
+        )
 
         Column(
             modifier = Modifier

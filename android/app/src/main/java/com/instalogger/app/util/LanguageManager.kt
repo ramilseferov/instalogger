@@ -106,23 +106,45 @@ object LanguageManager {
     }
 
     fun resolveInitialLanguage(context: Context): String {
-        val prefs = getPrefs(context)
-        val savedLang = normalizeLanguageCode(prefs.getString(KEY_LANGUAGE, null))
-        if (savedLang != null) return savedLang
+        return runCatching {
+            val prefs = getPrefs(context)
+            val savedLang = normalizeLanguageCode(prefs.getString(KEY_LANGUAGE, null))
+            if (savedLang != null) return@runCatching savedLang
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val perApp = runCatching {
-                val lm = context.getSystemService(LocaleManager::class.java)
-                val appLocales = lm?.applicationLocales
-                if (appLocales != null && !appLocales.isEmpty) {
-                    normalizeLanguageCode(appLocales.get(0)?.language)
-                } else null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val perApp = runCatching {
+                    val lm = context.getSystemService(LocaleManager::class.java)
+                    val appLocales = lm?.applicationLocales
+                    if (appLocales != null && !appLocales.isEmpty) {
+                        normalizeLanguageCode(appLocales.get(0)?.language)
+                    } else null
+                }.getOrNull()
+                if (perApp != null) return@runCatching perApp
+            }
+
+            // Read the true device OS locale list (not Locale.getDefault(), which we mutate at runtime)
+            val systemMatch = runCatching {
+                val sysConfig = Resources.getSystem().configuration
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    val locales = sysConfig.locales
+                    var matched: String? = null
+                    for (i in 0 until locales.size()) {
+                        val candidate = normalizeLanguageCode(locales.get(i)?.language)
+                        if (candidate != null) {
+                            matched = candidate
+                            break
+                        }
+                    }
+                    matched
+                } else {
+                    @Suppress("DEPRECATION")
+                    normalizeLanguageCode(sysConfig.locale?.language)
+                }
             }.getOrNull()
-            if (perApp != null) return perApp
-        }
+            if (systemMatch != null) return@runCatching systemMatch
 
-        val systemLang = normalizeLanguageCode(Locale.getDefault().language)
-        return systemLang ?: DEFAULT_LANGUAGE
+            normalizeLanguageCode(Locale.getDefault().language) ?: DEFAULT_LANGUAGE
+        }.getOrDefault(DEFAULT_LANGUAGE)
     }
 
     fun wrapBaseContext(newBase: Context): Context {

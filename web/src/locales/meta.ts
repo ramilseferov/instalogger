@@ -25,10 +25,30 @@ export function isSupportedLanguage(value: unknown): value is Language {
   return typeof value === 'string' && SUPPORTED_SET.has(value);
 }
 
-export function normalizeLanguage(value: unknown, fallback: Language = 'az'): Language {
+export const DEFAULT_LANGUAGE: Language = 'en';
+
+export function normalizeLanguage(value: unknown, fallback: Language = DEFAULT_LANGUAGE): Language {
   if (typeof value !== 'string') return fallback;
   const base = value.trim().toLowerCase().split(/[-_]/)[0];
   return SUPPORTED_SET.has(base) ? (base as Language) : fallback;
+}
+
+export function detectBrowserLanguage(fallback: Language = DEFAULT_LANGUAGE): Language {
+  try {
+    if (typeof navigator === 'undefined') return fallback;
+    const candidates = [
+      ...(Array.isArray(navigator.languages) ? navigator.languages : []),
+      navigator.language,
+    ];
+    for (const candidate of candidates) {
+      if (typeof candidate !== 'string') continue;
+      const base = candidate.trim().toLowerCase().split(/[-_]/)[0];
+      if (SUPPORTED_SET.has(base)) return base as Language;
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 export function getLocaleTag(language: Language): string {

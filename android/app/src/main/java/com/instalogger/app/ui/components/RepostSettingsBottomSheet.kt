@@ -51,16 +51,25 @@ fun RepostSettingsBottomSheet(
     onDismissRequest: () -> Unit,
     onFeedbackMessage: (String) -> Unit = {}
 ) {
-    val sheetState = rememberLockedModalBottomSheetState()
+    val sheetState = rememberAppleModalBottomSheetState()
+    val maxSheetHeight = rememberUniformSheetMaxHeight()
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        dragHandle = { BottomSheetDefaults.DragHandle() }
+        shape = UniformSheetShape,
+        containerColor = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.uniformModalSheetModifier(),
+        dragHandle = { SheetDragHandle() }
     ) {
-        Box(modifier = Modifier.blockSheetScrollDismiss()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxSheetHeight)
+                .blockSheetScrollDismiss()
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
             LanguageManager.ProvideLocalizedContext {
                 RepostSettingsSheetContent(
                     onDismiss = onDismissRequest,
@@ -161,16 +170,11 @@ private fun RepostSettingsSheetContent(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            IconButton(
+            SheetCloseButton(
                 onClick = onDismiss,
+                contentDescription = stringResource(R.string.action_close),
                 modifier = Modifier.testTag("repost_settings_close")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = stringResource(R.string.action_close),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            )
         }
 
         // Master Toggle Card

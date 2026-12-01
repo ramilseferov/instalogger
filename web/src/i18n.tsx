@@ -2,9 +2,11 @@ import React, { createContext, useContext, useState, useCallback, useEffect } fr
 import { ThemeMode } from './types';
 import {
   Language,
+  DEFAULT_LANGUAGE,
   SUPPORTED_LANGUAGES,
   isSupportedLanguage,
   normalizeLanguage,
+  detectBrowserLanguage,
   getLocaleTag,
 } from './locales/meta';
 import { tr } from './locales/tr';
@@ -1495,21 +1497,22 @@ interface I18nContextType {
 }
 
 const I18nContext = createContext<I18nContextType>({
-  language: 'az',
+  language: DEFAULT_LANGUAGE,
   setLanguage: () => {},
   themeMode: 'system',
   setThemeMode: () => {},
   resolvedDark: false,
-  t: translations.az,
+  t: translations.en,
 });
 
 export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [language, setLanguageState] = useState<Language>(() => {
     try {
       const saved = localStorage.getItem('instalogger_lang');
-      return isSupportedLanguage(saved) ? saved : 'az';
+      if (isSupportedLanguage(saved)) return saved;
+      return detectBrowserLanguage(DEFAULT_LANGUAGE);
     } catch {
-      return 'az';
+      return DEFAULT_LANGUAGE;
     }
   });
 

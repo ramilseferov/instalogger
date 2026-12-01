@@ -1741,9 +1741,11 @@ class ProfileInspector(
 
             val oldJson = ArchiveDirectoryManager.getUserArchiveJson(context, username, "followers.json")
             val oldUsers: List<InstagramUserSummary> = if (!oldJson.isNullOrBlank()) {
-                val oldType = object : com.google.gson.reflect.TypeToken<List<InstagramUserSummary>>() {}.type
                 try {
-                    gson.fromJson(oldJson, oldType) ?: emptyList()
+                    gson.fromJson(oldJson, Array<InstagramUserSummary>::class.java)
+                        ?.filterNotNull()
+                        ?.filter { !it.username.isNullOrBlank() }
+                        ?: emptyList()
                 } catch (_: Exception) {
                     emptyList()
                 }
@@ -1921,9 +1923,11 @@ class ProfileInspector(
 
             val oldJson = ArchiveDirectoryManager.getUserArchiveJson(context, username, "following.json")
             val oldUsers: List<InstagramUserSummary> = if (!oldJson.isNullOrBlank()) {
-                val oldType = object : com.google.gson.reflect.TypeToken<List<InstagramUserSummary>>() {}.type
                 try {
-                    gson.fromJson(oldJson, oldType) ?: emptyList()
+                    gson.fromJson(oldJson, Array<InstagramUserSummary>::class.java)
+                        ?.filterNotNull()
+                        ?.filter { !it.username.isNullOrBlank() }
+                        ?: emptyList()
                 } catch (_: Exception) {
                     emptyList()
                 }

@@ -39,7 +39,11 @@ pub struct ProfileSnapshot {
 
 pub fn format_notification(lang: &str, event: &str, username: &str, detail: &str) -> (String, String) {
     let norm = lang.trim().to_lowercase();
-    let code = norm.split(['-', '_']).next().unwrap_or("az");
+    let primary = norm.split(['-', '_']).next().unwrap_or("en");
+    let code = match primary {
+        "az" | "tr" | "en" | "ru" | "es" | "zh" | "de" | "fr" => primary,
+        _ => "en",
+    };
     match (code, event) {
         ("en", "account_opened") => (format!("@{} is now public", username), "Account switched from private to public. Archiving started.".to_string()),
         ("ru", "account_opened") => (format!("@{} стал открытым", username), "Аккаунт перешел из закрытого в открытый. Архивация запущена.".to_string()),
@@ -418,7 +422,7 @@ impl Scheduler {
             .get_setting("notification_language")
             .ok()
             .flatten()
-            .unwrap_or_else(|| "az".to_string());
+            .unwrap_or_else(|| "en".to_string());
 
         // Record follower / following / media count time-series snapshot
         if snapshot.followers_count > 0 || snapshot.following_count > 0 || snapshot.media_count > 0 {
@@ -682,7 +686,7 @@ impl Scheduler {
             .get_setting("notification_language")
             .ok()
             .flatten()
-            .unwrap_or_else(|| "az".to_string());
+            .unwrap_or_else(|| "en".to_string());
         let target_opt = self.db.get_target(target_id).ok().flatten();
 
         let process_kind = |kind: &str,
@@ -864,7 +868,7 @@ impl Scheduler {
                 .get_setting("notification_language")
                 .ok()
                 .flatten()
-                .unwrap_or_else(|| "az".to_string());
+                .unwrap_or_else(|| "en".to_string());
             for old_item in &existing_media {
                 if (old_item.media_type == "post" || old_item.media_type == "reel")
                     && !old_item.is_vanished
@@ -913,7 +917,7 @@ impl Scheduler {
                 .get_setting("notification_language")
                 .ok()
                 .flatten()
-                .unwrap_or_else(|| "az".to_string());
+                .unwrap_or_else(|| "en".to_string());
             let existing_ids: std::collections::HashSet<String> =
                 existing_media.iter().map(|m| m.id.clone()).collect();
             let had_baseline = !existing_media.is_empty();
@@ -1164,7 +1168,7 @@ impl Scheduler {
             .get_setting("notification_language")
             .ok()
             .flatten()
-            .unwrap_or_else(|| "az".to_string());
+            .unwrap_or_else(|| "en".to_string());
 
         let mut seen_ids = std::collections::HashSet::new();
         let clean_user = target.username.trim().trim_start_matches('@').to_lowercase();

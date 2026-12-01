@@ -490,9 +490,11 @@ fun InstagramPostViewerDialog(
                         Spacer(modifier = Modifier.width(6.dp))
                     }
 
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
-                    }
+                    SheetCloseButton(
+                        onClick = onDismiss,
+                        contentDescription = stringResource(R.string.action_close),
+                        isDarkOverlay = true
+                    )
                 }
 
                 // Middle Media Preview Area (HorizontalPager for Carousels & Single Posts)

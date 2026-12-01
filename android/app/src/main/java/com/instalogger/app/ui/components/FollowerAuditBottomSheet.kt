@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -35,7 +37,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import com.instalogger.app.R
 import com.instalogger.app.data.local.FollowerAuditEntity
 import com.instalogger.app.engine.InstagramUserSummary
@@ -89,22 +90,55 @@ fun FollowerAuditBottomSheet(
 
     val gson = remember { Gson() }
 
+    fun parseUserListSafe(rawJson: String?): List<InstagramUserSummary> {
+        if (rawJson.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = gson.fromJson(rawJson, Array<InstagramUserSummary>::class.java) ?: return@runCatching emptyList()
+            val seen = LinkedHashSet<String>()
+            val cleaned = ArrayList<InstagramUserSummary>(arr.size)
+            for (item in arr) {
+                if (item == null) continue
+                @Suppress("USELESS_ELVIS")
+                val safeUser = (item.username ?: "").trim()
+                if (safeUser.isBlank()) continue
+                @Suppress("USELESS_ELVIS")
+                val safeId = (item.id ?: "").trim()
+                @Suppress("USELESS_ELVIS")
+                val safeFull = (item.fullName ?: "").trim()
+                val dedupKey = safeUser.lowercase(Locale.ROOT)
+                if (seen.add(dedupKey)) {
+                    cleaned.add(
+                        InstagramUserSummary(
+                            id = safeId,
+                            username = safeUser,
+                            fullName = safeFull,
+                            profilePicUrl = item.profilePicUrl,
+                            isPrivate = item.isPrivate,
+                            isVerified = item.isVerified
+                        )
+                    )
+                }
+            }
+            cleaned
+        }.getOrDefault(emptyList())
+    }
+
     suspend fun loadListsFromDisk() {
-        val type = object : TypeToken<List<InstagramUserSummary>>() {}.type
+        // 1. Read followers.json safely (never throw uncaught FileNotFoundException / EACCES)
+        val followersJson = runCatching {
+            ArchiveDirectoryManager.getUserArchiveJson(context, targetUsername, "followers.json")
+                ?: File("/storage/emulated/0/instalogger/archives/$targetUsername/followers.json")
+                    .takeIf { it.exists() && it.canRead() }?.readText()
+        }.getOrNull()
+        val parsedFollowers = parseUserListSafe(followersJson)
 
-        // 1. Read followers.json
-        val followersJson = ArchiveDirectoryManager.getUserArchiveJson(context, targetUsername, "followers.json")
-            ?: File("/storage/emulated/0/instalogger/archives/$targetUsername/followers.json").takeIf { it.exists() }?.readText()
-        val parsedFollowers: List<InstagramUserSummary> = if (!followersJson.isNullOrBlank()) {
-            try { gson.fromJson(followersJson, type) ?: emptyList() } catch (_: Exception) { emptyList() }
-        } else emptyList()
-
-        // 2. Read following.json
-        val followingJson = ArchiveDirectoryManager.getUserArchiveJson(context, targetUsername, "following.json")
-            ?: File("/storage/emulated/0/instalogger/archives/$targetUsername/following.json").takeIf { it.exists() }?.readText()
-        val parsedFollowing: List<InstagramUserSummary> = if (!followingJson.isNullOrBlank()) {
-            try { gson.fromJson(followingJson, type) ?: emptyList() } catch (_: Exception) { emptyList() }
-        } else emptyList()
+        // 2. Read following.json safely
+        val followingJson = runCatching {
+            ArchiveDirectoryManager.getUserArchiveJson(context, targetUsername, "following.json")
+                ?: File("/storage/emulated/0/instalogger/archives/$targetUsername/following.json")
+                    .takeIf { it.exists() && it.canRead() }?.readText()
+        }.getOrNull()
+        val parsedFollowing = parseUserListSafe(followingJson)
 
         withContext(Dispatchers.Main) {
             followersList = parsedFollowers
@@ -166,19 +200,27 @@ fun FollowerAuditBottomSheet(
         }
     }
 
-    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.86f).dp
+    val maxSheetHeight = rememberUniformSheetMaxHeight()
+    val sheetState = rememberAppleModalBottomSheetState()
+    val handleBackOrClose: () -> Unit = {
+        if (searchQuery.isNotEmpty()) {
+            searchQuery = ""
+        } else {
+            onDismiss()
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberLockedModalBottomSheetState(),
+        sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        modifier = Modifier
-            .statusBarsPadding()
-            .displayCutoutPadding()
-            .padding(top = 12.dp),
-        dragHandle = { BottomSheetDefaults.DragHandle() }
+        shape = UniformSheetShape,
+        modifier = Modifier.uniformModalSheetModifier(),
+        dragHandle = { SheetDragHandle() }
     ) {
+        BackHandler(enabled = searchQuery.isNotEmpty()) {
+            searchQuery = ""
+        }
         com.instalogger.app.util.LanguageManager.ProvideLocalizedContext {
         Column(
             modifier = Modifier
@@ -196,38 +238,36 @@ fun FollowerAuditBottomSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = stringResource(R.string.audit_sheet_title),
                         style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "@$targetUsername",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     RotatingRefreshButton(
                         isRefreshing = isAuditingLive || isLoadingLists,
                         onClick = { triggerLiveFollowerFetch() }
                     )
 
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    SheetCloseButton(
+                        onClick = handleBackOrClose,
+                        contentDescription = stringResource(R.string.action_close)
+                    )
                 }
             }
 
@@ -370,7 +410,7 @@ private fun UserListTabContent(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(users, key = { it.username }) { user ->
+                itemsIndexed(users, key = { idx, u -> "${u.id}_${u.username}_$idx" }) { _, user ->
                     UserSummaryCard(
                         user = user,
                         onCopyUsername = {

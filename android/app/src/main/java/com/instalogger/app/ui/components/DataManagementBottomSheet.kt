@@ -2,6 +2,7 @@ package com.instalogger.app.ui.components
 
 import android.graphics.Paint
 import android.graphics.Typeface
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -144,28 +145,17 @@ fun DataManagementBottomSheet(
     onDismissRequest: () -> Unit,
     onStorageChanged: (DeviceStorageSnapshot) -> Unit = {},
 ) {
-    val sheetState = rememberLockedModalBottomSheetState()
+    val sheetState = rememberAppleModalBottomSheetState()
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.86f).dp
+    val maxSheetHeight = rememberUniformSheetMaxHeight()
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = UniformSheetShape,
         containerColor = if (isDark) Color(0xFF10151C) else MaterialTheme.colorScheme.surface,
-        modifier = Modifier
-            .statusBarsPadding()
-            .displayCutoutPadding()
-            .padding(top = 12.dp),
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 12.dp, bottom = 6.dp)
-                    .size(width = 44.dp, height = 4.5.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.outlineVariant)
-            )
-        }
+        modifier = Modifier.uniformModalSheetModifier(),
+        dragHandle = { SheetDragHandle() }
     ) {
         com.instalogger.app.util.LanguageManager.ProvideLocalizedContext {
             DataManagementContent(
@@ -333,7 +323,21 @@ fun DataManagementContent(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                val hasExpandedDetails = expandedDetailsMap.values.any { it }
+                val handleBackOrClose: () -> Unit = {
+                    if (hasExpandedDetails) {
+                        expandedDetailsMap.clear()
+                    } else {
+                        onDismiss()
+                    }
+                }
+                BackHandler(enabled = hasExpandedDetails) {
+                    expandedDetailsMap.clear()
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     IconButton(
                         onClick = {
                             if (!isAnalyzing && !isClearingCache) {
@@ -349,13 +353,10 @@ fun DataManagementContent(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    IconButton(onClick = onDismiss) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = stringResource(R.string.dialog_cancel),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    SheetCloseButton(
+                        onClick = handleBackOrClose,
+                        contentDescription = stringResource(R.string.action_close)
+                    )
                 }
             }
         }

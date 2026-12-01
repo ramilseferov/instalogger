@@ -127,18 +127,6 @@ class InstagramEngine(private val context: Context? = null) {
     private var cachedGuestCookies: String? = null
     @Volatile
     private var guestCookiesFetchedAt: Long = 0L
-    @Volatile
-    private var reelsMediaApiCooldownUntilMs: Long = 0L
-    @Volatile
-    private var anonymousSsrRleUntilMs: Long = 0L
-    @Volatile
-    private var mobileApiBlockedUntilMs: Long = 0L
-    @Volatile
-    private var highlightsGraphqlDeadUntilMs: Long = 0L
-    @Volatile
-    private var friendshipsRateLimitUntilMs: Long = 0L
-    @Volatile
-    private var highlightsTrayRestCooldownUntilMs: Long = 0L
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -1600,17 +1588,18 @@ class InstagramEngine(private val context: Context? = null) {
         if (tryRestTier1) {
             val encodedReelId = URLEncoder.encode(reelKey, "UTF-8")
             val referer = "https://www.instagram.com/stories/highlights/$numericId/"
-            val v1Candidates = if (hasSession) {
-                listOf(
-                    "https://i.instagram.com/api/v1/feed/reels_media/?reel_ids=$encodedReelId" to IG_ANDROID_APP_UA,
-                    "https://www.instagram.com/api/v1/feed/reels_media/?reel_ids=$encodedReelId" to DESKTOP_CHROME_UA
-                )
-            } else {
-                listOf("https://www.instagram.com/api/v1/feed/reels_media/?reel_ids=$encodedReelId" to DESKTOP_CHROME_UA)
+            val v1Candidates = buildList {
+                if (hasSession && nowMs >= mobileApiBlockedUntilMs) {
+                    add("https://i.instagram.com/api/v1/feed/reels_media/?reel_ids=$encodedReelId" to IG_ANDROID_APP_UA)
+                }
+                add("https://www.instagram.com/api/v1/feed/reels_media/?reel_ids=$encodedReelId" to DESKTOP_CHROME_UA)
             }
 
             var sawApiBroken = false
             for ((v1Url, ua) in v1Candidates) {
+                if (hasSession && headlessScraper != null && System.currentTimeMillis() < reelsMediaApiCooldownUntilMs) {
+                    break
+                }
                 try {
                     val reqBuilder = Request.Builder().url(v1Url)
                     if (hasSession) {
@@ -1636,17 +1625,21 @@ class InstagramEngine(private val context: Context? = null) {
                             sawApiBroken = true
                             AppLogger.w(TAG, "fetchHighlightStories($highlightId) Tier1 HTTP 200 but 0 items: ${body.take(140)}")
                         } else {
-                            if (resp.code >= 500) sawApiBroken = true
+                            if (resp.code == 403 && v1Url.contains("i.instagram.com")) {
+                                mobileApiBlockedUntilMs = System.currentTimeMillis() + 30L * 60L * 1000L
+                            }
+                            if (resp.code >= 500 || resp.code == 429) sawApiBroken = true
                             AppLogger.w(TAG, "fetchHighlightStories($highlightId) Tier1 HTTP ${resp.code} (${v1Url.substringBefore("?")}) body=${body.take(120)}")
                         }
                     }
                 } catch (e: Exception) {
                     AppLogger.w(TAG, "fetchHighlightStories($highlightId) Tier1 error: ${e.message}")
                 }
-            }
-            if (sawApiBroken && hasSession && headlessScraper != null) {
-                reelsMediaApiCooldownUntilMs = System.currentTimeMillis() + 30L * 60L * 1000L
-                AppLogger.i(TAG, "reels_media REST returned 500/empty — routing directly to WebView interceptor for 30m")
+                if (sawApiBroken && hasSession && headlessScraper != null) {
+                    reelsMediaApiCooldownUntilMs = System.currentTimeMillis() + 30L * 60L * 1000L
+                    AppLogger.i(TAG, "reels_media REST returned 500/empty — routing directly to WebView interceptor for 30m")
+                    break
+                }
             }
         }
 
@@ -4254,5 +4247,19 @@ class InstagramEngine(private val context: Context? = null) {
         private const val WEBVIEW_MOBILE_UA = "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.200 Mobile Safari/537.36"
         private const val IG_ANDROID_APP_UA = "Instagram 350.0.0.0.0 Android (34/14; 420dpi; 1080x2400; Google; Pixel 8; shiba; zuma; en_US; 634000000)"
         private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+        // Process-wide shared cooldowns so every engine instance / background worker honors rate limits
+        @Volatile
+        private var reelsMediaApiCooldownUntilMs: Long = 0L
+        @Volatile
+        private var anonymousSsrRleUntilMs: Long = 0L
+        @Volatile
+        private var mobileApiBlockedUntilMs: Long = 0L
+        @Volatile
+        private var highlightsGraphqlDeadUntilMs: Long = 0L
+        @Volatile
+        private var friendshipsRateLimitUntilMs: Long = 0L
+        @Volatile
+        private var highlightsTrayRestCooldownUntilMs: Long = 0L
     }
 }

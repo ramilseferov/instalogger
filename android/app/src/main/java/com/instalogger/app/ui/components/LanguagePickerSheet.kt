@@ -1,5 +1,6 @@
 package com.instalogger.app.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -89,28 +90,29 @@ fun LanguagePickerBottomSheet(
     onSelectLanguage: (String) -> Unit,
     onDismissRequest: () -> Unit
 ) {
-    val sheetState = rememberLockedModalBottomSheetState()
+    val sheetState = rememberAppleModalBottomSheetState()
+    val maxSheetHeight = rememberUniformSheetMaxHeight()
     val haptic = LocalHapticFeedback.current
     var searchQuery by remember { mutableStateOf("") }
+    val handleBackOrClose: () -> Unit = {
+        if (searchQuery.isNotEmpty()) {
+            searchQuery = ""
+        } else {
+            onDismissRequest()
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
-        shape = RoundedCornerShape(
-            topStart = ShapeTokens.CornerLarge,
-            topEnd = ShapeTokens.CornerLarge
-        ),
+        shape = UniformSheetShape,
         containerColor = MaterialTheme.colorScheme.surface,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 10.dp, bottom = 6.dp)
-                    .size(width = 38.dp, height = 4.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.outlineVariant)
-            )
-        }
+        modifier = Modifier.uniformModalSheetModifier(),
+        dragHandle = { SheetDragHandle() }
     ) {
+        BackHandler(enabled = searchQuery.isNotEmpty()) {
+            searchQuery = ""
+        }
         LanguageManager.ProvideLocalizedContext {
             val allLanguages = LanguageManager.SUPPORTED_LANGUAGES
             val activeLang = remember(currentLanguageCode) {
@@ -133,6 +135,7 @@ fun LanguagePickerBottomSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = maxSheetHeight)
                     .blockSheetScrollDismiss()
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
@@ -207,16 +210,11 @@ fun LanguagePickerBottomSheet(
                         )
                     }
 
-                    IconButton(
-                        onClick = onDismissRequest,
+                    SheetCloseButton(
+                        onClick = handleBackOrClose,
+                        contentDescription = stringResource(R.string.action_close),
                         modifier = Modifier.testTag("language_sheet_close_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = stringResource(R.string.dialog_close),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    )
                 }
 
                 // Live Search Input

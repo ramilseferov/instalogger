@@ -61,23 +61,16 @@ fun ThemeAppearanceBottomSheet(
     onDismissRequest: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
-    val sheetState = rememberLockedModalBottomSheetState()
-    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.86f).dp
+    val sheetState = rememberAppleModalBottomSheetState()
+    val maxSheetHeight = rememberUniformSheetMaxHeight()
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        modifier = Modifier
-            .statusBarsPadding()
-            .displayCutoutPadding()
-            .padding(top = 12.dp),
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-            )
-        }
+        shape = UniformSheetShape,
+        modifier = Modifier.uniformModalSheetModifier(),
+        dragHandle = { SheetDragHandle() }
     ) {
         LanguageManager.ProvideLocalizedContext {
         Column(
@@ -132,20 +125,10 @@ fun ThemeAppearanceBottomSheet(
                         )
                     }
                 }
-                IconButton(
+                SheetCloseButton(
                     onClick = onDismissRequest,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = stringResource(R.string.dialog_cancel),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+                    contentDescription = stringResource(R.string.action_close)
+                )
             }
 
             Row(

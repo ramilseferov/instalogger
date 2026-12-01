@@ -133,23 +133,16 @@ fun TargetPoolSettingsBottomSheet(
         }
     }
 
-    val sheetState = rememberLockedModalBottomSheetState()
-    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.86f).dp
+    val sheetState = rememberAppleModalBottomSheetState()
+    val maxSheetHeight = rememberUniformSheetMaxHeight()
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        modifier = Modifier
-            .statusBarsPadding()
-            .displayCutoutPadding()
-            .padding(top = 12.dp),
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-            )
-        },
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        modifier = Modifier.uniformModalSheetModifier(),
+        dragHandle = { SheetDragHandle() },
+        shape = UniformSheetShape
     ) {
         com.instalogger.app.util.LanguageManager.ProvideLocalizedContext {
         Column(
@@ -207,20 +200,10 @@ fun TargetPoolSettingsBottomSheet(
                     }
                 }
 
-                IconButton(
+                SheetCloseButton(
                     onClick = onDismissRequest,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = stringResource(R.string.dialog_cancel),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+                    contentDescription = stringResource(R.string.action_close)
+                )
             }
 
             Card(

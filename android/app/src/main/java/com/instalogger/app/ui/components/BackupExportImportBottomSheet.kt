@@ -3,6 +3,7 @@ package com.instalogger.app.ui.components
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -62,16 +63,25 @@ fun BackupExportImportBottomSheet(
     onDismissRequest: () -> Unit,
     onCompletedMessage: (String) -> Unit = {}
 ) {
-    val sheetState = rememberLockedModalBottomSheetState()
+    val sheetState = rememberAppleModalBottomSheetState()
+    val maxSheetHeight = rememberUniformSheetMaxHeight()
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        dragHandle = { BottomSheetDefaults.DragHandle() }
+        shape = UniformSheetShape,
+        containerColor = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.uniformModalSheetModifier(),
+        dragHandle = { SheetDragHandle() }
     ) {
-        Box(modifier = Modifier.blockSheetScrollDismiss()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxSheetHeight)
+                .blockSheetScrollDismiss()
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
             LanguageManager.ProvideLocalizedContext {
                 BackupExportImportSheetContent(
                     onDismiss = onDismissRequest,
@@ -254,6 +264,20 @@ private fun BackupExportImportSheetContent(
         }
     }
 
+    val handleBackOrClose: () -> Unit = {
+        if (importPreview != null) {
+            importPreview = null
+            statusBanner = null
+        } else {
+            onDismiss()
+        }
+    }
+
+    BackHandler(enabled = importPreview != null) {
+        importPreview = null
+        statusBanner = null
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -295,21 +319,11 @@ private fun BackupExportImportSheetContent(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(
-                onClick = onDismiss,
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .testTag("backup_sheet_close_btn")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = stringResource(R.string.dialog_cancel),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+            SheetCloseButton(
+                onClick = handleBackOrClose,
+                contentDescription = stringResource(R.string.action_close),
+                modifier = Modifier.testTag("backup_sheet_close_btn")
+            )
         }
 
         // Export / Import Segmented Switcher
