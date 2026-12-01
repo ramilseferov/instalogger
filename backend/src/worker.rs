@@ -126,6 +126,10 @@ pub struct FetchRepostsResult {
     #[serde(default)]
     pub authoritative: bool,
     #[serde(default)]
+    pub has_more_pages: bool,
+    #[serde(default)]
+    pub confirmed_empty: bool,
+    #[serde(default)]
     pub items: Vec<FetchedRepostItem>,
     #[serde(default)]
     pub count: usize,

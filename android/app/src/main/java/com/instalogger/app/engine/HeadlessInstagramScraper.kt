@@ -57,6 +57,8 @@ data class InstagramRepostItem(
     val caption: String? = null,
     val thumbnailUrl: String = "",
     val videoUrl: String? = null,
+    val likeCount: Int = 0,
+    val commentCount: Int = 0,
     val repostedAt: Long = System.currentTimeMillis()
 )
 
@@ -64,7 +66,9 @@ data class RepostScrapeResult(
     val items: List<InstagramRepostItem>,
     val authoritative: Boolean = false,
     val isPrivate: Boolean = false,
-    val requiresSession: Boolean = false
+    val requiresSession: Boolean = false,
+    val hasMorePages: Boolean = false,
+    val confirmedEmpty: Boolean = false
 )
 
 class HeadlessInstagramScraper(context: Context) {
@@ -2789,6 +2793,7 @@ class HeadlessInstagramScraper(context: Context) {
             val collected = linkedMapOf<String, InstagramRepostItem>()
             var sawAuthoritativeTab = false
             var sawEmptyReposts = false
+            var sawHasNextPage = false
 
             fun destroyOnMain() {
                 scheduled.forEach { mainHandler.removeCallbacks(it) }
@@ -2871,6 +2876,9 @@ class HeadlessInstagramScraper(context: Context) {
                                         if (obj.get("authoritative")?.asBoolean == true) {
                                             sawAuthoritativeTab = true
                                         }
+                                        if (obj.get("hasNextPage")?.asBoolean == true) {
+                                            sawHasNextPage = true
+                                        }
                                         val arr = obj.getAsJsonArray("items") ?: return
                                         val now = System.currentTimeMillis()
                                         val newlyEmitted = mutableListOf<InstagramRepostItem>()
@@ -2889,6 +2897,8 @@ class HeadlessInstagramScraper(context: Context) {
                                                 val thumb = item.get("thumbnailUrl")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
                                                     .ifBlank { "https://www.instagram.com/p/$sc/media/?size=l" }
                                                 val vid = item.get("videoUrl")?.takeIf { !it.isJsonNull }?.asString?.trim()?.ifBlank { null }
+                                                val likeCnt = item.get("likeCount")?.takeIf { !it.isJsonNull }?.asInt?.coerceAtLeast(0) ?: 0
+                                                val commentCnt = item.get("commentCount")?.takeIf { !it.isJsonNull }?.asInt?.coerceAtLeast(0) ?: 0
                                                 val tsRaw = item.get("repostedAt")?.takeIf { !it.isJsonNull }?.asLong ?: 0L
                                                 val repostedAtMs = when {
                                                     tsRaw > 10_000_000_000L -> tsRaw
@@ -2908,6 +2918,8 @@ class HeadlessInstagramScraper(context: Context) {
                                                         caption = cap,
                                                         thumbnailUrl = thumb,
                                                         videoUrl = vid,
+                                                        likeCount = likeCnt,
+                                                        commentCount = commentCnt,
                                                         repostedAt = repostedAtMs
                                                     )
                                                     collected[sc] = created
@@ -2922,7 +2934,9 @@ class HeadlessInstagramScraper(context: Context) {
                                                         mediaType = if (existing.mediaType == "image" && mType != "image") mType else existing.mediaType,
                                                         caption = existing.caption ?: cap,
                                                         thumbnailUrl = if (existing.thumbnailUrl.contains("/media/?size=")) thumb else existing.thumbnailUrl,
-                                                        videoUrl = existing.videoUrl ?: vid
+                                                        videoUrl = existing.videoUrl ?: vid,
+                                                        likeCount = maxOf(existing.likeCount, likeCnt),
+                                                        commentCount = maxOf(existing.commentCount, commentCnt)
                                                     )
                                                     collected[sc] = updated
                                                     if (updated != existing) {
@@ -2968,8 +2982,17 @@ class HeadlessInstagramScraper(context: Context) {
                         }
                         val done = Runnable {
                             val items = synchronized(collected) { collected.values.toList() }
-                            val auth = sawAuthoritativeTab || items.isNotEmpty() || sawEmptyReposts
-                            finish(RepostScrapeResult(items = items, authoritative = auth))
+                            val truncated = sawHasNextPage || items.size >= limit
+                            val auth = (sawEmptyReposts && items.isEmpty()) ||
+                                (sawAuthoritativeTab && items.isNotEmpty() && !truncated)
+                            finish(
+                                RepostScrapeResult(
+                                    items = items,
+                                    authoritative = auth,
+                                    hasMorePages = truncated,
+                                    confirmedEmpty = sawEmptyReposts && items.isEmpty()
+                                )
+                            )
                         }
                         scheduled.add(done)
                         mainHandler.postDelayed(done, 11_000L)
@@ -3048,6 +3071,16 @@ class HeadlessInstagramScraper(context: Context) {
                             else if (m.edge_media_to_caption && Array.isArray(m.edge_media_to_caption.edges) && m.edge_media_to_caption.edges[0]) {
                                 cap = String(m.edge_media_to_caption.edges[0].node.text || '');
                             }
+                            var likeCnt = Number(
+                                m.like_count ||
+                                (m.edge_media_preview_like && m.edge_media_preview_like.count) ||
+                                (m.edge_liked_by && m.edge_liked_by.count) || 0
+                            ) || 0;
+                            var commentCnt = Number(
+                                m.comment_count ||
+                                (m.edge_media_to_comment && m.edge_media_to_comment.count) ||
+                                (m.edge_media_to_parent_comment && m.edge_media_to_parent_comment.count) || 0
+                            ) || 0;
                             var ts = Number(tsOverride || m.reposted_at || m.taken_at || m.taken_at_timestamp || 0) || 0;
                             out.push({
                                 shortcode: sc,
@@ -3059,9 +3092,12 @@ class HeadlessInstagramScraper(context: Context) {
                                 caption: cap,
                                 thumbnailUrl: thumb,
                                 videoUrl: vidUrl,
+                                likeCount: likeCnt,
+                                commentCount: commentCnt,
                                 repostedAt: ts
                             });
                         }
+                        var hasNextPage = false;
                         function walk(n, depth) {
                             if (!n || typeof n !== 'object' || depth > 14) return;
                             if (Array.isArray(n)) {
@@ -3074,6 +3110,12 @@ class HeadlessInstagramScraper(context: Context) {
                                 var low = key.toLowerCase();
                                 var val = n[key];
                                 if (low.indexOf('repost') !== -1 && val && typeof val === 'object') {
+                                    if (val.page_info && val.page_info.has_next_page === true) {
+                                        hasNextPage = true;
+                                    }
+                                    if (val.more_available === true) {
+                                        hasNextPage = true;
+                                    }
                                     if (Array.isArray(val.edges)) {
                                         val.edges.forEach(function(e) {
                                             if (e && e.node) {
@@ -3094,7 +3136,7 @@ class HeadlessInstagramScraper(context: Context) {
                         }
                         walk(root, 0);
                         if (out.length > 0 && window.RepostsBridge) {
-                            window.RepostsBridge.onRepostBatch(JSON.stringify({ status: 'ok', authoritative: true, items: out }));
+                            window.RepostsBridge.onRepostBatch(JSON.stringify({ status: 'ok', authoritative: !hasNextPage, hasNextPage: hasNextPage, items: out }));
                         }
                     } catch (_) {}
                 }
@@ -3168,6 +3210,16 @@ class HeadlessInstagramScraper(context: Context) {
                         var cap = '';
                         if (m.caption && typeof m.caption === 'object' && m.caption.text) cap = String(m.caption.text);
                         else if (typeof m.caption === 'string') cap = m.caption;
+                        var likeCnt = Number(
+                            m.like_count ||
+                            (m.edge_media_preview_like && m.edge_media_preview_like.count) ||
+                            (m.edge_liked_by && m.edge_liked_by.count) || 0
+                        ) || 0;
+                        var commentCnt = Number(
+                            m.comment_count ||
+                            (m.edge_media_to_comment && m.edge_media_to_comment.count) ||
+                            (m.edge_media_to_parent_comment && m.edge_media_to_parent_comment.count) || 0
+                        ) || 0;
                         out.push({
                             shortcode: sc,
                             mediaId: String(m.pk || m.id || ''),
@@ -3178,9 +3230,12 @@ class HeadlessInstagramScraper(context: Context) {
                             caption: cap,
                             thumbnailUrl: thumb,
                             videoUrl: vidUrl,
+                            likeCount: likeCnt,
+                            commentCount: commentCnt,
                             repostedAt: Number(tsOverride || m.reposted_at || m.taken_at || 0) || 0
                         });
                     }
+                    var hasNextPage = false;
                     document.querySelectorAll('script[type="application/json"]').forEach(function(scEl) {
                         var txt = scEl.textContent || '';
                         if (txt.toLowerCase().indexOf('repost') === -1) return;
@@ -3192,6 +3247,8 @@ class HeadlessInstagramScraper(context: Context) {
                                 Object.keys(n).forEach(function(k) {
                                     var v = n[k];
                                     if (k.toLowerCase().indexOf('repost') !== -1 && v && typeof v === 'object') {
+                                        if (v.page_info && v.page_info.has_next_page === true) hasNextPage = true;
+                                        if (v.more_available === true) hasNextPage = true;
                                         if (Array.isArray(v.edges)) v.edges.forEach(function(e){ if (e && e.node) pushMedia(e.node.media || e.node, e.node.created_at || 0); });
                                         if (Array.isArray(v.items)) v.items.forEach(function(it){ pushMedia(it.media || it, it.created_at || 0); });
                                     }
@@ -3203,6 +3260,7 @@ class HeadlessInstagramScraper(context: Context) {
 
                     // DOM anchor fallback ONLY when we are confirmed on the /reposts route
                     var onRepostsPath = path.indexOf('/reposts') !== -1;
+                    var usedDomFallback = false;
                     if (onRepostsPath) {
                         var anchors = document.querySelectorAll('main a[href*="/p/"], main a[href*="/reel/"], article a[href*="/p/"], article a[href*="/reel/"]');
                         anchors.forEach(function(a) {
@@ -3213,6 +3271,7 @@ class HeadlessInstagramScraper(context: Context) {
                             var sc = match[2];
                             if (seen[sc]) return;
                             seen[sc] = true;
+                            usedDomFallback = true;
                             var img = a.querySelector('img');
                             var thumb = img ? (img.getAttribute('src') || '') : '';
                             var alt = img ? (img.getAttribute('alt') || '') : '';
@@ -3227,17 +3286,29 @@ class HeadlessInstagramScraper(context: Context) {
                                 caption: alt,
                                 thumbnailUrl: thumb,
                                 videoUrl: '',
+                                likeCount: 0,
+                                commentCount: 0,
                                 repostedAt: 0
                             });
                         });
                     }
 
                     if (out.length > 0) {
-                        window.RepostsBridge.onRepostBatch(JSON.stringify({ status: 'ok', authoritative: onRepostsPath, items: out }));
+                        var canScrollMore = (document.documentElement.scrollHeight - window.scrollY - window.innerHeight) > 350;
+                        window.RepostsBridge.onRepostBatch(JSON.stringify({
+                            status: 'ok',
+                            authoritative: onRepostsPath && !hasNextPage && !canScrollMore && !usedDomFallback,
+                            hasNextPage: hasNextPage || canScrollMore,
+                            items: out
+                        }));
                     } else if (onRepostsPath && (
                         bodyText.indexOf('no reposts') !== -1 ||
                         bodyText.indexOf('repostlar yoxdur') !== -1 ||
+                        bodyText.indexOf('henüz repost yok') !== -1 ||
                         bodyText.indexOf('нет репостов') !== -1 ||
+                        bodyText.indexOf('sin repost') !== -1 ||
+                        bodyText.indexOf('keine reposts') !== -1 ||
+                        bodyText.indexOf('aucun repost') !== -1 ||
                         bodyText.indexOf('share posts you like') !== -1
                     )) {
                         window.RepostsBridge.onRepostBatch(JSON.stringify({ status: 'empty' }));

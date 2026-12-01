@@ -144,7 +144,7 @@ fun DataManagementBottomSheet(
     onDismissRequest: () -> Unit,
     onStorageChanged: (DeviceStorageSnapshot) -> Unit = {},
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberLockedModalBottomSheetState()
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.86f).dp
 
@@ -175,6 +175,7 @@ fun DataManagementBottomSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = maxSheetHeight)
+                    .blockSheetScrollDismiss()
                     .navigationBarsPadding()
                     .imePadding()
                     .padding(horizontal = 16.dp)

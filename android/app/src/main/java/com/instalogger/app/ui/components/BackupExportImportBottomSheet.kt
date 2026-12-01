@@ -62,7 +62,7 @@ fun BackupExportImportBottomSheet(
     onDismissRequest: () -> Unit,
     onCompletedMessage: (String) -> Unit = {}
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberLockedModalBottomSheetState()
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
@@ -71,11 +71,13 @@ fun BackupExportImportBottomSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         dragHandle = { BottomSheetDefaults.DragHandle() }
     ) {
-        LanguageManager.ProvideLocalizedContext {
-            BackupExportImportSheetContent(
-                onDismiss = onDismissRequest,
-                onCompletedMessage = onCompletedMessage
-            )
+        Box(modifier = Modifier.blockSheetScrollDismiss()) {
+            LanguageManager.ProvideLocalizedContext {
+                BackupExportImportSheetContent(
+                    onDismiss = onDismissRequest,
+                    onCompletedMessage = onCompletedMessage
+                )
+            }
         }
     }
 }

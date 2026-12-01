@@ -1,3 +1,5 @@
+import type { Language } from './locales/meta';
+
 export type ThemeMode = 'system' | 'light' | 'dark';
 
 export interface Target {
@@ -54,7 +56,7 @@ export interface SystemSettings {
   enable_termux_api: boolean;
   telegram_bot_token: string;
   telegram_chat_id: string;
-  notification_language: 'az' | 'en' | 'ru';
+  notification_language: Language;
   has_session_cookie: boolean;
   pool_mode: PoolMode;
   pool_fixed_threshold: number;
@@ -302,7 +304,7 @@ export interface BackupImportResponse {
   summary: BackupImportSummary;
   appearance?: {
     theme_mode?: ThemeMode;
-    language?: 'az' | 'en' | 'ru';
+    language?: Language;
   } | null;
 }
 

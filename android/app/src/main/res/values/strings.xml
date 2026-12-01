@@ -884,4 +884,21 @@
     <string name="lang_picker_empty">No matching language found</string>
     <string name="lang_picker_count_format">%1$d languages</string>
     <string name="lang_picker_instant_note">Changes apply instantly across menus, alerts, and logs.</string>
+    <string name="history_records_count_format">%1$d records</string>
+    <string name="btn_clear_history">Clear History</string>
+    <string name="dialog_delete_history_item_title">Delete history entry?</string>
+    <string name="dialog_delete_history_item_desc">This history record will be permanently removed.</string>
+    <string name="msg_history_item_deleted">History entry deleted</string>
+    <string name="dialog_clear_history_title">Clear profile history?</string>
+    <string name="dialog_clear_history_desc">All history records for @%1$s will be permanently deleted.</string>
+    <string name="msg_history_cleared">Profile history cleared</string>
+    <string name="posts_downloading_active_format">%1$d post(s) downloading…</string>
+    <string name="posts_remaining_to_archive_format">%1$d remaining to archive</string>
+    <string name="posts_queued_for_download_format">%1$d post(s) added to Downloads</string>
+    <string name="btn_download_remaining_posts">Archive (%1$d)</string>
+    <string name="story_tree_summary_format">%1$d year(s) · %2$d/%3$d archived</string>
+    <string name="story_tree_expand_all">Expand all</string>
+    <string name="story_tree_collapse_all">Collapse</string>
+    <string name="story_tree_year_meta">%1$d month(s) · %2$d stories</string>
+    <string name="story_tree_month_meta">%1$d day(s) · %2$d stories</string>
 </resources>

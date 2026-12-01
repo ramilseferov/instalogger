@@ -133,7 +133,7 @@ fun TargetPoolSettingsBottomSheet(
         }
     }
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberLockedModalBottomSheetState()
     val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.86f).dp
 
     ModalBottomSheet(
@@ -156,6 +156,7 @@ fun TargetPoolSettingsBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = maxSheetHeight)
+                .blockSheetScrollDismiss()
                 .navigationBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())

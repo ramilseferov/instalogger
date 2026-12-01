@@ -1,7 +1,7 @@
 import React from 'react';
 import { ChangeLog } from '../../types';
 import { Lock, Unlock, AlertCircle, Clock } from 'lucide-react';
-import { useI18n } from '../../i18n';
+import { useI18n, getLocaleTag } from '../../i18n';
 
 interface TimelineViewProps {
   logs: ChangeLog[];
@@ -253,7 +253,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
     }
   };
 
-  const locale = language === 'az' ? 'az-AZ' : language === 'ru' ? 'ru-RU' : 'en-US';
+  const locale = getLocaleTag(language);
 
   const formatTimestamp = (ts: string) => {
     try {

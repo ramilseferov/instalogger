@@ -157,9 +157,10 @@ pub async fn update_settings(
         let _ = state.db.set_setting("telegram_chat_id", &chat_id);
     }
     if let Some(lang) = payload.notification_language {
-        let normalized = match lang.trim().to_lowercase().as_str() {
-            "en" => "en",
-            "ru" => "ru",
+        let primary = lang.trim().to_lowercase();
+        let primary = primary.split(['-', '_']).next().unwrap_or("az");
+        let normalized = match primary {
+            "az" | "tr" | "en" | "ru" | "es" | "zh" | "de" | "fr" => primary,
             _ => "az",
         };
         let _ = state.db.set_setting("notification_language", normalized);

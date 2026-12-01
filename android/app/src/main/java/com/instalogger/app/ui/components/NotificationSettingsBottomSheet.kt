@@ -113,7 +113,7 @@ fun NotificationSettingsBottomSheet(
         )
     }
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberLockedModalBottomSheetState()
     val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.86f).dp
 
     ModalBottomSheet(
@@ -136,6 +136,7 @@ fun NotificationSettingsBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = maxSheetHeight)
+                .blockSheetScrollDismiss()
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = 20.dp)

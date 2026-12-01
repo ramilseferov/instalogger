@@ -170,7 +170,7 @@ fun FollowerAuditBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberLockedModalBottomSheetState(),
         containerColor = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         modifier = Modifier
@@ -184,6 +184,7 @@ fun FollowerAuditBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(maxSheetHeight)
+                .blockSheetScrollDismiss()
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(bottom = 16.dp)

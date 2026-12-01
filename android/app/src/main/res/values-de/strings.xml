@@ -884,4 +884,21 @@
     <string name="lang_picker_empty">Keine passende Sprache gefunden</string>
     <string name="lang_picker_count_format">%1$d Sprachen</string>
     <string name="lang_picker_instant_note">Änderungen gelten sofort für alle Menüs, Alarme und Protokolle.</string>
+    <string name="history_records_count_format">%1$d Einträge</string>
+    <string name="btn_clear_history">Verlauf leeren</string>
+    <string name="dialog_delete_history_item_title">Verlaufseintrag löschen?</string>
+    <string name="dialog_delete_history_item_desc">Dieser Verlaufseintrag wird dauerhaft entfernt.</string>
+    <string name="msg_history_item_deleted">Verlaufseintrag gelöscht</string>
+    <string name="dialog_clear_history_title">Profilverlauf leeren?</string>
+    <string name="dialog_clear_history_desc">Alle Verlaufseinträge für @%1$s werden dauerhaft gelöscht.</string>
+    <string name="msg_history_cleared">Profilverlauf geleert</string>
+    <string name="posts_downloading_active_format">%1$d Beitrag/Beiträge werden geladen…</string>
+    <string name="posts_remaining_to_archive_format">%1$d noch zu archivieren</string>
+    <string name="posts_queued_for_download_format">%1$d Beitrag/Beiträge zu Downloads hinzugefügt</string>
+    <string name="btn_download_remaining_posts">Archivieren (%1$d)</string>
+    <string name="story_tree_summary_format">%1$d Jahr(e) · %2$d/%3$d archiviert</string>
+    <string name="story_tree_expand_all">Alle öffnen</string>
+    <string name="story_tree_collapse_all">Einklappen</string>
+    <string name="story_tree_year_meta">%1$d Monat(e) · %2$d Storys</string>
+    <string name="story_tree_month_meta">%1$d Tag(e) · %2$d Storys</string>
 </resources>

@@ -1,7 +1,12 @@
 package com.instalogger.app.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.widget.MediaController
+import android.widget.Toast
 import android.widget.VideoView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -11,6 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,19 +35,24 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
+import com.instalogger.app.data.local.PostEntity
 import com.instalogger.app.data.local.RepostEntity
+import com.instalogger.app.ui.animation.bouncyClickable
 import com.instalogger.app.ui.theme.AccentBlue
+import com.instalogger.app.ui.theme.ShapeTokens
 import com.instalogger.app.ui.theme.StatusGreen
+import com.instalogger.app.ui.theme.StatusRed
 import com.instalogger.app.util.LanguageManager
 import com.instalogger.app.util.RepostMediaResolution
 import com.instalogger.app.util.VaultPlaybackBridge
+import com.instalogger.app.util.cleanDisplayText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -73,10 +84,21 @@ private fun RepostViewerDialogContent(
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as InstaLoggerApp
+    val currentLang by LanguageManager.currentLanguage.collectAsState()
+
+    val liveRepostFlow = remember(app, repost.id) { app.database.repostDao().getByIdFlow(repost.id) }
+    val dbRepost by liveRepostFlow.collectAsStateWithLifecycle(initialValue = repost)
+    val liveRepost = dbRepost ?: repost
+
+    val commentsCountFlow = remember(app, liveRepost.originalShortcode) {
+        app.database.postCommentDao().getCommentsCountForPostFlow(liveRepost.originalShortcode)
+    }
+    val archivedCommentsCount by commentsCountFlow.collectAsStateWithLifecycle(initialValue = 0)
 
     var resolution by remember(repost.id) { mutableStateOf<RepostMediaResolution?>(null) }
     var playbackUri by remember(repost.id) { mutableStateOf<Uri?>(null) }
     var isLoading by remember(repost.id) { mutableStateOf(true) }
+    var showCommentsSheet by remember(repost.id) { mutableStateOf(false) }
 
     LaunchedEffect(repost.id) {
         isLoading = true
@@ -117,7 +139,14 @@ private fun RepostViewerDialogContent(
         isLoading = false
     }
 
-    val dateFormatter = remember { SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()) }
+    // Hydrate likeCount, commentCount & caption even when media opened from Tier 1/2 cache
+    LaunchedEffect(repost.id) {
+        runCatching { app.repostCacheManager.hydrateRepostEngagement(repost) }
+    }
+
+    val dateFormatter = remember(currentLang) {
+        SimpleDateFormat("dd MMM yyyy, HH:mm", LanguageManager.getLocale(currentLang))
+    }
 
     Surface(
         modifier = Modifier
@@ -156,9 +185,9 @@ private fun RepostViewerDialogContent(
 
                 Column(modifier = Modifier.weight(1f)) {
                     val authorLabel = when {
-                        repost.isOwnPost -> stringResource(R.string.reposts_own_post_badge)
-                        repost.originalAuthorUsername.isNotBlank() -> "@${repost.originalAuthorUsername}"
-                        else -> "/p/${repost.originalShortcode}"
+                        liveRepost.isOwnPost -> stringResource(R.string.reposts_own_post_badge)
+                        liveRepost.originalAuthorUsername.isNotBlank() -> "@${liveRepost.originalAuthorUsername}"
+                        else -> "/p/${liveRepost.originalShortcode}"
                     }
                     Text(
                         text = authorLabel,
@@ -169,15 +198,15 @@ private fun RepostViewerDialogContent(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = dateFormatter.format(Date(repost.repostedAt)),
+                        text = dateFormatter.format(Date(liveRepost.repostedAt)),
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.65f)
                     )
                 }
 
-                if (repost.originalAuthorUsername.isNotBlank() && onOpenAuthorProfile != null && !repost.isOwnPost) {
+                if (liveRepost.originalAuthorUsername.isNotBlank() && onOpenAuthorProfile != null && !liveRepost.isOwnPost) {
                     FilledTonalIconButton(
-                        onClick = { onOpenAuthorProfile(repost.originalAuthorUsername) },
+                        onClick = { onOpenAuthorProfile(liveRepost.originalAuthorUsername) },
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = Color.White.copy(alpha = 0.12f),
                             contentColor = Color.White
@@ -243,7 +272,7 @@ private fun RepostViewerDialogContent(
                     )
                 }
 
-                if (repost.isVanished) {
+                if (liveRepost.isVanished) {
                     Surface(
                         shape = CircleShape,
                         color = Color(0xFFEF4444).copy(alpha = 0.24f),
@@ -284,13 +313,13 @@ private fun RepostViewerDialogContent(
                     }
                     resolution is RepostMediaResolution.UnavailableRemoved -> {
                         UnavailableRepostCard(
-                            repost = repost,
+                            repost = liveRepost,
                             message = stringResource(R.string.reposts_removed_before_open_desc)
                         )
                     }
                     resolution is RepostMediaResolution.Error -> {
                         UnavailableRepostCard(
-                            repost = repost,
+                            repost = liveRepost,
                             message = stringResource(R.string.reposts_open_failed_desc)
                         )
                     }
@@ -323,14 +352,14 @@ private fun RepostViewerDialogContent(
                             is RepostMediaResolution.FromCrossAccountArchive -> r.localFile
                             is RepostMediaResolution.FromRepostCache -> r.localFile
                             is RepostMediaResolution.StreamedOnDemand -> r.localFile ?: r.remoteUrl
-                            else -> repost.thumbnailUrl
+                            else -> liveRepost.thumbnailUrl
                         }
                         AsyncImage(
                             model = ImageRequest.Builder(context)
                                 .data(imageModel)
                                 .crossfade(true)
                                 .build(),
-                            contentDescription = repost.caption ?: repost.originalShortcode,
+                            contentDescription = liveRepost.caption ?: liveRepost.originalShortcode,
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -338,39 +367,178 @@ private fun RepostViewerDialogContent(
                 }
             }
 
-            // Bottom Caption & Metadata Drawer
-            if (!repost.caption.isNullOrBlank() || repost.vanishedAt != null) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 160.dp)
-                        .verticalScroll(rememberScrollState())
-                        .background(Color(0xFF11141B))
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+            // Bottom Engagement (Likes + Comments), Actions & Caption Drawer
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF11141B))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Likes & Comments Engagement Row (matching InstagramPostViewerDialog)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    if (repost.vanishedAt != null) {
-                        Text(
-                            text = stringResource(
-                                R.string.reposts_vanished_at_label,
-                                dateFormatter.format(Date(repost.vanishedAt))
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFFCA5A5),
-                            fontWeight = FontWeight.Medium
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Favorite,
+                                contentDescription = null,
+                                tint = StatusRed,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.likes_count_format, liveRepost.likeCount),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        Surface(
+                            shape = ShapeTokens.PillShape,
+                            color = AccentBlue.copy(alpha = 0.20f),
+                            border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .clip(ShapeTokens.PillShape)
+                                .bouncyClickable(pressScale = 0.95f) { showCommentsSheet = true }
+                                .testTag("repost_viewer_comments_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ChatBubbleOutline,
+                                    contentDescription = stringResource(R.string.comments_sheet_title),
+                                    tint = Color(0xFF93C5FD),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                val displayCommentCount = maxOf(liveRepost.commentCount, archivedCommentsCount)
+                                Text(
+                                    text = stringResource(R.string.comments_count_format, displayCommentCount),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFBFDBFE),
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (archivedCommentsCount > 0) {
+                                    Icon(
+                                        imageVector = Icons.Default.VerifiedUser,
+                                        contentDescription = null,
+                                        tint = StatusGreen,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Open on Instagram action
+                    IconButton(
+                        onClick = {
+                            val uri = Uri.parse("https://instagram.com/p/${liveRepost.originalShortcode}")
+                            val intent = Intent(Intent.ACTION_VIEW, uri)
+                            try {
+                                context.startActivity(intent)
+                            } catch (_: Exception) {
+                                Toast.makeText(context, context.getString(R.string.error_open_instagram), Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = stringResource(R.string.view_on_instagram),
+                            tint = Color(0xFF93C5FD),
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    if (!repost.caption.isNullOrBlank()) {
-                        Text(
-                            text = repost.caption,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.88f),
-                            lineHeight = 18.sp
-                        )
+                }
+
+                val cleanCaption = liveRepost.caption?.cleanDisplayText()
+                if (!cleanCaption.isNullOrBlank() || liveRepost.vanishedAt != null) {
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 130.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (liveRepost.vanishedAt != null) {
+                            Text(
+                                text = stringResource(
+                                    R.string.reposts_vanished_at_label,
+                                    dateFormatter.format(Date(liveRepost.vanishedAt))
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFFCA5A5),
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        if (!cleanCaption.isNullOrBlank()) {
+                            Text(
+                                text = cleanCaption,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.88f),
+                                lineHeight = 18.sp
+                            )
+                            TextButton(
+                                onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("Instagram Caption", cleanCaption))
+                                    Toast.makeText(context, context.getString(R.string.msg_caption_copied), Toast.LENGTH_SHORT).show()
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.align(Alignment.End)
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, tint = Color(0xFF93C5FD), modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.action_copy_caption),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF93C5FD)
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (showCommentsSheet) {
+        val syntheticPost = remember(liveRepost) {
+            PostEntity(
+                id = liveRepost.originalShortcode,
+                username = liveRepost.originalAuthorUsername.ifBlank { liveRepost.targetUsername },
+                caption = liveRepost.caption,
+                displayUrl = liveRepost.thumbnailUrl,
+                localPath = liveRepost.cacheLocalPath,
+                isVideo = liveRepost.isVideo,
+                likeCount = liveRepost.likeCount,
+                commentCount = liveRepost.commentCount,
+                postedAt = liveRepost.repostedAt,
+                mediaType = liveRepost.mediaType,
+                localThumbPath = liveRepost.cacheThumbPath,
+                isVanished = liveRepost.isVanished,
+                vanishedAt = liveRepost.vanishedAt
+            )
+        }
+        PostCommentsBottomSheet(
+            post = syntheticPost,
+            onDismiss = { showCommentsSheet = false }
+        )
     }
 }
 

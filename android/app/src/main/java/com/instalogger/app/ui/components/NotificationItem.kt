@@ -54,6 +54,7 @@ fun NotificationItem(
     onMarkRead: () -> Unit,
     onDelete: () -> Unit,
     onOpenTarget: (String, Int) -> Unit = { _, _ -> },
+    onOpenMedia: ((NotificationEntity) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -87,6 +88,10 @@ fun NotificationItem(
     }
     val showRichMediaCard = remember(notification.eventType, notification.mediaThumbnailPath, notification.mediaType) {
         isRichMediaEventType(notification.eventType)
+    }
+    val canDirectOpenMedia = remember(notification.eventType) {
+        val t = notification.eventType.lowercase(Locale.ROOT)
+        t in setOf("repost_added", "repost_vanished", "post_added", "post_vanished")
     }
 
     val isUnread = !notification.isRead
@@ -318,7 +323,15 @@ fun NotificationItem(
                         fontWeight = if (isUnread) FontWeight.Bold else FontWeight.SemiBold,
                         color = if (isUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
                         maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (canDirectOpenMedia && onOpenMedia != null) {
+                            Modifier.bouncyClickable(pressScale = 0.98f) {
+                                if (isUnread) onMarkRead()
+                                onOpenMedia(notification)
+                            }
+                        } else {
+                            Modifier
+                        }
                     )
 
                     if (showRichMediaCard) {
@@ -328,7 +341,13 @@ fun NotificationItem(
                             mediaType = notification.mediaType,
                             refId = notification.refId,
                             subtitleMeta = notification.subtitleMeta,
-                            detailMessage = localizedMessage
+                            detailMessage = localizedMessage,
+                            onMediaClick = if (canDirectOpenMedia && onOpenMedia != null) {
+                                {
+                                    if (isUnread) onMarkRead()
+                                    onOpenMedia(notification)
+                                }
+                            } else null
                         )
                     } else if (localizedMessage.isNotBlank()) {
                         VisualDiffTransitionBlock(
@@ -348,8 +367,11 @@ fun NotificationItem(
 private fun formatRelativeTimestamp(context: android.content.Context, timestamp: Long): String {
     val now = System.currentTimeMillis()
     val diffMs = (now - timestamp).coerceAtLeast(0L)
-    val clockStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(timestamp))
-    val dateStr = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(timestamp))
+    val activeLocale = com.instalogger.app.util.LanguageManager.getLocale(
+        com.instalogger.app.util.LanguageManager.currentLanguage.value
+    )
+    val clockStr = SimpleDateFormat("HH:mm", activeLocale).format(Date(timestamp))
+    val dateStr = SimpleDateFormat("dd.MM HH:mm", activeLocale).format(Date(timestamp))
 
     return when {
         diffMs < 60_000L -> "${com.instalogger.app.util.LanguageManager.getString(context, R.string.time_just_now)} · $clockStr"

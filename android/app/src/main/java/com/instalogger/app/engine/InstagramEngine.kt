@@ -4095,7 +4095,9 @@ class InstagramEngine(private val context: Context? = null) {
                                     try { onItemDiscovered.invoke(item) } catch (_: Exception) {}
                                 }
                             }
-                            return RepostScrapeResult(items = parsed, authoritative = true)
+                            // SSR HTML only contains the initial subset of reposts (never guaranteed complete pagination).
+                            // Never treat SSR alone as authoritative for marking older reposts vanished!
+                            return RepostScrapeResult(items = parsed, authoritative = false, hasMorePages = true)
                         }
                     }
                 }
@@ -4218,6 +4220,15 @@ class InstagramEngine(private val context: Context? = null) {
             else -> fallbackTs
         }
 
+        val likeCnt = media.get("like_count")?.takeIf { !it.isJsonNull }?.asInt
+            ?: media.getAsJsonObject("edge_media_preview_like")?.get("count")?.takeIf { !it.isJsonNull }?.asInt
+            ?: media.getAsJsonObject("edge_liked_by")?.get("count")?.takeIf { !it.isJsonNull }?.asInt
+            ?: 0
+        val commentCnt = media.get("comment_count")?.takeIf { !it.isJsonNull }?.asInt
+            ?: media.getAsJsonObject("edge_media_to_comment")?.get("count")?.takeIf { !it.isJsonNull }?.asInt
+            ?: media.getAsJsonObject("edge_media_to_parent_comment")?.get("count")?.takeIf { !it.isJsonNull }?.asInt
+            ?: 0
+
         return InstagramRepostItem(
             shortcode = sc,
             mediaId = mediaId,
@@ -4228,6 +4239,8 @@ class InstagramEngine(private val context: Context? = null) {
             caption = caption,
             thumbnailUrl = thumb,
             videoUrl = videoUrl,
+            likeCount = likeCnt.coerceAtLeast(0),
+            commentCount = commentCnt.coerceAtLeast(0),
             repostedAt = repostedAtMs
         )
     }

@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { RepostOpenResult, RepostRecord } from '../../types';
 import { api } from '../../api/client';
-import { useI18n } from '../../i18n';
+import { useI18n, getLocaleTag } from '../../i18n';
 import {
   X,
   ExternalLink,
@@ -65,7 +65,7 @@ export const RepostViewerModal: React.FC<RepostViewerModalProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const locale = language === 'az' ? 'az-AZ' : language === 'ru' ? 'ru-RU' : 'en-US';
+  const locale = getLocaleTag(language);
   const formatDate = (val?: number | string | null) => {
     if (val === null || val === undefined || val === '') return '';
     try {

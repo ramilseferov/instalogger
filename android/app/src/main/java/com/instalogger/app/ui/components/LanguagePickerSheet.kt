@@ -89,7 +89,7 @@ fun LanguagePickerBottomSheet(
     onSelectLanguage: (String) -> Unit,
     onDismissRequest: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberLockedModalBottomSheetState()
     val haptic = LocalHapticFeedback.current
     var searchQuery by remember { mutableStateOf("") }
 
@@ -133,6 +133,7 @@ fun LanguagePickerBottomSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .blockSheetScrollDismiss()
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 16.dp),

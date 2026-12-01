@@ -38,67 +38,54 @@ pub struct ProfileSnapshot {
 }
 
 pub fn format_notification(lang: &str, event: &str, username: &str, detail: &str) -> (String, String) {
-    match (lang, event) {
-        ("en", "account_opened") => (
-            format!("@{} is now public", username),
-            "Account switched from private to public. Archiving started.".to_string(),
-        ),
-        ("ru", "account_opened") => (
-            format!("@{} стал открытым", username),
-            "Аккаунт перешел из закрытого в открытый. Архивация запущена.".to_string(),
-        ),
-        (_, "account_opened") => (
-            format!("@{} açıq oldu", username),
-            "Hesab gizlidən açıq statusa keçdi. Arxivləşdirmə başladıldı.".to_string(),
-        ),
-        ("en", "account_closed") => (
-            format!("@{} is now private", username),
-            "Account switched to private. Existing archive remains preserved.".to_string(),
-        ),
-        ("ru", "account_closed") => (
-            format!("@{} стал закрытым", username),
-            "Аккаунт перешел в закрытый режим. Архив сохранен.".to_string(),
-        ),
-        (_, "account_closed") => (
-            format!("@{} gizli oldu", username),
-            "Hesab gizli statusa keçdi. Mövcud arxiv qorunur.".to_string(),
-        ),
-        ("en", "avatar_change") => (
-            format!("@{} updated profile photo", username),
-            "New profile photo archived locally.".to_string(),
-        ),
-        ("ru", "avatar_change") => (
-            format!("@{} обновил фото профиля", username),
-            "Новое фото профиля сохранено в архив.".to_string(),
-        ),
-        (_, "avatar_change") => (
-            format!("@{} profil şəklini yenilədi", username),
-            "Yeni profil şəkli lokal arxivə saxlanıldı.".to_string(),
-        ),
-        ("en", "followers_change") => (
-            format!("@{} followers changed ({})", username, detail),
-            "Follower count update recorded.".to_string(),
-        ),
-        ("ru", "followers_change") => (
-            format!("@{} подписчики изменились ({})", username, detail),
-            "Изменение числа подписчиков зафиксировано.".to_string(),
-        ),
-        (_, "followers_change") => (
-            format!("@{} izləyici sayı dəyişdi ({})", username, detail),
-            "İzləyici dəyişikliyi qeydə alındı.".to_string(),
-        ),
-        ("en", "post_vanished") => (
-            format!("@{} deleted a post", username),
-            detail.to_string(),
-        ),
-        ("ru", "post_vanished") => (
-            format!("@{} удалил публикацию", username),
-            detail.to_string(),
-        ),
-        (_, "post_vanished") => (
-            format!("@{} paylaşım sildi", username),
-            detail.to_string(),
-        ),
+    let norm = lang.trim().to_lowercase();
+    let code = norm.split(['-', '_']).next().unwrap_or("az");
+    match (code, event) {
+        ("en", "account_opened") => (format!("@{} is now public", username), "Account switched from private to public. Archiving started.".to_string()),
+        ("ru", "account_opened") => (format!("@{} стал открытым", username), "Аккаунт перешел из закрытого в открытый. Архивация запущена.".to_string()),
+        ("tr", "account_opened") => (format!("@{} artık herkese açık", username), "Hesap gizliden herkese açık duruma geçti. Arşivleme başlatıldı.".to_string()),
+        ("es", "account_opened") => (format!("@{} ahora es pública", username), "La cuenta pasó de privada a pública. Se inició el archivado.".to_string()),
+        ("zh", "account_opened") => (format!("@{} 已转为公开账户", username), "账户已从私密切换为公开，已开始归档。".to_string()),
+        ("de", "account_opened") => (format!("@{} ist jetzt öffentlich", username), "Konto von privat auf öffentlich gewechselt. Archivierung gestartet.".to_string()),
+        ("fr", "account_opened") => (format!("@{} est maintenant public", username), "Le compte est passé de privé à public. Archivage démarré.".to_string()),
+        (_, "account_opened") => (format!("@{} açıq oldu", username), "Hesab gizlidən açıq statusa keçdi. Arxivləşdirmə başladıldı.".to_string()),
+
+        ("en", "account_closed") => (format!("@{} is now private", username), "Account switched to private. Existing archive remains preserved.".to_string()),
+        ("ru", "account_closed") => (format!("@{} стал закрытым", username), "Аккаунт перешел в закрытый режим. Архив сохранен.".to_string()),
+        ("tr", "account_closed") => (format!("@{} artık gizli", username), "Hesap gizli duruma geçti. Mevcut arşiv korunuyor.".to_string()),
+        ("es", "account_closed") => (format!("@{} ahora es privada", username), "La cuenta cambió a privada. El archivo existente se conserva.".to_string()),
+        ("zh", "account_closed") => (format!("@{} 已转为私密账户", username), "账户已切换为私密，现有归档已保留。".to_string()),
+        ("de", "account_closed") => (format!("@{} ist jetzt privat", username), "Konto ist nun privat. Bestehendes Archiv bleibt erhalten.".to_string()),
+        ("fr", "account_closed") => (format!("@{} est maintenant privé", username), "Le compte est passé en privé. L'archive existante est conservée.".to_string()),
+        (_, "account_closed") => (format!("@{} gizli oldu", username), "Hesab gizli statusa keçdi. Mövcud arxiv qorunur.".to_string()),
+
+        ("en", "avatar_change") => (format!("@{} updated profile photo", username), "New profile photo archived locally.".to_string()),
+        ("ru", "avatar_change") => (format!("@{} обновил фото профиля", username), "Новое фото профиля сохранено в архив.".to_string()),
+        ("tr", "avatar_change") => (format!("@{} profil fotoğrafını güncelledi", username), "Yeni profil fotoğrafı yerel arşive kaydedildi.".to_string()),
+        ("es", "avatar_change") => (format!("@{} actualizó su foto de perfil", username), "Nueva foto de perfil archivada localmente.".to_string()),
+        ("zh", "avatar_change") => (format!("@{} 更新了头像", username), "新头像已本地归档。".to_string()),
+        ("de", "avatar_change") => (format!("@{} hat das Profilbild geändert", username), "Neues Profilbild lokal archiviert.".to_string()),
+        ("fr", "avatar_change") => (format!("@{} a changé sa photo de profil", username), "Nouvelle photo de profil archivée localement.".to_string()),
+        (_, "avatar_change") => (format!("@{} profil şəklini yenilədi", username), "Yeni profil şəkli lokal arxivə saxlanıldı.".to_string()),
+
+        ("en", "followers_change") => (format!("@{} followers changed ({})", username, detail), "Follower count update recorded.".to_string()),
+        ("ru", "followers_change") => (format!("@{} подписчики изменились ({})", username, detail), "Изменение числа подписчиков зафиксировано.".to_string()),
+        ("tr", "followers_change") => (format!("@{} takipçi sayısı değişti ({})", username, detail), "Takipçi değişikliği kaydedildi.".to_string()),
+        ("es", "followers_change") => (format!("@{} seguidores cambiaron ({})", username, detail), "Actualización de seguidores registrada.".to_string()),
+        ("zh", "followers_change") => (format!("@{} 粉丝数变化 ({})", username, detail), "已记录粉丝数变化。".to_string()),
+        ("de", "followers_change") => (format!("@{} Follower geändert ({})", username, detail), "Änderung der Followerzahl erfasst.".to_string()),
+        ("fr", "followers_change") => (format!("@{} abonnés modifiés ({})", username, detail), "Variation du nombre d'abonnés enregistrée.".to_string()),
+        (_, "followers_change") => (format!("@{} izləyici sayı dəyişdi ({})", username, detail), "İzləyici dəyişikliyi qeydə alındı.".to_string()),
+
+        ("en", "post_vanished") => (format!("@{} deleted a post", username), detail.to_string()),
+        ("ru", "post_vanished") => (format!("@{} удалил публикацию", username), detail.to_string()),
+        ("tr", "post_vanished") => (format!("@{} bir gönderiyi sildi", username), detail.to_string()),
+        ("es", "post_vanished") => (format!("@{} eliminó una publicación", username), detail.to_string()),
+        ("zh", "post_vanished") => (format!("@{} 删除了一条帖子", username), detail.to_string()),
+        ("de", "post_vanished") => (format!("@{} hat einen Beitrag gelöscht", username), detail.to_string()),
+        ("fr", "post_vanished") => (format!("@{} a supprimé une publication", username), detail.to_string()),
+        (_, "post_vanished") => (format!("@{} paylaşım sildi", username), detail.to_string()),
+
         ("en", "repost_added") => (
             format!("@{} shared a repost", username),
             if detail.is_empty() { "New repost indexed.".to_string() } else { format!("Reposted from {} — saved to repost index.", detail) },
@@ -107,10 +94,31 @@ pub fn format_notification(lang: &str, event: &str, username: &str, detail: &str
             format!("@{} сделал(а) репост", username),
             if detail.is_empty() { "Новый репост проиндексирован.".to_string() } else { format!("Репост от {} добавлен в архив репостов.", detail) },
         ),
+        ("tr", "repost_added") => (
+            format!("@{} yeni repost paylaştı", username),
+            if detail.is_empty() { "Yeni repost dizine eklendi.".to_string() } else { format!("{} gönderisi repost listesine eklendi.", detail) },
+        ),
+        ("es", "repost_added") => (
+            format!("@{} compartió un repost", username),
+            if detail.is_empty() { "Nuevo repost indexado.".to_string() } else { format!("Repost de {} guardado en el índice.", detail) },
+        ),
+        ("zh", "repost_added") => (
+            format!("@{} 转发了新内容", username),
+            if detail.is_empty() { "已索引新的转发。".to_string() } else { format!("来自 {} 的转发已记录。", detail) },
+        ),
+        ("de", "repost_added") => (
+            format!("@{} hat einen Repost geteilt", username),
+            if detail.is_empty() { "Neuer Repost indiziert.".to_string() } else { format!("Repost von {} im Index gespeichert.", detail) },
+        ),
+        ("fr", "repost_added") => (
+            format!("@{} a partagé un repost", username),
+            if detail.is_empty() { "Nouveau repost indexé.".to_string() } else { format!("Repost de {} ajouté à l'index.", detail) },
+        ),
         (_, "repost_added") => (
             format!("@{} yeni repost paylaşdı", username),
             if detail.is_empty() { "Yeni repost siyahıya əlavə olundu.".to_string() } else { format!("{} paylaşımı repost siyahısına əlavə olundu.", detail) },
         ),
+
         ("en", "repost_vanished") => (
             format!("@{} removed a repost", username),
             if detail.is_empty() { "A repost was taken back and kept in history.".to_string() } else { format!("Repost from {} was taken back. Preserved in history.", detail) },
@@ -119,118 +127,111 @@ pub fn format_notification(lang: &str, event: &str, username: &str, detail: &str
             format!("@{} удалил(а) репост", username),
             if detail.is_empty() { "Репост был снят и сохранён в истории.".to_string() } else { format!("Репост от {} снят с профиля. Запись сохранена.", detail) },
         ),
+        ("tr", "repost_vanished") => (
+            format!("@{} repostu geri aldı", username),
+            if detail.is_empty() { "Repost profilden kaldırıldı ve geçmişte saklandı.".to_string() } else { format!("{} repostu kaldırıldı. Geçmişte korunuyor.", detail) },
+        ),
+        ("es", "repost_vanished") => (
+            format!("@{} eliminó un repost", username),
+            if detail.is_empty() { "Se retiró un repost y se conservó en el historial.".to_string() } else { format!("El repost de {} fue retirado. Conservado en el historial.", detail) },
+        ),
+        ("zh", "repost_vanished") => (
+            format!("@{} 取消了一条转发", username),
+            if detail.is_empty() { "转发已移除并保留在历史记录中。".to_string() } else { format!("来自 {} 的转发已移除，已保留记录。", detail) },
+        ),
+        ("de", "repost_vanished") => (
+            format!("@{} hat einen Repost entfernt", username),
+            if detail.is_empty() { "Ein Repost wurde entfernt und im Verlauf gesichert.".to_string() } else { format!("Repost von {} entfernt. Im Verlauf erhalten.", detail) },
+        ),
+        ("fr", "repost_vanished") => (
+            format!("@{} a retiré un repost", username),
+            if detail.is_empty() { "Un repost a été retiré et conservé dans l'historique.".to_string() } else { format!("Le repost de {} a été retiré. Conservé dans l'historique.", detail) },
+        ),
         (_, "repost_vanished") => (
             format!("@{} repostu geri götürdü", username),
             if detail.is_empty() { "Repost profildən silindi və tarixçədə saxlanıldı.".to_string() } else { format!("{} repostu profildən silindi. Tarixçədə qorunub saxlanıldı.", detail) },
         ),
-        ("en", "follower_gained") => (
-            format!("@{} gained follower @{}", username, detail),
-            "New follower detected.".to_string(),
-        ),
-        ("ru", "follower_gained") => (
-            format!("Новый подписчик @{}: @{}", username, detail),
-            "Зафиксирован новый подписчик.".to_string(),
-        ),
-        (_, "follower_gained") => (
-            format!("@{} yeni izləyici: @{}", username, detail),
-            "Yeni izləyici qeydə alındı.".to_string(),
-        ),
-        ("en", "follower_lost") => (
-            format!("@{} lost follower @{}", username, detail),
-            "User unfollowed this profile.".to_string(),
-        ),
-        ("ru", "follower_lost") => (
-            format!("Отписка от @{}: @{}", username, detail),
-            "Пользователь отписался от профиля.".to_string(),
-        ),
-        (_, "follower_lost") => (
-            format!("@{} izləyici itirdi: @{}", username, detail),
-            "İstifadəçi izləmədən çıxdı.".to_string(),
-        ),
-        ("en", "following_gained") => (
-            format!("@{} followed @{}", username, detail),
-            "Profile started following a new account.".to_string(),
-        ),
-        ("ru", "following_gained") => (
-            format!("@{} подписался на @{}", username, detail),
-            "Добавлена новая подписка.".to_string(),
-        ),
-        (_, "following_gained") => (
-            format!("@{} izləməyə başladı: @{}", username, detail),
-            "Yeni izlənilən hesab qeydə alındı.".to_string(),
-        ),
-        ("en", "following_lost") => (
-            format!("@{} unfollowed @{}", username, detail),
-            "Profile stopped following an account.".to_string(),
-        ),
-        ("ru", "following_lost") => (
-            format!("@{} отписался от @{}", username, detail),
-            "Подписка удалена.".to_string(),
-        ),
-        (_, "following_lost") => (
-            format!("@{} izləmədən çıxardı: @{}", username, detail),
-            "İzlənilən hesab çıxarıldı.".to_string(),
-        ),
-        ("en", "story_added") => (
-            format!("@{} posted a new story", username),
-            if detail.is_empty() { "New story archived locally.".to_string() } else { detail.to_string() },
-        ),
-        ("ru", "story_added") => (
-            format!("@{} опубликовал историю", username),
-            if detail.is_empty() { "Новая история сохранена в архив.".to_string() } else { detail.to_string() },
-        ),
-        (_, "story_added") => (
-            format!("@{} yeni hekayə paylaşdı", username),
-            if detail.is_empty() { "Yeni hekayə avtomatik arxivləşdirildi.".to_string() } else { detail.to_string() },
-        ),
-        ("en", "story_vanished") => (
-            format!("@{} deleted a story", username),
-            if detail.is_empty() { "Story was deleted before 24h expiry. Archive preserved.".to_string() } else { detail.to_string() },
-        ),
-        ("ru", "story_vanished") => (
-            format!("@{} удалил историю", username),
-            if detail.is_empty() { "История удалена до истечения 24ч. Архив сохранен.".to_string() } else { detail.to_string() },
-        ),
-        (_, "story_vanished") => (
-            format!("@{} hekayəni sildi", username),
-            if detail.is_empty() { "Hekayə 24 saat dolmadan silindi. Arxiv qorunur.".to_string() } else { detail.to_string() },
-        ),
-        ("en", "highlight_added") => (
-            format!("@{} added highlight {}", username, detail),
-            "Highlight cover and media archived locally.".to_string(),
-        ),
-        ("ru", "highlight_added") => (
-            format!("@{} добавил актуальное {}", username, detail),
-            "Актуальное сохранено в локальный архив.".to_string(),
-        ),
-        (_, "highlight_added") => (
-            format!("@{} yeni highlight əlavə etdi: {}", username, detail),
-            "Highlight və daxilindəki hekayələr arxivləşdirildi.".to_string(),
-        ),
-        ("en", "highlight_vanished") => (
-            format!("@{} removed highlight {}", username, detail),
-            "Archived highlight copy remains preserved locally.".to_string(),
-        ),
-        ("ru", "highlight_vanished") => (
-            format!("@{} удалил актуальное {}", username, detail),
-            "Архивная копия актуального сохранена.".to_string(),
-        ),
-        (_, "highlight_vanished") => (
-            format!("@{} highlight sildi: {}", username, detail),
-            "Silinmiş highlight nüsxəsi arxivdə qorunur.".to_string(),
-        ),
-        ("en", "post_count_change") => (
-            format!("@{} posts changed ({})", username, detail),
-            "Timeline post count updated.".to_string(),
-        ),
-        ("ru", "post_count_change") => (
-            format!("@{} публикации изменились ({})", username, detail),
-            "Количество публикаций обновлено.".to_string(),
-        ),
-        (_, _) => (
-            format!("@{} paylaşım sayı dəyişdi ({})", username, detail),
-            "Profil paylaşım sayı yeniləndi.".to_string(),
-        ),
+
+        ("en", "follower_gained") => (format!("@{} gained follower @{}", username, detail), "New follower detected.".to_string()),
+        ("ru", "follower_gained") => (format!("Новый подписчик @{}: @{}", username, detail), "Зафиксирован новый подписчик.".to_string()),
+        ("tr", "follower_gained") => (format!("@{} yeni takipçi: @{}", username, detail), "Yeni takipçi tespit edildi.".to_string()),
+        ("es", "follower_gained") => (format!("@{} ganó seguidor @{}", username, detail), "Nuevo seguidor detectado.".to_string()),
+        ("zh", "follower_gained") => (format!("@{} 新增粉丝 @{}", username, detail), "检测到新粉丝。".to_string()),
+        ("de", "follower_gained") => (format!("@{} neuer Follower @{}", username, detail), "Neuer Follower erkannt.".to_string()),
+        ("fr", "follower_gained") => (format!("@{} nouvel abonné @{}", username, detail), "Nouvel abonné détecté.".to_string()),
+        (_, "follower_gained") => (format!("@{} yeni izləyici: @{}", username, detail), "Yeni izləyici qeydə alındı.".to_string()),
+
+        ("en", "follower_lost") => (format!("@{} lost follower @{}", username, detail), "User unfollowed this profile.".to_string()),
+        ("ru", "follower_lost") => (format!("Отписка от @{}: @{}", username, detail), "Пользователь отписался от профиля.".to_string()),
+        ("tr", "follower_lost") => (format!("@{} takipçi kaybetti: @{}", username, detail), "Kullanıcı takipten çıktı.".to_string()),
+        ("es", "follower_lost") => (format!("@{} perdió seguidor @{}", username, detail), "El usuario dejó de seguir este perfil.".to_string()),
+        ("zh", "follower_lost") => (format!("@{} 流失粉丝 @{}", username, detail), "该用户已取消关注。".to_string()),
+        ("de", "follower_lost") => (format!("@{} verlor Follower @{}", username, detail), "Nutzer folgt diesem Profil nicht mehr.".to_string()),
+        ("fr", "follower_lost") => (format!("@{} a perdu l'abonné @{}", username, detail), "Cet utilisateur s'est désabonné.".to_string()),
+        (_, "follower_lost") => (format!("@{} izləyici itirdi: @{}", username, detail), "İstifadəçi izləmədən çıxdı.".to_string()),
+
+        ("en", "following_gained") => (format!("@{} followed @{}", username, detail), "Profile started following a new account.".to_string()),
+        ("ru", "following_gained") => (format!("@{} подписался на @{}", username, detail), "Добавлена новая подписка.".to_string()),
+        ("tr", "following_gained") => (format!("@{} takip etmeye başladı: @{}", username, detail), "Yeni takip edilen hesap kaydedildi.".to_string()),
+        ("es", "following_gained") => (format!("@{} empezó a seguir a @{}", username, detail), "El perfil siguió una nueva cuenta.".to_string()),
+        ("zh", "following_gained") => (format!("@{} 关注了 @{}", username, detail), "已记录新的关注账户。".to_string()),
+        ("de", "following_gained") => (format!("@{} folgt jetzt @{}", username, detail), "Neues abonniertes Konto erfasst.".to_string()),
+        ("fr", "following_gained") => (format!("@{} suit désormais @{}", username, detail), "Nouvel abonnement détecté.".to_string()),
+        (_, "following_gained") => (format!("@{} izləməyə başladı: @{}", username, detail), "Yeni izlənilən hesab qeydə alındı.".to_string()),
+
+        ("en", "following_lost") => (format!("@{} unfollowed @{}", username, detail), "Profile stopped following an account.".to_string()),
+        ("ru", "following_lost") => (format!("@{} отписался от @{}", username, detail), "Подписка удалена.".to_string()),
+        ("tr", "following_lost") => (format!("@{} takipten çıkardı: @{}", username, detail), "Takip edilen hesap çıkarıldı.".to_string()),
+        ("es", "following_lost") => (format!("@{} dejó de seguir a @{}", username, detail), "El perfil dejó de seguir una cuenta.".to_string()),
+        ("zh", "following_lost") => (format!("@{} 取消关注了 @{}", username, detail), "已移除关注账户。".to_string()),
+        ("de", "following_lost") => (format!("@{} entfolgte @{}", username, detail), "Konto wird nicht mehr abonniert.".to_string()),
+        ("fr", "following_lost") => (format!("@{} ne suit plus @{}", username, detail), "Abonnement retiré.".to_string()),
+        (_, "following_lost") => (format!("@{} izləmədən çıxardı: @{}", username, detail), "İzlənilən hesab çıxarıldı.".to_string()),
+
+        ("en", "story_added") => (format!("@{} posted a new story", username), if detail.is_empty() { "New story archived locally.".to_string() } else { detail.to_string() }),
+        ("ru", "story_added") => (format!("@{} опубликовал историю", username), if detail.is_empty() { "Новая история сохранена в архив.".to_string() } else { detail.to_string() }),
+        ("tr", "story_added") => (format!("@{} yeni hikaye paylaştı", username), if detail.is_empty() { "Yeni hikaye otomatik arşivlendi.".to_string() } else { detail.to_string() }),
+        ("es", "story_added") => (format!("@{} publicó una nueva historia", username), if detail.is_empty() { "Nueva historia archivada localmente.".to_string() } else { detail.to_string() }),
+        ("zh", "story_added") => (format!("@{} 发布了新快拍", username), if detail.is_empty() { "新快拍已自动本地归档。".to_string() } else { detail.to_string() }),
+        ("de", "story_added") => (format!("@{} hat eine neue Story gepostet", username), if detail.is_empty() { "Neue Story lokal archiviert.".to_string() } else { detail.to_string() }),
+        ("fr", "story_added") => (format!("@{} a publié une nouvelle story", username), if detail.is_empty() { "Nouvelle story archivée localement.".to_string() } else { detail.to_string() }),
+        (_, "story_added") => (format!("@{} yeni hekayə paylaşdı", username), if detail.is_empty() { "Yeni hekayə avtomatik arxivləşdirildi.".to_string() } else { detail.to_string() }),
+
+        ("en", "story_vanished") => (format!("@{} deleted a story", username), if detail.is_empty() { "Story was deleted before 24h expiry. Archive preserved.".to_string() } else { detail.to_string() }),
+        ("ru", "story_vanished") => (format!("@{} удалил историю", username), if detail.is_empty() { "История удалена до истечения 24ч. Архив сохранен.".to_string() } else { detail.to_string() }),
+        ("tr", "story_vanished") => (format!("@{} hikayeyi sildi", username), if detail.is_empty() { "Hikaye 24 saat dolmadan silindi. Arşiv korunuyor.".to_string() } else { detail.to_string() }),
+        ("es", "story_vanished") => (format!("@{} eliminó una historia", username), if detail.is_empty() { "Historia eliminada antes de 24h. Archivo conservado.".to_string() } else { detail.to_string() }),
+        ("zh", "story_vanished") => (format!("@{} 删除了快拍", username), if detail.is_empty() { "快拍在24小时前被删除，归档已保留。".to_string() } else { detail.to_string() }),
+        ("de", "story_vanished") => (format!("@{} hat eine Story gelöscht", username), if detail.is_empty() { "Story vor Ablauf von 24h gelöscht. Archiv erhalten.".to_string() } else { detail.to_string() }),
+        ("fr", "story_vanished") => (format!("@{} a supprimé une story", username), if detail.is_empty() { "Story supprimée avant 24h. Archive conservée.".to_string() } else { detail.to_string() }),
+        (_, "story_vanished") => (format!("@{} hekayəni sildi", username), if detail.is_empty() { "Hekayə 24 saat dolmadan silindi. Arxiv qorunur.".to_string() } else { detail.to_string() }),
+
+        ("en", "highlight_added") => (format!("@{} added highlight {}", username, detail), "Highlight cover and media archived locally.".to_string()),
+        ("ru", "highlight_added") => (format!("@{} добавил актуальное {}", username, detail), "Актуальное сохранено в локальный архив.".to_string()),
+        ("tr", "highlight_added") => (format!("@{} yeni öne çıkan ekledi: {}", username, detail), "Öne çıkan ve içindeki hikayeler arşivlendi.".to_string()),
+        ("es", "highlight_added") => (format!("@{} añadió destacada {}", username, detail), "Portada y contenido archivados localmente.".to_string()),
+        ("zh", "highlight_added") => (format!("@{} 添加了精选集 {}", username, detail), "精选集封面与内容已本地归档。".to_string()),
+        ("de", "highlight_added") => (format!("@{} fügte Highlight {} hinzu", username, detail), "Highlight-Cover und Medien lokal archiviert.".to_string()),
+        ("fr", "highlight_added") => (format!("@{} a ajouté à la une {}", username, detail), "Couverture et médias archivés localement.".to_string()),
+        (_, "highlight_added") => (format!("@{} yeni highlight əlavə etdi: {}", username, detail), "Highlight və daxilindəki hekayələr arxivləşdirildi.".to_string()),
+
+        ("en", "highlight_vanished") => (format!("@{} removed highlight {}", username, detail), "Archived highlight copy remains preserved locally.".to_string()),
+        ("ru", "highlight_vanished") => (format!("@{} удалил актуальное {}", username, detail), "Архивная копия актуального сохранена.".to_string()),
+        ("tr", "highlight_vanished") => (format!("@{} öne çıkanı sildi: {}", username, detail), "Silinen öne çıkan kopyası arşivde korunuyor.".to_string()),
+        ("es", "highlight_vanished") => (format!("@{} eliminó destacada {}", username, detail), "La copia archivada se conserva localmente.".to_string()),
+        ("zh", "highlight_vanished") => (format!("@{} 删除了精选集 {}", username, detail), "本地归档副本已保留。".to_string()),
+        ("de", "highlight_vanished") => (format!("@{} entfernte Highlight {}", username, detail), "Archivierte Kopie bleibt lokal erhalten.".to_string()),
+        ("fr", "highlight_vanished") => (format!("@{} a supprimé à la une {}", username, detail), "La copie archivée reste conservée localement.".to_string()),
+        (_, "highlight_vanished") => (format!("@{} highlight sildi: {}", username, detail), "Silinmiş highlight nüsxəsi arxivdə qorunur.".to_string()),
+
+        ("en", "post_count_change") => (format!("@{} posts changed ({})", username, detail), "Timeline post count updated.".to_string()),
+        ("ru", "post_count_change") => (format!("@{} публикации изменились ({})", username, detail), "Количество публикаций обновлено.".to_string()),
+        ("tr", "post_count_change") => (format!("@{} gönderi sayısı değişti ({})", username, detail), "Profil gönderi sayısı güncellendi.".to_string()),
+        ("es", "post_count_change") => (format!("@{} publicaciones cambiaron ({})", username, detail), "Número de publicaciones actualizado.".to_string()),
+        ("zh", "post_count_change") => (format!("@{} 帖子数变化 ({})", username, detail), "主页帖子数已更新。".to_string()),
+        ("de", "post_count_change") => (format!("@{} Beiträge geändert ({})", username, detail), "Beitragsanzahl aktualisiert.".to_string()),
+        ("fr", "post_count_change") => (format!("@{} publications modifiées ({})", username, detail), "Nombre de publications mis à jour.".to_string()),
+        (_, _) => (format!("@{} paylaşım sayı dəyişdi ({})", username, detail), "Profil paylaşım sayı yeniləndi.".to_string()),
     }
 }
 
@@ -341,6 +342,7 @@ pub struct Scheduler {
     pub worker: Arc<WorkerBridge>,
     pub downloads: Arc<DownloadManager>,
     pub events_tx: broadcast::Sender<String>,
+    pub repost_miss_streaks: Arc<std::sync::Mutex<std::collections::HashMap<String, u32>>>,
 }
 
 impl Scheduler {
@@ -358,6 +360,7 @@ impl Scheduler {
                 worker,
                 downloads,
                 events_tx: tx,
+                repost_miss_streaks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             },
             rx,
         )
@@ -1201,6 +1204,9 @@ impl Scheduler {
                 cache_size_bytes: prev.map(|p| p.cache_size_bytes).unwrap_or(0),
                 last_accessed_at: prev.and_then(|p| p.last_accessed_at),
             };
+            if let Ok(mut streaks) = self.repost_miss_streaks.lock() {
+                streaks.remove(&rid);
+            }
             let _ = self.db.upsert_repost(&record);
 
             if (is_new && had_baseline) || was_vanished {
@@ -1225,10 +1231,45 @@ impl Scheduler {
             }
         }
 
-        // Authoritative vanished detection: retain record with is_vanished=1 + notify
-        if fetched.authoritative && had_baseline {
-            for (rid, prev) in &existing_map {
-                if !prev.is_vanished && !seen_ids.contains(rid) {
+        // Hardened authoritative vanished detection:
+        // Requires authoritative + no more pages + below fetch cap + non-empty or confirmed empty +
+        // mass-drop guard + 3 consecutive authoritative misses before firing vanished alert.
+        let can_evaluate_vanished = fetched.authoritative
+            && !fetched.has_more_pages
+            && had_baseline
+            && fetched.items.len() < 60
+            && (!seen_ids.is_empty() || fetched.confirmed_empty);
+
+        if can_evaluate_vanished {
+            let active_existing: Vec<(&String, &crate::models::RepostRecord)> = existing_map
+                .iter()
+                .filter(|(_, p)| !p.is_vanished)
+                .collect();
+            let missing_candidates: Vec<(&String, &crate::models::RepostRecord)> = active_existing
+                .iter()
+                .copied()
+                .filter(|(rid, _)| !seen_ids.contains(*rid))
+                .collect();
+
+            let is_mass_drop_anomaly = active_existing.len() >= 3
+                && missing_candidates.len() * 2 > active_existing.len()
+                && !fetched.confirmed_empty;
+
+            if !is_mass_drop_anomaly {
+                let mut confirmed_vanished: Vec<(&String, &crate::models::RepostRecord)> = Vec::new();
+                if let Ok(mut streaks) = self.repost_miss_streaks.lock() {
+                    for (rid, prev) in missing_candidates {
+                        let next_streak = streaks.get(rid).copied().unwrap_or(0) + 1;
+                        if next_streak >= 3 {
+                            streaks.remove(rid);
+                            confirmed_vanished.push((rid, prev));
+                        } else {
+                            streaks.insert(rid.clone(), next_streak);
+                        }
+                    }
+                }
+
+                for (rid, prev) in confirmed_vanished {
                     let _ = self.db.mark_repost_vanished(rid, now_ts);
                     let author_label = if !prev.original_author_username.is_empty() {
                         format!("@{}", prev.original_author_username)

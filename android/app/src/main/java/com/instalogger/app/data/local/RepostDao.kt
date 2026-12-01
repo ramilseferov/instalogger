@@ -20,8 +20,34 @@ interface RepostDao {
     @Query("SELECT * FROM target_reposts WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): RepostEntity?
 
+    @Query("SELECT * FROM target_reposts WHERE id = :id LIMIT 1")
+    fun getByIdFlow(id: String): Flow<RepostEntity?>
+
+    @Query("SELECT * FROM target_reposts WHERE originalShortcode = :shortcode ORDER BY isVanished ASC, lastSeenAt DESC LIMIT 1")
+    suspend fun findByShortcode(shortcode: String): RepostEntity?
+
     @Query("SELECT * FROM target_reposts WHERE originalShortcode = :shortcode AND cacheLocalPath IS NOT NULL LIMIT 1")
     suspend fun findCachedByShortcode(shortcode: String): RepostEntity?
+
+    @Query(
+        """
+        UPDATE target_reposts
+        SET likeCount = CASE WHEN :likeCount > 0 THEN :likeCount ELSE likeCount END,
+            commentCount = CASE WHEN :commentCount > 0 THEN :commentCount ELSE commentCount END,
+            caption = CASE WHEN :caption IS NOT NULL AND :caption != '' THEN :caption ELSE caption END,
+            originalAuthorUsername = CASE WHEN :authorUsername != '' AND originalAuthorUsername = '' THEN :authorUsername ELSE originalAuthorUsername END,
+            videoUrl = COALESCE(:videoUrl, videoUrl)
+        WHERE id = :id
+        """
+    )
+    suspend fun updateEngagementMetadata(
+        id: String,
+        likeCount: Int,
+        commentCount: Int,
+        caption: String?,
+        authorUsername: String,
+        videoUrl: String?
+    )
 
     @Query("SELECT COUNT(*) FROM target_reposts WHERE targetUsername = :username")
     suspend fun getTotalCountForUser(username: String): Int

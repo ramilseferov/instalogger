@@ -920,9 +920,10 @@ pub async fn import_backup(
                 settings_applied += 1;
             }
             if let Some(v) = s.get("notification_language").and_then(|x| x.as_str()) {
-                let norm = match v.trim().to_lowercase().as_str() {
-                    "en" => "en",
-                    "ru" => "ru",
+                let primary = v.trim().to_lowercase();
+                let primary = primary.split(['-', '_']).next().unwrap_or("az");
+                let norm = match primary {
+                    "az" | "tr" | "en" | "ru" | "es" | "zh" | "de" | "fr" => primary,
                     _ => "az",
                 };
                 let _ = state.db.set_setting("notification_language", norm);

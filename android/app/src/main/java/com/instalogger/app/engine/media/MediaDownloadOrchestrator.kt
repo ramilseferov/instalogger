@@ -191,21 +191,37 @@ class MediaDownloadOrchestrator(
 
     private class PausedSignalException : CancellationException("Download paused by user")
 
-    // Resumes any unarchived/pending/failed posts in Room DB for a given user.
-    suspend fun enqueuePendingForUser(username: String): Int {
-        if (isAutoQueueSuppressed()) return 0
+    // Resumes any unarchived/pending/failed active posts in Room DB for a given user.
+    // When userInitiated = true, overrides auto-queue suppression, wifi/video skips, and paused/cancelled states
+    // so every remaining unarchived post immediately enters the visible Downloads queue.
+    suspend fun enqueuePendingForUser(username: String, userInitiated: Boolean = false): Int {
+        if (!userInitiated && isAutoQueueSuppressed()) return 0
         val cleanUser = username.trim().trimStart('@').lowercase()
         val posts = database.postDao().getPostsListForUser(cleanUser)
         val missing = posts.filter { post ->
-            if (userCancelledPostIds.contains(post.id) || pausedPostIds.contains(post.id)) return@filter false
-            if (post.downloadStatus == "cancelled" || post.downloadStatus == "paused") return@filter false
+            if (post.isVanished) return@filter false
+            if (!userInitiated) {
+                if (userCancelledPostIds.contains(post.id) || pausedPostIds.contains(post.id)) return@filter false
+                if (post.downloadStatus == "cancelled" || post.downloadStatus == "paused") return@filter false
+            }
             val fileOk = !post.localPath.isNullOrBlank() &&
                 File(post.localPath).exists() &&
                 File(post.localPath).length() > 0L
             !fileOk || post.downloadStatus != "complete"
         }
         if (missing.isEmpty()) return 0
-        enqueueBatch(cleanUser, missing.map { it to emptyList() })
+        if (userInitiated) {
+            for (post in missing) {
+                enqueuePost(
+                    post = post,
+                    slideHints = emptyList(),
+                    userInitiated = true,
+                    forceRedownload = false
+                )
+            }
+        } else {
+            enqueueBatch(cleanUser, missing.map { it to emptyList() })
+        }
         return missing.size
     }
 
@@ -224,6 +240,7 @@ class MediaDownloadOrchestrator(
 
         for ((post, slideHints) in items) {
             if (isAutoQueueSuppressed()) break
+            if (post.isVanished) continue
             if (userCancelledPostIds.contains(post.id) || pausedPostIds.contains(post.id)) continue
             if (post.downloadStatus == "cancelled" || post.downloadStatus == "paused") continue
 
