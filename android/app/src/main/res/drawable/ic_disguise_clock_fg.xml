@@ -1,0 +1,35 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Clean dial face -->
+    <path
+        android:fillColor="#FF252832"
+        android:pathData="M54,24a30,30 0 1,1 0,60a30,30 0 1,1 0,-60z" />
+    <!-- Hour markers -->
+    <path
+        android:fillColor="#FF9CA3AF"
+        android:pathData="M53,28h2v5h-2zM53,75h2v5h-2zM28,53h5v2h-5zM75,53h5v2h-5z" />
+    <!-- Hour hand (10 o'clock) -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round"
+        android:pathData="M54,54L41,45" />
+    <!-- Minute hand (2 o'clock) -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3.0"
+        android:strokeLineCap="round"
+        android:pathData="M54,54L69,41" />
+    <!-- Accent second hand -->
+    <path
+        android:strokeColor="#FFF59E0B"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:pathData="M54,58L54,32" />
+    <path
+        android:fillColor="#FFF59E0B"
+        android:pathData="M54,51a3,3 0 1,1 0,6a3,3 0 1,1 0,-6z" />
+</vector>

@@ -1,0 +1,42 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Recessed top display strip -->
+    <path
+        android:fillColor="#FF2D3039"
+        android:pathData="M28,28h52a5,5 0 0,1 5,5v11a5,5 0 0,1 -5,5h-52a5,5 0 0,1 -5,-5v-11a5,5 0 0,1 5,-5z" />
+    <!-- Subtle digit indicator bar on right of display -->
+    <path
+        android:fillColor="#FFE5E7EB"
+        android:pathData="M62,36.5h16a2,2 0 0,1 0,4h-16a2,2 0 0,1 0,-4z" />
+    <!-- Top-left button (+) -->
+    <path
+        android:fillColor="#FF3B3E49"
+        android:pathData="M28,55h21a5,5 0 0,1 5,5v6a5,5 0 0,1 -5,5h-21a5,5 0 0,1 -5,-5v-6a5,5 0 0,1 5,-5z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M37.5,58.5h2v9h-2zM34,62h9v2h-9z" />
+    <!-- Top-right button (-) -->
+    <path
+        android:fillColor="#FF3B3E49"
+        android:pathData="M59,55h21a5,5 0 0,1 5,5v6a5,5 0 0,1 -5,5h-21a5,5 0 0,1 -5,-5v-6a5,5 0 0,1 5,-5z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M65,62h9v2h-9z" />
+    <!-- Bottom-left button (x) -->
+    <path
+        android:fillColor="#FF3B3E49"
+        android:pathData="M28,74h21a5,5 0 0,1 5,5v6a5,5 0 0,1 -5,5h-21a5,5 0 0,1 -5,-5v-6a5,5 0 0,1 5,-5z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M35.3,79.9L36.7,78.5L38.5,80.3L40.3,78.5L41.7,79.9L39.9,81.7L41.7,83.5L40.3,84.9L38.5,83.1L36.7,84.9L35.3,83.5L37.1,81.7Z" />
+    <!-- Bottom-right accent equals button (=) -->
+    <path
+        android:fillColor="#FFF59E0B"
+        android:pathData="M59,74h21a5,5 0 0,1 5,5v6a5,5 0 0,1 -5,5h-21a5,5 0 0,1 -5,-5v-6a5,5 0 0,1 5,-5z" />
+    <path
+        android:fillColor="#FF1C1D22"
+        android:pathData="M64.5,79.5h10v2h-10zM64.5,83.2h10v2h-10z" />
+</vector>

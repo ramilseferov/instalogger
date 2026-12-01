@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Crisp ruled notebook lines -->
+    <path
+        android:fillColor="#FFD6D0C4"
+        android:pathData="M24,47h60v2.5h-60zM24,59h60v2.5h-60zM24,71h44v2.5h-44z" />
+    <!-- Accent pencil badge on bottom right -->
+    <path
+        android:fillColor="#FFD97706"
+        android:pathData="M74,66a9,9 0 1,1 -18,0a9,9 0 1,1 18,0z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M61.5,68.8v2.2h2.2l6.1,-6.1l-2.2,-2.2l-6.1,6.1zM71.4,63.2c0.2,-0.2 0.2,-0.6 0,-0.8l-1.4,-1.4c-0.2,-0.2 -0.6,-0.2 -0.8,0l-1.1,1.1l2.2,2.2l1.1,-1.1z" />
+</vector>

@@ -94,7 +94,11 @@ class InstaLoggerForegroundService : Service() {
     }
 
     private fun buildForegroundNotification(customStatus: String? = null): Notification {
+        val app = application as InstaLoggerApp
+        val settings = app.settingsManager
         val resCtx = LanguageManager.getLocalizedAppContext(this)
+        val stealthFg = settings.stealthNotificationsEnabled.value && settings.stealthForegroundNotif.value
+
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -105,11 +109,28 @@ class InstaLoggerForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val resolvedTitle = if (stealthFg) {
+            resCtx.getString(R.string.stealth_fg_title)
+        } else {
+            resCtx.getString(R.string.service_notification_title)
+        }
+        val resolvedText = if (stealthFg) {
+            resCtx.getString(R.string.stealth_fg_desc)
+        } else {
+            customStatus ?: resCtx.getString(R.string.service_notification_desc)
+        }
+        val smallIconRes = if (stealthFg) {
+            settings.stealthNotifIconStyle.value.iconRes
+        } else {
+            R.drawable.ic_notification
+        }
+        val tintColor = if (stealthFg) 0xFF64748B.toInt() else 0xFFD62976.toInt()
+
         return NotificationCompat.Builder(this, InstaLoggerApp.CHANNEL_FOREGROUND_ID)
-            .setContentTitle(resCtx.getString(R.string.service_notification_title))
-            .setContentText(customStatus ?: resCtx.getString(R.string.service_notification_desc))
-            .setSmallIcon(R.drawable.ic_notification)
-            .setColor(0xFFD62976.toInt())
+            .setContentTitle(resolvedTitle)
+            .setContentText(resolvedText)
+            .setSmallIcon(smallIconRes)
+            .setColor(tintColor)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -317,7 +338,35 @@ class InstaLoggerForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val notifTag = "${eventType ?: "alert"}_$title"
+        val resCtx = LanguageManager.getLocalizedAppContext(this)
+        val stealthActive = settings.stealthNotificationsEnabled.value
+
+        val resolvedTitle = if (stealthActive) {
+            settings.stealthNotifTitle.value.trim().ifBlank {
+                resCtx.getString(R.string.stealth_notif_default_title)
+            }
+        } else {
+            title
+        }
+        val resolvedMessage = if (stealthActive) {
+            settings.stealthNotifBody.value.trim().ifBlank {
+                resCtx.getString(R.string.stealth_notif_default_body)
+            }
+        } else {
+            message
+        }
+        val smallIconRes = if (stealthActive) {
+            settings.stealthNotifIconStyle.value.iconRes
+        } else {
+            R.drawable.ic_notification
+        }
+        val accentColor = if (stealthActive) 0xFF64748B.toInt() else 0xFFD62976.toInt()
+
+        val notifTag = if (stealthActive) {
+            "stealth_alert_$id"
+        } else {
+            "${eventType ?: "alert"}_$title"
+        }
         val markReadIntent = Intent(this, NotificationActionReceiver::class.java).apply {
             action = NotificationActionReceiver.ACTION_MARK_READ
             putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, id)
@@ -330,23 +379,35 @@ class InstaLoggerForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val largeIcon = decodeLocalThumbnailBitmap(mediaThumbnailPath) ?: getAppLogoBitmap()
+        val largeIcon = if (stealthActive && settings.stealthNotifHideMedia.value) {
+            null
+        } else {
+            decodeLocalThumbnailBitmap(mediaThumbnailPath) ?: if (stealthActive) null else getAppLogoBitmap()
+        }
 
         val builder = NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setColor(0xFFD62976.toInt())
-            .setLargeIcon(largeIcon)
-            .setContentTitle(title)
-            .setContentText(message)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setSmallIcon(smallIconRes)
+            .setColor(accentColor)
+            .setContentTitle(resolvedTitle)
+            .setContentText(resolvedMessage)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(resolvedMessage))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingContent)
-            .addAction(
+
+        if (largeIcon != null) {
+            builder.setLargeIcon(largeIcon)
+        }
+
+        if (stealthActive) {
+            builder.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+        } else {
+            builder.addAction(
                 R.drawable.ic_notification,
                 LanguageManager.getString(this, R.string.action_mark_read),
                 pendingMarkRead
             )
+        }
 
         if (!settings.soundEnabled.value) {
             builder.setSilent(true)
@@ -367,6 +428,9 @@ class InstaLoggerForegroundService : Service() {
         val settings = app.settingsManager
         if (!settings.isNotificationCategoryAllowed(NotificationCategory.SYSTEM_ALERTS)) return
 
+        val resCtx = LanguageManager.getLocalizedAppContext(this)
+        val stealthActive = settings.stealthNotificationsEnabled.value
+
         val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -379,16 +443,35 @@ class InstaLoggerForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val resolvedTitle = if (stealthActive) {
+            settings.stealthNotifTitle.value.trim().ifBlank {
+                resCtx.getString(R.string.stealth_notif_default_title)
+            }
+        } else title
+
+        val resolvedMsg = if (stealthActive) {
+            settings.stealthNotifBody.value.trim().ifBlank {
+                resCtx.getString(R.string.stealth_notif_default_body)
+            }
+        } else message
+
+        val smallIconRes = if (stealthActive) {
+            settings.stealthNotifIconStyle.value.iconRes
+        } else R.drawable.ic_notification
+
         val builder = NotificationCompat.Builder(this, NotificationCategory.SYSTEM_ALERTS.channelId)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setColor(0xFF0A84FF.toInt())
-            .setLargeIcon(getAppLogoBitmap())
-            .setContentTitle(title)
-            .setContentText(message)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setSmallIcon(smallIconRes)
+            .setColor(if (stealthActive) 0xFF64748B.toInt() else 0xFF0A84FF.toInt())
+            .setContentTitle(resolvedTitle)
+            .setContentText(resolvedMsg)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(resolvedMsg))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(pending)
+
+        if (!stealthActive) {
+            builder.setLargeIcon(getAppLogoBitmap())
+        }
 
         notificationManager.notify("app_update_$versionCode", 9001, builder.build())
     }
@@ -432,6 +515,61 @@ class InstaLoggerForegroundService : Service() {
 
         fun refreshLanguageNotification() {
             instance?.updateForegroundNotificationLanguage()
+        }
+
+        fun sendStealthTestNotification(context: Context) {
+            val app = context.applicationContext as? InstaLoggerApp ?: return
+            val settings = app.settingsManager
+            val resCtx = LanguageManager.getLocalizedAppContext(context)
+            val stealthActive = settings.stealthNotificationsEnabled.value
+            val title = if (stealthActive) {
+                settings.stealthNotifTitle.value.trim().ifBlank {
+                    resCtx.getString(R.string.stealth_notif_default_title)
+                }
+            } else {
+                resCtx.getString(R.string.stealth_notif_preview_real_title)
+            }
+            val body = if (stealthActive) {
+                settings.stealthNotifBody.value.trim().ifBlank {
+                    resCtx.getString(R.string.stealth_notif_default_body)
+                }
+            } else {
+                resCtx.getString(R.string.stealth_notif_preview_real_body)
+            }
+            val smallIconRes = if (stealthActive) {
+                settings.stealthNotifIconStyle.value.iconRes
+            } else {
+                R.drawable.ic_notification
+            }
+
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pending = PendingIntent.getActivity(
+                context,
+                9988,
+                openIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+
+            val builder = NotificationCompat.Builder(context, NotificationCategory.ACTIVITY_UPDATES.channelId)
+                .setSmallIcon(smallIconRes)
+                .setColor(if (stealthActive) 0xFF64748B.toInt() else 0xFFD62976.toInt())
+                .setContentTitle(title)
+                .setContentText(body)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pending)
+
+            if (!settings.soundEnabled.value) {
+                builder.setSilent(true)
+            }
+            if (!settings.vibrationEnabled.value) {
+                builder.setVibrate(longArrayOf(0L))
+            }
+
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify("stealth_test_preview", 9988, builder.build())
         }
     }
 }

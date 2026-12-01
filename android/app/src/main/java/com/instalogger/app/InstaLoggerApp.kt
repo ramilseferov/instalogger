@@ -269,22 +269,27 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val resCtx = LanguageManager.getLocalizedAppContext(this)
             val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val stealthActive = settingsManager.stealthNotificationsEnabled.value
 
             val foregroundChannel = NotificationChannel(
                 CHANNEL_FOREGROUND_ID,
-                resCtx.getString(R.string.service_notification_channel),
+                if (stealthActive) resCtx.getString(R.string.stealth_fg_title)
+                else resCtx.getString(R.string.service_notification_channel),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = resCtx.getString(R.string.service_notification_desc)
+                description = if (stealthActive) resCtx.getString(R.string.stealth_fg_desc)
+                else resCtx.getString(R.string.service_notification_desc)
                 setShowBadge(false)
             }
 
             val alertsChannel = NotificationChannel(
                 CHANNEL_ALERTS_ID,
-                resCtx.getString(R.string.alert_notification_channel),
+                if (stealthActive) resCtx.getString(R.string.stealth_notif_default_title)
+                else resCtx.getString(R.string.alert_notification_channel),
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = resCtx.getString(R.string.notifications_subtitle)
+                description = if (stealthActive) resCtx.getString(R.string.stealth_notif_default_body)
+                else resCtx.getString(R.string.notifications_subtitle)
                 enableVibration(true)
                 setShowBadge(true)
             }
