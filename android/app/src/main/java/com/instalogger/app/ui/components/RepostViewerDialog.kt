@@ -220,16 +220,12 @@ private fun RepostViewerDialogContent(
                     }
                 }
 
-                IconButton(
+                SheetCloseButton(
                     onClick = onDismiss,
-                    modifier = Modifier.testTag("repost_viewer_close")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = stringResource(R.string.action_close),
-                        tint = Color.White
-                    )
-                }
+                    contentDescription = stringResource(R.string.action_close),
+                    modifier = Modifier.testTag("repost_viewer_close"),
+                    isDarkOverlay = true
+                )
             }
 
             // Source Status Pill & Vanished Indicator Row

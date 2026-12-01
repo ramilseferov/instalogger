@@ -408,7 +408,7 @@ pub async fn export_backup(
     settings_obj.insert("enable_termux_api".into(), json!(get_bool("enable_termux_api", true)));
     settings_obj.insert(
         "notification_language".into(),
-        json!(get_str("notification_language", "az")),
+        json!(get_str("notification_language", "en")),
     );
     settings_obj.insert("pool_mode".into(), json!(get_str("pool_mode", "OFF")));
     settings_obj.insert(
@@ -526,12 +526,21 @@ pub async fn export_backup(
     let language = query
         .language
         .as_deref()
-        .map(|s| match s.to_lowercase().as_str() {
-            "en" => "en",
-            "ru" => "ru",
-            _ => "az",
+        .map(|s| {
+            let primary = s.trim().to_lowercase();
+            match primary.split(['-', '_']).next().unwrap_or("en") {
+                "az" => "az",
+                "tr" => "tr",
+                "en" => "en",
+                "ru" => "ru",
+                "es" => "es",
+                "zh" => "zh",
+                "de" => "de",
+                "fr" => "fr",
+                _ => "en",
+            }
         })
-        .unwrap_or("az");
+        .unwrap_or("en");
 
     let payload = json!({
         "schema": "instalogger.backup",
@@ -921,10 +930,10 @@ pub async fn import_backup(
             }
             if let Some(v) = s.get("notification_language").and_then(|x| x.as_str()) {
                 let primary = v.trim().to_lowercase();
-                let primary = primary.split(['-', '_']).next().unwrap_or("az");
+                let primary = primary.split(['-', '_']).next().unwrap_or("en");
                 let norm = match primary {
                     "az" | "tr" | "en" | "ru" | "es" | "zh" | "de" | "fr" => primary,
-                    _ => "az",
+                    _ => "en",
                 };
                 let _ = state.db.set_setting("notification_language", norm);
                 settings_applied += 1;

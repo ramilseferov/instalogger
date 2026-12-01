@@ -277,7 +277,7 @@ fun DownloadQueueBottomSheet(
     val activeWorkers by orchestrator.activeDownloadCount.collectAsStateWithLifecycle()
     val speedPreset by app.settingsManager.archiverSpeedPreset.collectAsStateWithLifecycle()
 
-    val sheetState = rememberLockedModalBottomSheetState()
+    val sheetState = rememberAppleModalBottomSheetState()
     var selectedTab by remember { mutableStateOf(DownloadQueueTab.ACTIVE) }
 
     // Confirmation dialog states
@@ -312,18 +312,15 @@ fun DownloadQueueBottomSheet(
     val hasActiveOrPaused = activeList.isNotEmpty() || pausedList.isNotEmpty()
     val hasTerminal = completedList.isNotEmpty()
 
-    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.86f).dp
+    val maxSheetHeight = rememberUniformSheetMaxHeight()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        modifier = Modifier
-            .statusBarsPadding()
-            .displayCutoutPadding()
-            .padding(top = 12.dp),
-        dragHandle = { BottomSheetDefaults.DragHandle() }
+        shape = UniformSheetShape,
+        modifier = Modifier.uniformModalSheetModifier(),
+        dragHandle = { SheetDragHandle() }
     ) {
         com.instalogger.app.util.LanguageManager.ProvideLocalizedContext {
         Column(
@@ -366,23 +363,10 @@ fun DownloadQueueBottomSheet(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onDismiss)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = stringResource(R.string.dialog_close),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
+                SheetCloseButton(
+                    onClick = onDismiss,
+                    contentDescription = stringResource(R.string.action_close)
+                )
             }
 
             Spacer(modifier = Modifier.height(8.dp))

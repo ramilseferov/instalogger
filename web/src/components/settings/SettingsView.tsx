@@ -86,7 +86,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [tgToken, setTgToken] = useState('');
   const [tgChatId, setTgChatId] = useState('');
   const [enableTermux, setEnableTermux] = useState(true);
-  const [notifLang, setNotifLang] = useState<Language>('az');
+  const [notifLang, setNotifLang] = useState<Language>('en');
 
   const [archiverSpeed, setArchiverSpeed] = useState<ArchiverSpeedPreset>('BALANCED');
   const [downloadWorkers, setDownloadWorkers] = useState(4);
@@ -163,7 +163,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setEnableTermux(s.enable_termux_api);
       setTgToken(s.telegram_bot_token);
       setTgChatId(s.telegram_chat_id);
-      setNotifLang(normalizeLanguage(s.notification_language, 'az'));
+      setNotifLang(normalizeLanguage(s.notification_language, 'en'));
       setArchiverSpeed(s.archiver_speed_preset || 'BALANCED');
       setDownloadWorkers(s.download_workers ?? 4);
       setMaxPostsLimit(s.max_posts_sync_limit ?? 50);

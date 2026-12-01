@@ -101,9 +101,15 @@ fun DeveloperLogsScreen(
     val errorCount = remember(allLogs) { allLogs.count { it.level == LogLevel.ERROR } }
     val warnCount = remember(allLogs) { allLogs.count { it.level == LogLevel.WARN } }
 
+    LaunchedEffect(selectedLevel, searchQuery) {
+        if (filteredLogs.isNotEmpty()) {
+            listState.scrollToItem(if (autoScroll) filteredLogs.lastIndex else 0)
+        }
+    }
+
     LaunchedEffect(filteredLogs.size, autoScroll) {
         if (autoScroll && filteredLogs.isNotEmpty()) {
-            listState.animateScrollToItem(filteredLogs.lastIndex)
+            listState.scrollToItem(filteredLogs.lastIndex)
         }
     }
 
@@ -404,33 +410,27 @@ fun DeveloperLogsScreen(
                         }
                     }
                 } else {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(filteredLogs, key = { it.id }) { entry ->
-                            CleanLogEntryCard(
-                                entry = entry,
-                                levelColor = when (entry.level) {
-                                    LogLevel.ERROR -> errorTint
-                                    LogLevel.WARN -> warnTint
-                                    LogLevel.INFO -> infoTint
-                                    LogLevel.DEBUG -> debugTint
-                                },
-                                onTapCopy = {
-                                    copyToClipboard("Log Line", entry.formatTerminalLine())
-                                },
-                                modifier = Modifier.animateItem(
-                                    fadeInSpec = tween(180),
-                                    fadeOutSpec = tween(160),
-                                    placementSpec = spring(
-                                        dampingRatio = 0.85f,
-                                        stiffness = Spring.StiffnessMediumLow
-                                    )
+                    key(selectedLevel) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(filteredLogs, key = { it.id }) { entry ->
+                                CleanLogEntryCard(
+                                    entry = entry,
+                                    levelColor = when (entry.level) {
+                                        LogLevel.ERROR -> errorTint
+                                        LogLevel.WARN -> warnTint
+                                        LogLevel.INFO -> infoTint
+                                        LogLevel.DEBUG -> debugTint
+                                    },
+                                    onTapCopy = {
+                                        copyToClipboard("Log Line", entry.formatTerminalLine())
+                                    }
                                 )
-                            )
+                            }
                         }
                     }
                 }

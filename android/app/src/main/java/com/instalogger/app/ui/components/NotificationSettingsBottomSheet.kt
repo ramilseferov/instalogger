@@ -1,5 +1,6 @@
 package com.instalogger.app.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -113,24 +114,27 @@ fun NotificationSettingsBottomSheet(
         )
     }
 
-    val sheetState = rememberLockedModalBottomSheetState()
-    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.86f).dp
+    val sheetState = rememberAppleModalBottomSheetState()
+    val maxSheetHeight = rememberUniformSheetMaxHeight()
+    val handleBackOrClose: () -> Unit = {
+        if (selectedScopeUsername != null) {
+            selectedScopeUsername = null
+        } else {
+            onDismissRequest()
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        modifier = Modifier
-            .statusBarsPadding()
-            .displayCutoutPadding()
-            .padding(top = 12.dp),
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-            )
-        },
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        modifier = Modifier.uniformModalSheetModifier(),
+        dragHandle = { SheetDragHandle() },
+        shape = UniformSheetShape
     ) {
+        BackHandler(enabled = selectedScopeUsername != null) {
+            selectedScopeUsername = null
+        }
         com.instalogger.app.util.LanguageManager.ProvideLocalizedContext {
         Column(
             modifier = Modifier
@@ -184,20 +188,10 @@ fun NotificationSettingsBottomSheet(
                     }
                 }
 
-                IconButton(
-                    onClick = onDismissRequest,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = stringResource(R.string.dialog_cancel),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+                SheetCloseButton(
+                    onClick = handleBackOrClose,
+                    contentDescription = stringResource(R.string.action_close)
+                )
             }
 
             Row(

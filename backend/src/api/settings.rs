@@ -76,7 +76,7 @@ pub async fn get_settings(State(state): State<Arc<AppState>>) -> impl IntoRespon
         .db
         .get_setting("notification_language")
         .unwrap_or(None)
-        .unwrap_or_else(|| "az".to_string());
+        .unwrap_or_else(|| "en".to_string());
     let pool_mode = state
         .db
         .get_setting("pool_mode")
@@ -158,10 +158,10 @@ pub async fn update_settings(
     }
     if let Some(lang) = payload.notification_language {
         let primary = lang.trim().to_lowercase();
-        let primary = primary.split(['-', '_']).next().unwrap_or("az");
+        let primary = primary.split(['-', '_']).next().unwrap_or("en");
         let normalized = match primary {
             "az" | "tr" | "en" | "ru" | "es" | "zh" | "de" | "fr" => primary,
-            _ => "az",
+            _ => "en",
         };
         let _ = state.db.set_setting("notification_language", normalized);
     }

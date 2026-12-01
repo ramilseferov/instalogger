@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -80,7 +81,7 @@ fun PostCommentsBottomSheet(
     val context = LocalContext.current
     val app = context.applicationContext as InstaLoggerApp
     val scope = rememberCoroutineScope()
-    val sheetState = rememberLockedModalBottomSheetState()
+    val sheetState = rememberAppleModalBottomSheetState()
 
     val allComments by app.database.postCommentDao()
         .getCommentsForPostFlow(post.id)
@@ -157,19 +158,32 @@ fun PostCommentsBottomSheet(
         }
     }
 
-    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.86f).dp
+    val maxSheetHeight = rememberUniformSheetMaxHeight()
+    val clearActiveFilters: () -> Unit = {
+        searchQuery = ""
+        filterMode = CommentFilterMode.ALL
+        minLikes = 0
+        authorFilter = null
+    }
+    val handleBackOrClose: () -> Unit = {
+        if (hasActiveFilter) {
+            clearActiveFilters()
+        } else {
+            onDismiss()
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        modifier = Modifier
-            .statusBarsPadding()
-            .displayCutoutPadding()
-            .padding(top = 12.dp),
-        dragHandle = { BottomSheetDefaults.DragHandle() }
+        shape = UniformSheetShape,
+        modifier = Modifier.uniformModalSheetModifier(),
+        dragHandle = { SheetDragHandle() }
     ) {
+        BackHandler(enabled = hasActiveFilter) {
+            clearActiveFilters()
+        }
         com.instalogger.app.util.LanguageManager.ProvideLocalizedContext {
         Column(
             modifier = Modifier
@@ -241,23 +255,10 @@ fun PostCommentsBottomSheet(
                         }
                     }
 
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onDismiss)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = stringResource(R.string.dialog_close),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
+                    SheetCloseButton(
+                        onClick = handleBackOrClose,
+                        contentDescription = stringResource(R.string.action_close)
+                    )
                 }
             }
 
