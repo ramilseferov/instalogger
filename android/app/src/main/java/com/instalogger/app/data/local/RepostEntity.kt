@@ -25,6 +25,8 @@ data class RepostEntity(
     val caption: String? = null,
     val thumbnailUrl: String = "",
     val videoUrl: String? = null,
+    val likeCount: Int = 0,
+    val commentCount: Int = 0,
     val repostedAt: Long = System.currentTimeMillis(),
     val firstSeenAt: Long = System.currentTimeMillis(),
     val lastSeenAt: Long = System.currentTimeMillis(),

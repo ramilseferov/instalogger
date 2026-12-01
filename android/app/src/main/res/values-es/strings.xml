@@ -884,4 +884,21 @@
     <string name="lang_picker_empty">No se encontró ningún idioma</string>
     <string name="lang_picker_count_format">%1$d idiomas</string>
     <string name="lang_picker_instant_note">Los cambios se aplican al instante en menús, alertas y registros.</string>
+    <string name="history_records_count_format">%1$d registros</string>
+    <string name="btn_clear_history">Borrar historial</string>
+    <string name="dialog_delete_history_item_title">¿Eliminar entrada del historial?</string>
+    <string name="dialog_delete_history_item_desc">Este registro del historial se eliminará permanentemente.</string>
+    <string name="msg_history_item_deleted">Entrada del historial eliminada</string>
+    <string name="dialog_clear_history_title">¿Borrar el historial del perfil?</string>
+    <string name="dialog_clear_history_desc">Todos los registros del historial de @%1$s se eliminarán permanentemente.</string>
+    <string name="msg_history_cleared">Historial del perfil borrado</string>
+    <string name="posts_downloading_active_format">Descargando %1$d publicación(es)…</string>
+    <string name="posts_remaining_to_archive_format">Faltan %1$d por archivar</string>
+    <string name="posts_queued_for_download_format">%1$d publicación(es) añadida(s) a Descargas</string>
+    <string name="btn_download_remaining_posts">Archivar (%1$d)</string>
+    <string name="story_tree_summary_format">%1$d año(s) · %2$d/%3$d archivadas</string>
+    <string name="story_tree_expand_all">Expandir todo</string>
+    <string name="story_tree_collapse_all">Contraer</string>
+    <string name="story_tree_year_meta">%1$d mes(es) · %2$d historias</string>
+    <string name="story_tree_month_meta">%1$d día(s) · %2$d historias</string>
 </resources>

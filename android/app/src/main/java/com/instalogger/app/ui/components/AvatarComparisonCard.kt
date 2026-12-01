@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.*
@@ -26,6 +27,8 @@ import com.instalogger.app.ui.animation.bouncyClickable
 import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.ShapeTokens
 import com.instalogger.app.ui.theme.StatusGreen
+import com.instalogger.app.ui.theme.StatusRed
+import com.instalogger.app.util.LanguageManager
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
@@ -33,11 +36,14 @@ import java.util.*
 @Composable
 fun AvatarComparisonCard(
     log: ChangeLogEntity,
+    onDeleteClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val cardShape = ShapeTokens.LargeShape
-    val timeFormat = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
-    val formattedTime = timeFormat.format(Date(log.timestamp))
+    val currentLang by LanguageManager.currentLanguage.collectAsState()
+    val formattedTime = remember(log.timestamp, currentLang) {
+        SimpleDateFormat("dd.MM.yyyy HH:mm", LanguageManager.getLocale(currentLang)).format(Date(log.timestamp))
+    }
 
     var previewImagePath by remember { mutableStateOf<String?>(null) }
 
@@ -68,13 +74,31 @@ fun AvatarComparisonCard(
                     borderColor = AccentBlue.copy(alpha = 0.3f)
                 )
 
-                Text(
-                    text = formattedTime,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = formattedTime,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (onDeleteClick != null) {
+                        IconButton(
+                            onClick = onDeleteClick,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = stringResource(R.string.action_delete),
+                                tint = StatusRed.copy(alpha = 0.85f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))

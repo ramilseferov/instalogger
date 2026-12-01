@@ -1,7 +1,20 @@
 import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
 import { ThemeMode } from './types';
+import {
+  Language,
+  SUPPORTED_LANGUAGES,
+  isSupportedLanguage,
+  normalizeLanguage,
+  getLocaleTag,
+} from './locales/meta';
+import { tr } from './locales/tr';
+import { es } from './locales/es';
+import { zh } from './locales/zh';
+import { de } from './locales/de';
+import { fr } from './locales/fr';
 
-export type Language = 'az' | 'en' | 'ru';
+export type { Language };
+export { SUPPORTED_LANGUAGES, isSupportedLanguage, normalizeLanguage, getLocaleTag };
 
 export interface Translations {
   app_title: string;
@@ -1465,6 +1478,11 @@ const translations: Record<Language, Translations> = {
     event_repost_added: 'Сделан новый репост',
     event_repost_vanished: 'Репост удален (сохранен в истории)',
   },
+  tr,
+  es,
+  zh,
+  de,
+  fr,
 };
 
 interface I18nContextType {
@@ -1488,12 +1506,18 @@ const I18nContext = createContext<I18nContextType>({
 export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [language, setLanguageState] = useState<Language>(() => {
     try {
-      const saved = localStorage.getItem('instalogger_lang') as Language;
-      return saved && translations[saved] ? saved : 'az';
+      const saved = localStorage.getItem('instalogger_lang');
+      return isSupportedLanguage(saved) ? saved : 'az';
     } catch {
       return 'az';
     }
   });
+
+  useEffect(() => {
+    try {
+      document.documentElement.lang = language;
+    } catch {}
+  }, [language]);
 
   const [themeMode, setThemeModeState] = useState<ThemeMode>(() => {
     try {

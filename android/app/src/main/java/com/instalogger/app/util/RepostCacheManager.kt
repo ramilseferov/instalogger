@@ -212,10 +212,19 @@ class RepostCacheManager(
             }
         }
 
-        // Update caption/metadata if freshly hydrated
-        val freshCaption = details?.metadata?.caption?.takeIf { it.isNotBlank() }
-        if (freshCaption != null && repost.caption.isNullOrBlank()) {
-            repostDao.upsertRepost(repost.copy(caption = freshCaption, videoUrl = resolvedVideoUrl ?: repost.videoUrl))
+        // Update caption, likeCount, commentCount & author metadata if freshly hydrated
+        val meta = details?.metadata
+        if (meta != null) {
+            repostDao.updateEngagementMetadata(
+                id = repost.id,
+                likeCount = maxOf(repost.likeCount, meta.likeCount ?: 0),
+                commentCount = maxOf(repost.commentCount, meta.commentCount ?: 0),
+                caption = meta.caption?.takeIf { it.isNotBlank() },
+                authorUsername = repost.originalAuthorUsername,
+                videoUrl = resolvedVideoUrl
+            )
+        } else if (!resolvedVideoUrl.isNullOrBlank() && repost.videoUrl.isNullOrBlank()) {
+            repostDao.upsertRepost(repost.copy(videoUrl = resolvedVideoUrl))
         }
 
         // If caching on open is disabled, stream directly without writing to disk
@@ -270,6 +279,53 @@ class RepostCacheManager(
             isVideo = isVideo,
             cachedNow = false
         )
+    }
+
+    /**
+     * Populates likeCount, commentCount, and caption for a repost when missing (e.g. opened from
+     * Tier 1/2 cache or notification shortcut). Checks local PostEntity first (zero network),
+     * then falls back to lightweight Instagram metadata fetch.
+     */
+    suspend fun hydrateRepostEngagement(repost: RepostEntity) = withContext(Dispatchers.IO) {
+        val repostDao = database.repostDao()
+        val localPost = database.postDao().getPostById(repost.originalShortcode)
+        if (localPost != null && (localPost.likeCount > 0 || localPost.commentCount > 0 || !localPost.caption.isNullOrBlank())) {
+            repostDao.updateEngagementMetadata(
+                id = repost.id,
+                likeCount = maxOf(repost.likeCount, localPost.likeCount),
+                commentCount = maxOf(repost.commentCount, localPost.commentCount),
+                caption = localPost.caption?.takeIf { it.isNotBlank() } ?: repost.caption,
+                authorUsername = repost.originalAuthorUsername.ifBlank { localPost.username },
+                videoUrl = repost.videoUrl
+            )
+            if (localPost.likeCount > 0 || localPost.commentCount > 0) return@withContext
+        }
+
+        if (repost.likeCount > 0 && repost.commentCount > 0) return@withContext
+
+        val cookie = sessionManager.getCookieString()
+        val details = runCatching {
+            instagramEngine.fetchPostMediaDetails(
+                shortcode = repost.originalShortcode,
+                cookieString = cookie,
+                fallbackDisplayUrl = repost.thumbnailUrl,
+                fallbackVideoUrl = repost.videoUrl,
+                isVideoHint = repost.isVideo
+            )
+        }.getOrNull() ?: return@withContext
+
+        val meta = details.metadata
+        val resolvedVideo = details.slides.firstOrNull()?.videoUrl?.takeIf { it.isNotBlank() } ?: repost.videoUrl
+        if (meta != null) {
+            repostDao.updateEngagementMetadata(
+                id = repost.id,
+                likeCount = maxOf(repost.likeCount, meta.likeCount ?: 0),
+                commentCount = maxOf(repost.commentCount, meta.commentCount ?: 0),
+                caption = meta.caption?.takeIf { it.isNotBlank() } ?: repost.caption,
+                authorUsername = repost.originalAuthorUsername,
+                videoUrl = resolvedVideo
+            )
+        }
     }
 
     suspend fun refreshStats(): RepostCacheStats = withContext(Dispatchers.IO) {

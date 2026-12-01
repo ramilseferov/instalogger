@@ -16,6 +16,8 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.History
@@ -71,8 +73,10 @@ import com.instalogger.app.ui.animation.bouncyClickable
 import com.instalogger.app.ui.components.*
 import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.ShapeTokens
+import com.instalogger.app.ui.theme.StatusRed
 import com.instalogger.app.util.ArchiveDirectoryManager
 import com.instalogger.app.util.FormatUtils
+import com.instalogger.app.util.LanguageManager
 import com.instalogger.app.util.cleanDisplayText
 import java.io.File
 import java.text.SimpleDateFormat
@@ -147,8 +151,105 @@ fun ProfileDetailScreen(
     var storyItemToDelete by remember { mutableStateOf<HighlightMediaEntity?>(null) }
     var highlightToDelete by remember { mutableStateOf<HighlightEntity?>(null) }
     var showClearStoriesDialog by remember { mutableStateOf(false) }
+    var logToDelete by remember { mutableStateOf<ChangeLogEntity?>(null) }
+    var showClearHistoryDialog by remember { mutableStateOf(false) }
     var isSyncingStories by remember { mutableStateOf(false) }
     val globalPoolMode by app.settingsManager.poolMode.collectAsStateWithLifecycle()
+    val currentLang by LanguageManager.currentLanguage.collectAsState()
+    val activeLocale = remember(currentLang) { LanguageManager.getLocale(currentLang) }
+
+    val storyTree = remember(archivedStories) { buildStoryChronologicalTree(archivedStories) }
+    var expandedStoryYears by remember(username) { mutableStateOf<Set<String>>(emptySet()) }
+    var expandedStoryMonths by remember(username) { mutableStateOf<Set<String>>(emptySet()) }
+    var expandedStoryDays by remember(username) { mutableStateOf<Set<String>>(emptySet()) }
+    var storyTreeAutoExpanded by remember(username) { mutableStateOf(false) }
+
+    LaunchedEffect(storyTree) {
+        if (!storyTreeAutoExpanded && storyTree.isNotEmpty()) {
+            val firstYear = storyTree.first()
+            val firstMonth = firstYear.months.firstOrNull()
+            val firstDay = firstMonth?.days?.firstOrNull()
+            expandedStoryYears = setOf(firstYear.yearKey)
+            expandedStoryMonths = firstMonth?.let { setOf(it.monthKey) } ?: emptySet()
+            expandedStoryDays = firstDay?.let { setOf(it.dayKey) } ?: emptySet()
+            storyTreeAutoExpanded = true
+        }
+    }
+
+    val logShortcodeRegex = remember { Regex("""/(?:p|reel|tv)/([A-Za-z0-9_-]{5,32})""") }
+    fun openMediaFromHistoryLog(log: ChangeLogEntity) {
+        scope.launch {
+            val type = log.eventType.lowercase(Locale.ROOT)
+            val cleanUser = username.trim().removePrefix("@").lowercase(Locale.ROOT)
+            val rawRef = log.refId?.trim().orEmpty()
+            val shortcode = when {
+                rawRef.contains(":") -> rawRef.substringAfter(":").trim()
+                rawRef.isNotBlank() && !rawRef.contains(" ") -> rawRef
+                else -> logShortcodeRegex.find("${log.oldValue.orEmpty()} ${log.newValue.orEmpty()} ${log.subtitleMeta.orEmpty()}")?.groupValues?.getOrNull(1).orEmpty()
+            }
+            if (type.startsWith("repost_")) {
+                val found = withContext(Dispatchers.IO) {
+                    val dao = app.database.repostDao()
+                    (if (shortcode.isNotBlank()) dao.getById("${cleanUser}_$shortcode") ?: dao.getById("$cleanUser:$shortcode") ?: dao.findByShortcode(shortcode) else null)
+                        ?: shortcode.takeIf { it.isNotBlank() }?.let { code ->
+                            val parsedAuthor = log.subtitleMeta?.substringBefore("·")?.trim()?.removePrefix("@").orEmpty()
+                            val mType = log.mediaType.orEmpty().lowercase(Locale.ROOT)
+                            RepostEntity(
+                                id = "${cleanUser}_$code",
+                                targetUsername = cleanUser,
+                                originalShortcode = code,
+                                originalAuthorUsername = parsedAuthor,
+                                mediaType = when {
+                                    mType.contains("reel") -> "reel"
+                                    mType.contains("video") -> "video"
+                                    mType.contains("carousel") -> "carousel"
+                                    else -> "image"
+                                },
+                                caption = log.subtitleMeta?.takeIf { it.contains("·") }?.substringAfter("·")?.trim(),
+                                thumbnailUrl = log.mediaThumbnailPath?.takeIf { it.startsWith("http") }.orEmpty(),
+                                repostedAt = log.timestamp,
+                                firstSeenAt = log.timestamp,
+                                lastSeenAt = log.timestamp,
+                                isVanished = type == "repost_vanished",
+                                vanishedAt = if (type == "repost_vanished") log.timestamp else null
+                            )
+                        }
+                }
+                if (found != null) {
+                    selectedRepostForViewer = found
+                }
+            } else if (type.startsWith("post_")) {
+                val foundPost = posts.firstOrNull { it.id == shortcode }
+                    ?: withContext(Dispatchers.IO) {
+                        shortcode.takeIf { it.isNotBlank() }?.let { app.database.postDao().getPostById(it) }
+                    }
+                if (foundPost != null) {
+                    selectedPostForViewer = foundPost
+                } else if (shortcode.isNotBlank()) {
+                    val mType = log.mediaType.orEmpty().lowercase(Locale.ROOT)
+                    selectedRepostForViewer = RepostEntity(
+                        id = "${cleanUser}_$shortcode",
+                        targetUsername = cleanUser,
+                        originalShortcode = shortcode,
+                        originalAuthorUsername = cleanUser,
+                        mediaType = when {
+                            mType.contains("reel") -> "reel"
+                            mType.contains("video") -> "video"
+                            mType.contains("carousel") -> "carousel"
+                            else -> "image"
+                        },
+                        caption = log.subtitleMeta?.takeIf { !it.startsWith("/p/") },
+                        thumbnailUrl = log.mediaThumbnailPath?.takeIf { it.startsWith("http") }.orEmpty(),
+                        repostedAt = log.timestamp,
+                        firstSeenAt = log.timestamp,
+                        lastSeenAt = log.timestamp,
+                        isVanished = type == "post_vanished",
+                        vanishedAt = if (type == "post_vanished") log.timestamp else null
+                    )
+                }
+            }
+        }
+    }
 
     // Auto-fetch posts & highlights immediately upon opening screen and clean duplicate avatars
     LaunchedEffect(username) {
@@ -376,7 +477,8 @@ fun ProfileDetailScreen(
                 }
 
                 // 4. Sliding Pill Tab Selector
-                val totalPostsCount = target?.let { maxOf(it.mediaCount, posts.size.toLong()).toInt() } ?: posts.size
+                val activePosts = posts.filter { !it.isVanished }
+                val totalPostsCount = target?.let { maxOf(it.mediaCount, activePosts.size.toLong()).toInt() } ?: activePosts.size
                 val totalStoryArchiveCount = archivedStories.size + allHighlightMedia.size
                 item(key = "tab_selector") {
                     SlidingPillTabRow(
@@ -427,16 +529,58 @@ fun ProfileDetailScreen(
                                 }
                             }
                         } else {
+                            item(key = "history_actions_bar") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.history_records_count_format, logs.size),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    TextButton(
+                                        onClick = { showClearHistoryDialog = true },
+                                        colors = ButtonDefaults.textButtonColors(contentColor = StatusRed),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("clear_profile_history_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DeleteSweep,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = stringResource(R.string.btn_clear_history),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
                             items(logs, key = { "log_${it.id}" }) { log ->
                                 Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                                     if (log.eventType == "avatar_change") {
                                         AvatarComparisonCard(
                                             log = log,
+                                            onDeleteClick = { logToDelete = log },
                                             modifier = Modifier.animateItem()
                                         )
                                     } else {
+                                        val canOpenMedia = log.eventType.lowercase(Locale.ROOT) in setOf(
+                                            "repost_added", "repost_vanished", "post_added", "post_vanished"
+                                        )
                                         AuditLogCard(
                                             log = log,
+                                            onDeleteClick = { logToDelete = log },
+                                            onMediaClick = if (canOpenMedia) {
+                                                { openMediaFromHistoryLog(log) }
+                                            } else null,
                                             modifier = Modifier.animateItem()
                                         )
                                     }
@@ -687,11 +831,28 @@ fun ProfileDetailScreen(
                                 }
                             }
                         } else {
-                            if (totalPostsCount > posts.size || backfillProgress != null) {
+                            val unarchivedActivePosts = activePosts.filter { post ->
+                                val f = post.localPath?.takeIf { it.isNotBlank() }?.let { File(it) }
+                                val fileOk = f != null && f.exists() && f.length() > 0L
+                                !fileOk || post.downloadStatus != "complete"
+                            }
+                            val archivedOnDiskCount = (activePosts.size - unarchivedActivePosts.size).coerceAtLeast(0)
+                            val expectedCount = maxOf(totalPostsCount, activePosts.size, backfillProgress?.second ?: 0)
+                            val activeDownloadingCount = unarchivedActivePosts.count { downloadStates[it.id]?.isActive == true }
+                            val needsMoreMetadata = expectedCount > activePosts.size
+                            val needsMediaDownload = unarchivedActivePosts.isNotEmpty()
+                            val showPostsProgressBanner = needsMoreMetadata || needsMediaDownload || backfillProgress != null
+
+                            if (showPostsProgressBanner) {
                                 item(key = "posts_backfill_banner") {
-                                    val loadedCount = maxOf(posts.size, backfillProgress?.first ?: 0)
-                                    val expectedCount = maxOf(totalPostsCount, backfillProgress?.second ?: 0)
+                                    val displayDone = if (backfillProgress != null) {
+                                        maxOf(archivedOnDiskCount, backfillProgress.first).coerceAtMost(expectedCount)
+                                    } else {
+                                        archivedOnDiskCount.coerceAtMost(expectedCount)
+                                    }
                                     val isLoadingAll = isActivelySyncing || backfillProgress != null
+                                    val remainingCount = (expectedCount - displayDone).coerceAtLeast(unarchivedActivePosts.size)
+
                                     Surface(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -711,35 +872,68 @@ fun ProfileDetailScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.SpaceBetween
                                             ) {
-                                                Column(modifier = Modifier.weight(1f)) {
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
                                                     Text(
-                                                        text = stringResource(R.string.posts_archived_progress, loadedCount, expectedCount),
+                                                        text = stringResource(R.string.posts_archived_progress, displayDone, expectedCount),
                                                         style = MaterialTheme.typography.labelLarge,
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = MaterialTheme.colorScheme.onSurface
                                                     )
-                                                    if (isLoadingAll) {
-                                                        Text(
-                                                            text = stringResource(R.string.posts_syncing_all_desc),
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = AccentBlue
-                                                        )
+                                                    when {
+                                                        isLoadingAll -> {
+                                                            Text(
+                                                                text = stringResource(R.string.posts_syncing_all_desc),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = AccentBlue
+                                                            )
+                                                        }
+                                                        activeDownloadingCount > 0 -> {
+                                                            Text(
+                                                                text = stringResource(R.string.posts_downloading_active_format, activeDownloadingCount),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = AccentBlue
+                                                            )
+                                                        }
+                                                        remainingCount > 0 -> {
+                                                            Text(
+                                                                text = stringResource(R.string.posts_remaining_to_archive_format, remainingCount),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        }
                                                     }
                                                 }
-                                                if (!isLoadingAll && totalPostsCount > posts.size) {
+                                                if (!isLoadingAll && (needsMoreMetadata || needsMediaDownload)) {
                                                     FilledTonalButton(
                                                         onClick = {
                                                             scope.launch {
-                                                                isFetchingPosts = true
-                                                                try {
-                                                                    app.profileInspector.syncAllPostsNow(username)
-                                                                } finally {
-                                                                    isFetchingPosts = false
+                                                                if (needsMediaDownload) {
+                                                                    val queued = app.mediaDownloadOrchestrator.enqueuePendingForUser(
+                                                                        username = username,
+                                                                        userInitiated = true
+                                                                    )
+                                                                    if (queued > 0) {
+                                                                        snackbarHostState.showSnackbar(
+                                                                            context.getString(R.string.posts_queued_for_download_format, queued)
+                                                                        )
+                                                                    }
+                                                                }
+                                                                if (needsMoreMetadata) {
+                                                                    isFetchingPosts = true
+                                                                    try {
+                                                                        app.profileInspector.syncAllPostsNow(username)
+                                                                    } finally {
+                                                                        isFetchingPosts = false
+                                                                    }
                                                                 }
                                                             }
                                                         },
                                                         shape = ShapeTokens.MediumShape,
-                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                        modifier = Modifier.testTag("posts_archive_remaining_btn")
                                                     ) {
                                                         Icon(
                                                             imageVector = Icons.Default.CloudDownload,
@@ -748,16 +942,20 @@ fun ProfileDetailScreen(
                                                         )
                                                         Spacer(modifier = Modifier.width(6.dp))
                                                         Text(
-                                                            text = stringResource(R.string.btn_load_all_posts),
+                                                            text = if (needsMediaDownload && !needsMoreMetadata) {
+                                                                stringResource(R.string.btn_download_remaining_posts, unarchivedActivePosts.size)
+                                                            } else {
+                                                                stringResource(R.string.btn_load_all_posts)
+                                                            },
                                                             style = MaterialTheme.typography.labelMedium,
                                                             fontWeight = FontWeight.SemiBold
                                                         )
                                                     }
                                                 }
                                             }
-                                            if (isLoadingAll) {
+                                            if (isLoadingAll || activeDownloadingCount > 0) {
                                                 val fraction = if (expectedCount > 0) {
-                                                    (loadedCount.toFloat() / expectedCount.toFloat()).coerceIn(0f, 1f)
+                                                    (displayDone.toFloat() / expectedCount.toFloat()).coerceIn(0f, 1f)
                                                 } else {
                                                     0f
                                                 }
@@ -1367,235 +1565,97 @@ fun ProfileDetailScreen(
                         }
 
                         if (archivedStories.isNotEmpty()) {
-                            item(key = "story_archive_history_header") {
-                                Text(
-                                    text = stringResource(R.string.story_archive_history_section, archivedStories.size),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
-                                )
-                            }
-                            items(archivedStories.size, key = { "story_hist_${archivedStories[it].id}" }) { idx ->
-                                val story = archivedStories[idx]
-                                val isVideo = story.mediaType == "video" || story.localPath.contains(".mp4", ignoreCase = true)
-                                val isActiveNow = !story.isVanished && story.takenAt >= activeStoryCutoff
-                                val itemBytes = remember(story.localPath, story.fileSize) {
-                                    val f = File(story.localPath)
-                                    if (!story.localPath.startsWith("http") && f.exists()) f.length() else story.fileSize
-                                }
-                                val sizeStr = remember(itemBytes) {
-                                    when {
-                                        itemBytes >= 1024L * 1024L -> String.format(Locale.US, "%.2f MB", itemBytes / (1024.0 * 1024.0))
-                                        itemBytes >= 1024L -> String.format(Locale.US, "%.1f KB", itemBytes / 1024.0)
-                                        else -> "$itemBytes B"
+                            storyArchiveTreeItems(
+                                archivedStories = archivedStories,
+                                tree = storyTree,
+                                expandedYears = expandedStoryYears,
+                                expandedMonths = expandedStoryMonths,
+                                expandedDays = expandedStoryDays,
+                                onToggleYear = { yk ->
+                                    expandedStoryYears = if (yk in expandedStoryYears) {
+                                        expandedStoryYears - yk
+                                    } else {
+                                        expandedStoryYears + yk
                                     }
-                                }
-                                val dateFmt = remember { java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()) }
-                                val thumbFile = remember(story.localPath) { File(story.localPath) }
-                                val thumbModel: Any = if (!story.localPath.startsWith("http") && thumbFile.exists() && thumbFile.length() > 0L) thumbFile else story.mediaUrl
-                                val storyDlState = downloadStates[story.id]
-                                val storyIsArchived = !story.localPath.startsWith("http") &&
-                                    thumbFile.exists() && thumbFile.length() > 0L
-                                val storyIsDownloading = storyDlState?.isActive == true
-                                val storyIsPaused = storyDlState?.isPaused == true || story.downloadStatus == "paused"
-
-                                Surface(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                                        .bouncyClickable(pressScale = 0.98f) {
-                                            val curTarget = target
-                                            activeHighlight = HighlightEntity(
-                                                id = "active_story:$cleanUserLower",
-                                                username = cleanUserLower,
-                                                title = context.getString(R.string.story_archive_title),
-                                                coverUrl = curTarget?.avatarUrl.orEmpty(),
-                                                localCoverPath = curTarget?.localAvatarPath,
-                                                mediaCount = archivedStories.size,
-                                                archivedAt = story.takenAt
-                                            )
-                                            activeHighlightMedia = archivedStories
-                                            activeHighlightStartIndex = idx
-                                            isLoadingHighlightMedia = false
-                                        },
-                                    shape = ShapeTokens.MediumShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (story.isVanished) Color(0xFFE11D48).copy(alpha = 0.45f)
-                                        else MaterialTheme.colorScheme.outlineVariant
+                                },
+                                onToggleMonth = { mk ->
+                                    expandedStoryMonths = if (mk in expandedStoryMonths) {
+                                        expandedStoryMonths - mk
+                                    } else {
+                                        expandedStoryMonths + mk
+                                    }
+                                },
+                                onToggleDay = { dk ->
+                                    expandedStoryDays = if (dk in expandedStoryDays) {
+                                        expandedStoryDays - dk
+                                    } else {
+                                        expandedStoryDays + dk
+                                    }
+                                },
+                                onExpandAll = {
+                                    expandedStoryYears = storyTree.map { it.yearKey }.toSet()
+                                    expandedStoryMonths = storyTree.flatMap { y -> y.months.map { it.monthKey } }.toSet()
+                                    expandedStoryDays = storyTree.flatMap { y -> y.months.flatMap { m -> m.days.map { it.dayKey } } }.toSet()
+                                },
+                                onCollapseAll = {
+                                    expandedStoryYears = emptySet()
+                                    expandedStoryMonths = emptySet()
+                                    expandedStoryDays = emptySet()
+                                },
+                                activeStoryCutoff = activeStoryCutoff,
+                                downloadStates = downloadStates,
+                                locale = activeLocale,
+                                onOpenStory = { idx ->
+                                    val curTarget = target
+                                    val story = archivedStories.getOrNull(idx)
+                                    activeHighlight = HighlightEntity(
+                                        id = "active_story:$cleanUserLower",
+                                        username = cleanUserLower,
+                                        title = context.getString(R.string.story_archive_title),
+                                        coverUrl = curTarget?.avatarUrl.orEmpty(),
+                                        localCoverPath = curTarget?.localAvatarPath,
+                                        mediaCount = archivedStories.size,
+                                        archivedAt = story?.takenAt ?: System.currentTimeMillis()
                                     )
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(54.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (!isVideo) {
-                                                AsyncImage(
-                                                    model = thumbModel,
-                                                    contentDescription = null,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                            } else {
-                                                Icon(
-                                                    imageVector = Icons.Default.PlayArrow,
-                                                    contentDescription = null,
-                                                    tint = AccentBlue,
-                                                    modifier = Modifier.size(28.dp)
-                                                )
-                                            }
-                                        }
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                val (statusText, statusColor) = when {
-                                                    story.isVanished -> stringResource(R.string.story_status_deleted) to Color(0xFFE11D48)
-                                                    isActiveNow -> stringResource(R.string.story_status_active) to Color(0xFF10B981)
-                                                    else -> stringResource(R.string.story_status_archived) to MaterialTheme.colorScheme.onSurfaceVariant
-                                                }
-                                                Surface(
-                                                    color = statusColor.copy(alpha = 0.14f),
-                                                    shape = RoundedCornerShape(6.dp)
-                                                ) {
-                                                    Text(
-                                                        text = statusText,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = statusColor,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                    )
-                                                }
-                                                Text(
-                                                    text = if (isVideo) "MP4" else "JPG",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            Text(
-                                                text = dateFmt.format(java.util.Date(story.takenAt)),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = FontWeight.Medium,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Text(
-                                                    text = sizeStr,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                if (storyIsDownloading) {
-                                                    Text(
-                                                        text = "· ${stringResource(R.string.story_viewer_status_downloading)}",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = AccentBlue
-                                                    )
-                                                } else if (storyIsPaused && !storyIsArchived) {
-                                                    Text(
-                                                        text = "· ${stringResource(R.string.story_viewer_status_paused)}",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = Color(0xFFF59E0B)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        if (!story.isVanished) {
-                                            IconButton(
-                                                onClick = {
-                                                    when {
-                                                        storyIsDownloading -> {
-                                                            app.mediaDownloadOrchestrator.pauseDownload(story.id)
-                                                        }
-                                                        !storyIsArchived -> {
-                                                            app.mediaDownloadOrchestrator.enqueueHighlightMedia(
-                                                                item = story,
-                                                                highlightTitle = null,
-                                                                userInitiated = true,
-                                                                forceRedownload = false
-                                                            )
-                                                            scope.launch {
-                                                                snackbarHostState.showSnackbar(
-                                                                    context.getString(R.string.story_archive_toast_queued_format, 1)
-                                                                )
-                                                            }
-                                                        }
-                                                        else -> {
-                                                            scope.launch {
-                                                                snackbarHostState.showSnackbar(
-                                                                    context.getString(R.string.story_viewer_status_archived)
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            ) {
-                                                when {
-                                                    storyIsDownloading -> {
-                                                        CircularProgressIndicator(
-                                                            color = AccentBlue,
-                                                            strokeWidth = 2.dp,
-                                                            modifier = Modifier.size(18.dp)
-                                                        )
-                                                    }
-                                                    storyIsArchived -> {
-                                                        Icon(
-                                                            imageVector = Icons.Default.CloudDone,
-                                                            contentDescription = stringResource(R.string.story_viewer_status_archived),
-                                                            tint = Color(0xFF10B981),
-                                                            modifier = Modifier.size(19.dp)
-                                                        )
-                                                    }
-                                                    storyIsPaused -> {
-                                                        Icon(
-                                                            imageVector = Icons.Default.PlayArrow,
-                                                            contentDescription = stringResource(R.string.dl_action_resume),
-                                                            tint = Color(0xFFF59E0B),
-                                                            modifier = Modifier.size(19.dp)
-                                                        )
-                                                    }
-                                                    else -> {
-                                                        Icon(
-                                                            imageVector = Icons.Default.Download,
-                                                            contentDescription = stringResource(R.string.story_viewer_btn_archive),
-                                                            tint = AccentBlue,
-                                                            modifier = Modifier.size(19.dp)
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        IconButton(onClick = { storyItemToDelete = story }) {
-                                            Icon(
-                                                imageVector = Icons.Default.Delete,
-                                                contentDescription = stringResource(R.string.action_delete),
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(19.dp)
+                                    activeHighlightMedia = archivedStories
+                                    activeHighlightStartIndex = idx
+                                    isLoadingHighlightMedia = false
+                                },
+                                onArchiveStory = { story ->
+                                    app.mediaDownloadOrchestrator.enqueueHighlightMedia(
+                                        item = story,
+                                        highlightTitle = null,
+                                        userInitiated = true,
+                                        forceRedownload = false
+                                    )
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar(
+                                            context.getString(R.string.story_archive_toast_queued_format, 1)
+                                        )
+                                    }
+                                },
+                                onPauseStory = { story ->
+                                    app.mediaDownloadOrchestrator.pauseDownload(story.id)
+                                },
+                                onArchiveDay = { dayStories ->
+                                    val pending = dayStories.filter { s ->
+                                        !s.isVanished && (s.localPath.startsWith("http") || !File(s.localPath).let { it.exists() && it.length() > 0L })
+                                    }
+                                    if (pending.isNotEmpty()) {
+                                        app.mediaDownloadOrchestrator.enqueueHighlightMediaBatch(
+                                            items = pending,
+                                            highlightTitle = null,
+                                            userInitiated = true
+                                        )
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(
+                                                context.getString(R.string.story_archive_toast_queued_format, pending.size)
                                             )
                                         }
                                     }
-                                }
-                            }
+                                },
+                                onDeleteStory = { story -> storyItemToDelete = story }
+                            )
                         } else if (highlights.isEmpty()) {
                             item(key = "empty_story_archive") {
                                 Box(
@@ -1776,6 +1836,75 @@ fun ProfileDetailScreen(
                     onClick = { showDeleteDialog = false },
                     shape = ShapeTokens.SmallShape
                 ) {
+                    Text(stringResource(R.string.dialog_cancel))
+                }
+            },
+            shape = ShapeTokens.LargeShape,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        )
+    }
+
+    logToDelete?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { logToDelete = null },
+            title = { Text(stringResource(R.string.dialog_delete_history_item_title), fontWeight = FontWeight.Bold) },
+            text = { Text(stringResource(R.string.dialog_delete_history_item_desc)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val toDel = entry
+                        logToDelete = null
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                app.database.changeLogDao().deleteLogById(toDel.id)
+                            }
+                            snackbarHostState.showSnackbar(
+                                context.getString(R.string.msg_history_item_deleted)
+                            )
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    shape = ShapeTokens.SmallShape
+                ) {
+                    Text(stringResource(R.string.action_delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { logToDelete = null }) {
+                    Text(stringResource(R.string.dialog_cancel))
+                }
+            },
+            shape = ShapeTokens.LargeShape,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        )
+    }
+
+    if (showClearHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryDialog = false },
+            title = { Text(stringResource(R.string.dialog_clear_history_title), fontWeight = FontWeight.Bold) },
+            text = { Text(stringResource(R.string.dialog_clear_history_desc, username)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearHistoryDialog = false
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                app.database.changeLogDao().deleteLogsForTarget(username)
+                            }
+                            snackbarHostState.showSnackbar(
+                                context.getString(R.string.msg_history_cleared)
+                            )
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    shape = ShapeTokens.SmallShape
+                ) {
+                    Text(stringResource(R.string.action_delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryDialog = false }) {
                     Text(stringResource(R.string.dialog_cancel))
                 }
             },
@@ -2231,12 +2360,14 @@ private fun ProfileHeroSection(
 @Composable
 private fun AuditLogCard(
     log: ChangeLogEntity,
+    onDeleteClick: (() -> Unit)? = null,
+    onMediaClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val currentLang by com.instalogger.app.util.LanguageManager.currentLanguage.collectAsState()
+    val currentLang by LanguageManager.currentLanguage.collectAsState()
     val (localizedTitle, localizedOld, localizedNew) = remember(log.id, log.title, log.oldValue, log.newValue, log.eventType, currentLang) {
-        com.instalogger.app.util.LanguageManager.localizeChangeLog(context, log)
+        LanguageManager.localizeChangeLog(context, log)
     }
     val visualSpec = remember(log.eventType, log.mediaType, localizedOld, localizedNew, localizedTitle) {
         resolveEventVisualSpec(
@@ -2250,8 +2381,8 @@ private fun AuditLogCard(
     val showRichMediaCard = remember(log.eventType) {
         isRichMediaEventType(log.eventType)
     }
-    val formattedTime = remember(log.timestamp) {
-        SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(log.timestamp))
+    val formattedTime = remember(log.timestamp, currentLang) {
+        SimpleDateFormat("dd.MM.yyyy HH:mm", LanguageManager.getLocale(currentLang)).format(Date(log.timestamp))
     }
     val itemShape = ShapeTokens.MediumShape
 
@@ -2321,11 +2452,31 @@ private fun AuditLogCard(
                             )
                         }
 
-                        Text(
-                            text = formattedTime,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = formattedTime,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (onDeleteClick != null) {
+                                IconButton(
+                                    onClick = onDeleteClick,
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .testTag("delete_history_log_${log.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.DeleteOutline,
+                                        contentDescription = stringResource(R.string.action_delete),
+                                        tint = StatusRed.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     Text(
@@ -2334,7 +2485,12 @@ private fun AuditLogCard(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (onMediaClick != null) {
+                            Modifier.bouncyClickable(pressScale = 0.98f, onClick = onMediaClick)
+                        } else {
+                            Modifier
+                        }
                     )
 
                     if (showRichMediaCard) {
@@ -2345,6 +2501,7 @@ private fun AuditLogCard(
                             refId = log.refId ?: log.oldValue,
                             subtitleMeta = log.subtitleMeta,
                             detailMessage = localizedNew,
+                            onMediaClick = onMediaClick,
                             modifier = Modifier.padding(top = 2.dp)
                         )
                     } else if (!localizedOld.isNullOrBlank() || !localizedNew.isNullOrBlank()) {
@@ -2369,6 +2526,7 @@ private fun AvatarHistoryCard(
     onDeleteClick: (AvatarHistoryEntity) -> Unit
 ) {
     val context = LocalContext.current
+    val currentLang by LanguageManager.currentLanguage.collectAsState()
     val file = File(avatar.localPath)
     val vaultFile = File(context.filesDir, "vault/${avatar.username}/profile/${file.name}.enc")
     val internalCandidate = File(context.filesDir, "avatars/${avatar.username}/${file.name}")
@@ -2380,8 +2538,9 @@ private fun AvatarHistoryCard(
         externalArchive.exists() && externalArchive.length() > 0 -> externalArchive
         else -> file
     }
-    val timeFormat = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.getDefault())
-    val formattedDate = timeFormat.format(Date(avatar.archivedAt))
+    val formattedDate = remember(avatar.archivedAt, currentLang) {
+        SimpleDateFormat("dd.MM.yyyy HH:mm:ss", LanguageManager.getLocale(currentLang)).format(Date(avatar.archivedAt))
+    }
 
     val itemShape = ShapeTokens.MediumShape
     Surface(

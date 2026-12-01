@@ -16,7 +16,7 @@ import { SegmentedControl } from '../common/SegmentedControl';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { DataBackupSection } from './DataBackupSection';
 import { RepostSettingsSection } from './RepostSettingsSection';
-import { useI18n, Language } from '../../i18n';
+import { useI18n, Language, SUPPORTED_LANGUAGES, normalizeLanguage } from '../../i18n';
 import {
   Bell,
   Send,
@@ -86,7 +86,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [tgToken, setTgToken] = useState('');
   const [tgChatId, setTgChatId] = useState('');
   const [enableTermux, setEnableTermux] = useState(true);
-  const [notifLang, setNotifLang] = useState<'az' | 'en' | 'ru'>('az');
+  const [notifLang, setNotifLang] = useState<Language>('az');
 
   const [archiverSpeed, setArchiverSpeed] = useState<ArchiverSpeedPreset>('BALANCED');
   const [downloadWorkers, setDownloadWorkers] = useState(4);
@@ -163,7 +163,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setEnableTermux(s.enable_termux_api);
       setTgToken(s.telegram_bot_token);
       setTgChatId(s.telegram_chat_id);
-      setNotifLang(s.notification_language || 'az');
+      setNotifLang(normalizeLanguage(s.notification_language, 'az'));
       setArchiverSpeed(s.archiver_speed_preset || 'BALANCED');
       setDownloadWorkers(s.download_workers ?? 4);
       setMaxPostsLimit(s.max_posts_sync_limit ?? 50);
@@ -448,15 +448,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
-              <SegmentedControl<Language>
-                value={language}
-                onChange={setLanguage}
-                options={[
-                  { value: 'az', label: 'Azərbaycan' },
-                  { value: 'en', label: 'English' },
-                  { value: 'ru', label: 'Русский' },
-                ]}
-              />
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {SUPPORTED_LANGUAGES.map((opt) => {
+                  const active = language === opt.code;
+                  return (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      onClick={() => setLanguage(opt.code)}
+                      className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition-[border-color,background-color,transform] duration-150 active:scale-[0.98] ${
+                        active
+                          ? 'border-[#0C7FF2] bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-primary)] hover:border-[var(--border-strong)]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium truncate">{opt.nativeName}</div>
+                        <div className="text-[10px] text-[var(--text-muted)] truncate">{opt.englishName}</div>
+                      </div>
+                      <span
+                        className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md shrink-0 ${
+                          active
+                            ? 'bg-[#0C7FF2] text-white'
+                            : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border-subtle)]'
+                        }`}
+                      >
+                        {opt.shortCode}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </Card>
         </section>
@@ -575,15 +597,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="text-xs text-[var(--text-muted)]">{t.notif_lang_desc}</div>
                   </div>
                 </div>
-                <SegmentedControl<'az' | 'en' | 'ru'>
-                  value={notifLang}
-                  onChange={setNotifLang}
-                  options={[
-                    { value: 'az', label: 'Azərbaycan' },
-                    { value: 'en', label: 'English' },
-                    { value: 'ru', label: 'Русский' },
-                  ]}
-                />
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {SUPPORTED_LANGUAGES.map((opt) => {
+                    const active = notifLang === opt.code;
+                    return (
+                      <button
+                        key={opt.code}
+                        type="button"
+                        onClick={() => setNotifLang(opt.code)}
+                        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition-[border-color,background-color,transform] duration-150 active:scale-[0.98] ${
+                          active
+                            ? 'border-[#0C7FF2] bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-primary)] hover:border-[var(--border-strong)]'
+                        }`}
+                      >
+                        <span className="text-xs font-medium truncate">{opt.nativeName}</span>
+                        <span
+                          className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md shrink-0 ${
+                            active
+                              ? 'bg-[#0C7FF2] text-white'
+                              : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border-subtle)]'
+                          }`}
+                        >
+                          {opt.shortCode}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="border-t border-[var(--border-subtle)] pt-3">
@@ -1203,11 +1244,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <>
                 {(() => {
                   const notes =
-                    language === 'en'
-                      ? updateInfo.changelog_en || updateInfo.changelog_az
+                    language === 'az'
+                      ? updateInfo.changelog_az || updateInfo.changelog_en
                       : language === 'ru'
                         ? updateInfo.changelog_ru || updateInfo.changelog_en || updateInfo.changelog_az
-                        : updateInfo.changelog_az || updateInfo.changelog_en;
+                        : updateInfo.changelog_en || updateInfo.changelog_az;
                   return notes?.trim() ? (
                     <div className="rounded-xl bg-[var(--bg-subtle)]/70 border border-[var(--border-subtle)] p-3 text-xs text-[var(--text-secondary)] whitespace-pre-line max-h-40 overflow-y-auto">
                       {notes.trim()}

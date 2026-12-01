@@ -51,7 +51,7 @@ fun RepostSettingsBottomSheet(
     onDismissRequest: () -> Unit,
     onFeedbackMessage: (String) -> Unit = {}
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberLockedModalBottomSheetState()
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
@@ -60,11 +60,13 @@ fun RepostSettingsBottomSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         dragHandle = { BottomSheetDefaults.DragHandle() }
     ) {
-        LanguageManager.ProvideLocalizedContext {
-            RepostSettingsSheetContent(
-                onDismiss = onDismissRequest,
-                onFeedbackMessage = onFeedbackMessage
-            )
+        Box(modifier = Modifier.blockSheetScrollDismiss()) {
+            LanguageManager.ProvideLocalizedContext {
+                RepostSettingsSheetContent(
+                    onDismiss = onDismissRequest,
+                    onFeedbackMessage = onFeedbackMessage
+                )
+            }
         }
     }
 }

@@ -884,4 +884,21 @@
     <string name="lang_picker_empty">Язык не найден</string>
     <string name="lang_picker_count_format">%1$d языков</string>
     <string name="lang_picker_instant_note">Изменения мгновенно применяются ко всем меню, уведомлениям и журналам.</string>
+    <string name="history_records_count_format">%1$d записей</string>
+    <string name="btn_clear_history">Очистить историю</string>
+    <string name="dialog_delete_history_item_title">Удалить запись из истории?</string>
+    <string name="dialog_delete_history_item_desc">Эта запись истории будет удалена навсегда.</string>
+    <string name="msg_history_item_deleted">Запись истории удалена</string>
+    <string name="dialog_clear_history_title">Очистить историю профиля?</string>
+    <string name="dialog_clear_history_desc">Все записи истории для @%1$s будут удалены навсегда.</string>
+    <string name="msg_history_cleared">История профиля очищена</string>
+    <string name="posts_downloading_active_format">Загружается постов: %1$d…</string>
+    <string name="posts_remaining_to_archive_format">Осталось архивировать: %1$d</string>
+    <string name="posts_queued_for_download_format">Постов добавлено в загрузки: %1$d</string>
+    <string name="btn_download_remaining_posts">Скачать (%1$d)</string>
+    <string name="story_tree_summary_format">%1$d г. · %2$d/%3$d в архиве</string>
+    <string name="story_tree_expand_all">Развернуть всё</string>
+    <string name="story_tree_collapse_all">Свернуть</string>
+    <string name="story_tree_year_meta">%1$d мес. · %2$d историй</string>
+    <string name="story_tree_month_meta">%1$d дн. · %2$d историй</string>
 </resources>

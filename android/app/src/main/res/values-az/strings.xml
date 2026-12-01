@@ -884,4 +884,21 @@
     <string name="lang_picker_empty">Uyğun dil tapılmadı</string>
     <string name="lang_picker_count_format">%1$d dil</string>
     <string name="lang_picker_instant_note">Seçim bütün menyu, bildiriş və jurnallara dərhal tətbiq olunur.</string>
+    <string name="history_records_count_format">%1$d qeyd</string>
+    <string name="btn_clear_history">Tarixçəni təmizlə</string>
+    <string name="dialog_delete_history_item_title">Tarixçə qeydi silinsin?</string>
+    <string name="dialog_delete_history_item_desc">Bu tarixçə qeydi həmişəlik silinəcək.</string>
+    <string name="msg_history_item_deleted">Tarixçə qeydi silindi</string>
+    <string name="dialog_clear_history_title">Tarixçə tam təmizlənsin?</string>
+    <string name="dialog_clear_history_desc">@%1$s profilinin bütün tarixçə qeydləri həmişəlik silinəcək.</string>
+    <string name="msg_history_cleared">Profil tarixçəsi təmizləndi</string>
+    <string name="posts_downloading_active_format">%1$d post endirilir…</string>
+    <string name="posts_remaining_to_archive_format">Arxivlənməmiş %1$d post qalıb</string>
+    <string name="posts_queued_for_download_format">%1$d post Endirmələrə əlavə edildi</string>
+    <string name="btn_download_remaining_posts">Endir (%1$d)</string>
+    <string name="story_tree_summary_format">%1$d il · %2$d/%3$d arxivdə</string>
+    <string name="story_tree_expand_all">Hamısını aç</string>
+    <string name="story_tree_collapse_all">Hamısını yığ</string>
+    <string name="story_tree_year_meta">%1$d ay · %2$d hekayə</string>
+    <string name="story_tree_month_meta">%1$d gün · %2$d hekayə</string>
 </resources>

@@ -277,7 +277,7 @@ fun DownloadQueueBottomSheet(
     val activeWorkers by orchestrator.activeDownloadCount.collectAsStateWithLifecycle()
     val speedPreset by app.settingsManager.archiverSpeedPreset.collectAsStateWithLifecycle()
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberLockedModalBottomSheetState()
     var selectedTab by remember { mutableStateOf(DownloadQueueTab.ACTIVE) }
 
     // Confirmation dialog states
@@ -330,6 +330,7 @@ fun DownloadQueueBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(maxSheetHeight)
+                .blockSheetScrollDismiss()
                 .navigationBarsPadding()
                 .imePadding()
         ) {

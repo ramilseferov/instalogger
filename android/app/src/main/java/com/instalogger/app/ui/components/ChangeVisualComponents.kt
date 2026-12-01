@@ -12,6 +12,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -874,6 +875,7 @@ fun RichEventMediaPreviewCard(
     refId: String?,
     subtitleMeta: String?,
     detailMessage: String?,
+    onMediaClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -948,14 +950,23 @@ fun RichEventMediaPreviewCard(
         else -> ""
     }
 
+    val cardShape = RoundedCornerShape(14.dp)
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
                 scaleX = enterScale
                 scaleY = enterScale
-            },
-        shape = RoundedCornerShape(14.dp),
+            }
+            .clip(cardShape)
+            .then(
+                if (onMediaClick != null) {
+                    Modifier.clickable(onClick = onMediaClick)
+                } else {
+                    Modifier
+                }
+            ),
+        shape = cardShape,
         color = spec.accentColor.copy(alpha = 0.07f),
         border = BorderStroke(1.dp, spec.accentColor.copy(alpha = 0.25f))
     ) {
@@ -1150,6 +1161,23 @@ fun RichEventMediaPreviewCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         lineHeight = 16.sp
+                    )
+                }
+            }
+
+            if (onMediaClick != null) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(spec.accentColor.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                        contentDescription = null,
+                        tint = spec.accentColor,
+                        modifier = Modifier.size(15.dp)
                     )
                 }
             }

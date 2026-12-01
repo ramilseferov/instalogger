@@ -884,4 +884,21 @@
     <string name="lang_picker_empty">未找到匹配的语言</string>
     <string name="lang_picker_count_format">%1$d 种语言</string>
     <string name="lang_picker_instant_note">更改将立即生效于所有菜单、通知和日志。</string>
+    <string name="history_records_count_format">%1$d 条记录</string>
+    <string name="btn_clear_history">清空历史</string>
+    <string name="dialog_delete_history_item_title">删除此历史记录？</string>
+    <string name="dialog_delete_history_item_desc">该历史记录将被永久删除。</string>
+    <string name="msg_history_item_deleted">已删除历史记录</string>
+    <string name="dialog_clear_history_title">清空资料历史记录？</string>
+    <string name="dialog_clear_history_desc">@%1$s 的所有历史记录将被永久删除。</string>
+    <string name="msg_history_cleared">已清空资料历史记录</string>
+    <string name="posts_downloading_active_format">正在下载 %1$d 条帖子…</string>
+    <string name="posts_remaining_to_archive_format">还有 %1$d 条未归档</string>
+    <string name="posts_queued_for_download_format">已将 %1$d 条帖子加入下载队列</string>
+    <string name="btn_download_remaining_posts">归档 (%1$d)</string>
+    <string name="story_tree_summary_format">%1$d 年 · 已归档 %2$d/%3$d</string>
+    <string name="story_tree_expand_all">全部展开</string>
+    <string name="story_tree_collapse_all">全部收起</string>
+    <string name="story_tree_year_meta">%1$d 个月 · %2$d 条快拍</string>
+    <string name="story_tree_month_meta">%1$d 天 · %2$d 条快拍</string>
 </resources>

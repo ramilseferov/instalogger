@@ -10,7 +10,7 @@ import {
 import { Card } from '../common/Card';
 import { Button } from '../common/Button';
 import { SegmentedControl } from '../common/SegmentedControl';
-import { Language, useI18n } from '../../i18n';
+import { Language, useI18n, isSupportedLanguage } from '../../i18n';
 import {
   AlertCircle,
   CheckCircle2,
@@ -193,8 +193,7 @@ function inspectFileContent(
         appTheme === 'light' || appTheme === 'dark' || appTheme === 'system'
           ? appTheme
           : undefined;
-      const validLang: Language | undefined =
-        appLang === 'az' || appLang === 'en' || appLang === 'ru' ? appLang : undefined;
+      const validLang: Language | undefined = isSupportedLanguage(appLang) ? appLang : undefined;
       const hasAppearance = Boolean(validTheme || validLang);
 
       const isFull =

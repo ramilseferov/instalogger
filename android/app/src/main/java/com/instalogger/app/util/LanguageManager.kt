@@ -1,6 +1,7 @@
 package com.instalogger.app.util
 
 import android.app.Activity
+import android.app.LocaleManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
@@ -109,6 +110,17 @@ object LanguageManager {
         val savedLang = normalizeLanguageCode(prefs.getString(KEY_LANGUAGE, null))
         if (savedLang != null) return savedLang
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val perApp = runCatching {
+                val lm = context.getSystemService(LocaleManager::class.java)
+                val appLocales = lm?.applicationLocales
+                if (appLocales != null && !appLocales.isEmpty) {
+                    normalizeLanguageCode(appLocales.get(0)?.language)
+                } else null
+            }.getOrNull()
+            if (perApp != null) return perApp
+        }
+
         val systemLang = normalizeLanguageCode(Locale.getDefault().language)
         return systemLang ?: DEFAULT_LANGUAGE
     }
@@ -167,6 +179,21 @@ object LanguageManager {
             getPrefs(context).edit().putString(KEY_LANGUAGE, normalized).apply()
             _currentLanguage.value = normalized
             applyLocaleToResources(context, normalized)
+        }
+
+        // Sync Android 13+ OS Per-App Language setting so system dialogs, date pickers,
+        // and Android Settings -> App Languages stay 100% in sync with the in-app choice.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching {
+                val lm = context.applicationContext.getSystemService(LocaleManager::class.java)
+                val targetTag = if (normalized == "zh") "zh-CN" else normalized
+                val desired = LocaleList.forLanguageTags(targetTag)
+                val current = lm?.applicationLocales
+                val currentFirst = if (current != null && !current.isEmpty) current.get(0)?.language else null
+                if (currentFirst != normalized) {
+                    lm?.applicationLocales = desired
+                }
+            }
         }
 
         // Keep Android notification channels and persistent service notification synchronized.

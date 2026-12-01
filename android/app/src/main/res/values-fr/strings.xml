@@ -884,4 +884,21 @@
     <string name="lang_picker_empty">Aucune langue trouvée</string>
     <string name="lang_picker_count_format">%1$d langues</string>
     <string name="lang_picker_instant_note">Les changements s\'appliquent immédiatement aux menus, alertes et journaux.</string>
+    <string name="history_records_count_format">%1$d entrées</string>
+    <string name="btn_clear_history">Effacer l\'historique</string>
+    <string name="dialog_delete_history_item_title">Supprimer cette entrée ?</string>
+    <string name="dialog_delete_history_item_desc">Cette entrée d\'historique sera définitivement supprimée.</string>
+    <string name="msg_history_item_deleted">Entrée d\'historique supprimée</string>
+    <string name="dialog_clear_history_title">Effacer l\'historique du profil ?</string>
+    <string name="dialog_clear_history_desc">Toutes les entrées d\'historique de @%1$s seront définitivement supprimées.</string>
+    <string name="msg_history_cleared">Historique du profil effacé</string>
+    <string name="posts_downloading_active_format">Téléchargement de %1$d publication(s)…</string>
+    <string name="posts_remaining_to_archive_format">%1$d restante(s) à archiver</string>
+    <string name="posts_queued_for_download_format">%1$d publication(s) ajoutée(s) aux téléchargements</string>
+    <string name="btn_download_remaining_posts">Archiver (%1$d)</string>
+    <string name="story_tree_summary_format">%1$d an(s) · %2$d/%3$d archivées</string>
+    <string name="story_tree_expand_all">Tout déplier</string>
+    <string name="story_tree_collapse_all">Réduire</string>
+    <string name="story_tree_year_meta">%1$d mois · %2$d stories</string>
+    <string name="story_tree_month_meta">%1$d jour(s) · %2$d stories</string>
 </resources>

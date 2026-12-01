@@ -93,6 +93,7 @@ class ProfileInspector(
     private val lastFriendshipsCheckMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val unfollowedPrivateUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val missingPostStreakMap = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val repostMissingStreakMap = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val pendingPostCountDropMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val missingHighlightTrayStrikes = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val missingHighlightItemStrikes = java.util.concurrent.ConcurrentHashMap<String, Int>()
@@ -2632,6 +2633,16 @@ class ProfileInspector(
                                 )
                             }
 
+                            // Reconcile stale Instagram mediaCount when full feed pagination finished authoritatively
+                            if (completeByApi && rawPosts.isNotEmpty()) {
+                                val currentTarget = database.targetDao().getTarget(cleanUser)
+                                if (currentTarget != null && currentTarget.mediaCount != rawPosts.size.toLong()) {
+                                    database.targetDao().updateTarget(
+                                        currentTarget.copy(mediaCount = rawPosts.size.toLong())
+                                    )
+                                }
+                            }
+
                             // Also resume any previously pending/failed posts in DB
                             mediaDownloadOrchestrator?.enqueuePendingForUser(cleanUser)
 
@@ -2742,6 +2753,7 @@ class ProfileInspector(
             isPrivate = target?.isPrivate ?: false,
             forceFullPagination = true
         )
+        mediaDownloadOrchestrator?.enqueuePendingForUser(cleanUser, userInitiated = true)
         _postSyncState.value[cleanUser] ?: PostSyncStatus.FAILED
     }
 
@@ -3659,6 +3671,8 @@ class ProfileInspector(
                             caption = item.caption,
                             thumbnailUrl = item.thumbnailUrl,
                             videoUrl = item.videoUrl,
+                            likeCount = item.likeCount,
+                            commentCount = item.commentCount,
                             repostedAt = item.repostedAt,
                             firstSeenAt = now,
                             lastSeenAt = now,
@@ -3675,11 +3689,14 @@ class ProfileInspector(
                             caption = item.caption ?: prev.caption,
                             thumbnailUrl = item.thumbnailUrl.ifBlank { prev.thumbnailUrl },
                             videoUrl = item.videoUrl ?: prev.videoUrl,
+                            likeCount = if (item.likeCount > 0) item.likeCount else prev.likeCount,
+                            commentCount = if (item.commentCount > 0) item.commentCount else prev.commentCount,
                             lastSeenAt = now,
                             isVanished = false,
                             vanishedAt = null
                         )
                     }
+                    repostMissingStreakMap.remove("$cleanUser:$sc")
 
                     // Write immediately one-by-one so Room Flow shows each item live as it is indexed!
                     repostDao.upsertReposts(listOf(entity))
@@ -3780,12 +3797,53 @@ class ProfileInspector(
                 persistSingleRepost(item)
             }
 
-            // Authoritative unrepost / vanished detection (only when scan succeeded completely)
-            if (result.authoritative) {
+            // Authoritative unrepost / vanished detection with multi-layer false-positive protection:
+            // 1. Must be a complete, non-truncated authoritative scan (hasMorePages=false, size < limit).
+            // 2. Reject mass-drop glitches (>50% missing at once when >=3 active, or empty when not confirmedEmpty).
+            // 3. Require REPOST_VANISH_CONFIRM_SCANS consecutive authoritative misses per shortcode.
+            // 4. Deduplicate vanished notifications per shortcode within 12 hours.
+            val canEvaluateVanished = result.authoritative &&
+                !result.hasMorePages &&
+                result.items.size < 40 &&
+                (seenCodes.isNotEmpty() || result.confirmedEmpty)
+
+            if (canEvaluateVanished && !wasInitialBaseline) {
                 val activeBefore = existingList.filter { !it.isVanished }
-                for (prev in activeBefore) {
-                    if (prev.originalShortcode !in seenCodes) {
+                val missingCandidates = activeBefore.filter { it.originalShortcode !in seenCodes }
+                val isMassDropAnomaly = !result.confirmedEmpty &&
+                    activeBefore.size >= 3 &&
+                    missingCandidates.size > (activeBefore.size / 2)
+
+                if (isMassDropAnomaly) {
+                    AppLogger.w(
+                        "ProfileInspector",
+                        "Repost vanish guard: ignored mass-drop anomaly for @$cleanUser (${missingCandidates.size}/${activeBefore.size} missing in single scan)"
+                    )
+                } else {
+                    for (prev in missingCandidates) {
+                        val streakKey = "$cleanUser:${prev.originalShortcode}"
+                        val nextStreak = (repostMissingStreakMap[streakKey] ?: 0) + 1
+                        if (nextStreak < REPOST_VANISH_CONFIRM_SCANS) {
+                            repostMissingStreakMap[streakKey] = nextStreak
+                            AppLogger.d(
+                                "ProfileInspector",
+                                "Repost @$cleanUser/${prev.originalShortcode} missing scan $nextStreak/$REPOST_VANISH_CONFIRM_SCANS — waiting to confirm"
+                            )
+                            continue
+                        }
+
+                        repostMissingStreakMap.remove(streakKey)
                         repostDao.markVanished(prev.id, now)
+
+                        val recentLog = database.changeLogDao().getLatestLogForEventAndOldValue(
+                            cleanUser,
+                            "repost_vanished",
+                            prev.originalShortcode
+                        )
+                        if (recentLog != null && (now - recentLog.timestamp) < REPOST_VANISHED_DEDUP_WINDOW_MS) {
+                            continue
+                        }
+
                         val authorLabel = prev.originalAuthorUsername
                             .takeIf { it.isNotBlank() }
                             ?.let { "@$it" }
@@ -3856,5 +3914,7 @@ class ProfileInspector(
         private const val HIGHLIGHT_VANISH_CONFIRM_SCANS = 2
         private const val CONSECUTIVE_UNFOLLOW_CONFIRMS = 2
         private const val POST_VANISHED_DEDUP_WINDOW_MS = 12L * 60L * 60L * 1000L
+        private const val REPOST_VANISH_CONFIRM_SCANS = 3
+        private const val REPOST_VANISHED_DEDUP_WINDOW_MS = 12L * 60L * 60L * 1000L
     }
 }

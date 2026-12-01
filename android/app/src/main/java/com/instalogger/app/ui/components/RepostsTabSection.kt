@@ -382,35 +382,70 @@ private fun RepostGridCard(
             }
         }
 
-        // Bottom author tag
+        // Bottom author tag + likes pill
         Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
                 .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.Repeat,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.88f),
-                modifier = Modifier.size(11.dp)
-            )
-            val footerText = when {
-                repost.isOwnPost -> stringResource(R.string.reposts_own_post_badge)
-                repost.originalAuthorUsername.isNotBlank() -> "@${repost.originalAuthorUsername}"
-                else -> repost.originalShortcode
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Repeat,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.88f),
+                    modifier = Modifier.size(11.dp)
+                )
+                val footerText = when {
+                    repost.isOwnPost -> stringResource(R.string.reposts_own_post_badge)
+                    repost.originalAuthorUsername.isNotBlank() -> "@${repost.originalAuthorUsername}"
+                    else -> repost.originalShortcode
+                }
+                Text(
+                    text = footerText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            Text(
-                text = footerText,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+
+            if (repost.likeCount > 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Favorite,
+                        contentDescription = null,
+                        tint = Color(0xFFFF5A79),
+                        modifier = Modifier.size(10.dp)
+                    )
+                    Text(
+                        text = formatCompactEngagementCount(repost.likeCount),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1
+                    )
+                }
+            }
         }
+    }
+}
+
+private fun formatCompactEngagementCount(count: Int): String {
+    return when {
+        count >= 1_000_000 -> String.format(java.util.Locale.US, "%.1fM", count / 1_000_000f).removeSuffix(".0M").let { if (it.endsWith("M")) it else "${it}M" }
+        count >= 1_000 -> String.format(java.util.Locale.US, "%.1fK", count / 1_000f).removeSuffix(".0K").let { if (it.endsWith("K")) it else "${it}K" }
+        else -> count.toString()
     }
 }
 

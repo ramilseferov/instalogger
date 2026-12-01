@@ -80,7 +80,7 @@ fun PostCommentsBottomSheet(
     val context = LocalContext.current
     val app = context.applicationContext as InstaLoggerApp
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberLockedModalBottomSheetState()
 
     val allComments by app.database.postCommentDao()
         .getCommentsForPostFlow(post.id)
@@ -175,6 +175,7 @@ fun PostCommentsBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(maxSheetHeight)
+                .blockSheetScrollDismiss()
                 .navigationBarsPadding()
                 .imePadding()
         ) {

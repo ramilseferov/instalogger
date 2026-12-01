@@ -807,14 +807,27 @@ def action_check_highlights(target: str, output_dir: str, session_path: Optional
         print(json.dumps({"status": "error", "message": f"Failed to fetch highlights: {e}"}))
 
 
-def _extract_reposts_from_obj(obj, target_username: str, out: list, seen: set):
+def _extract_reposts_from_obj(obj, target_username: str, out: list, seen: set, meta_flags: Optional[dict] = None):
     """Recursively collect media/repost nodes from Instagram JSON payloads without downloading media."""
     if isinstance(obj, list):
         for item in obj:
-            _extract_reposts_from_obj(item, target_username, out, seen)
+            _extract_reposts_from_obj(item, target_username, out, seen, meta_flags)
         return
     if not isinstance(obj, dict):
         return
+
+    if meta_flags is not None:
+        page_info = obj.get("page_info")
+        if isinstance(page_info, dict) and "has_next_page" in page_info:
+            if page_info.get("has_next_page") is True:
+                meta_flags["has_more_pages"] = True
+            elif page_info.get("has_next_page") is False:
+                meta_flags["saw_explicit_end"] = True
+        if "more_available" in obj:
+            if obj.get("more_available") is True:
+                meta_flags["has_more_pages"] = True
+            elif obj.get("more_available") is False:
+                meta_flags["saw_explicit_end"] = True
 
     node = obj.get("media") if isinstance(obj.get("media"), dict) else obj.get("node") if isinstance(obj.get("node"), dict) else obj
     if isinstance(node, dict):
@@ -865,6 +878,24 @@ def _extract_reposts_from_obj(obj, target_username: str, out: list, seen: set):
                 except Exception:
                     ts_int = int(time.time())
 
+                like_count = node.get("like_count")
+                if like_count is None and isinstance(node.get("edge_media_preview_like"), dict):
+                    like_count = node["edge_media_preview_like"].get("count")
+                if like_count is None and isinstance(node.get("edge_liked_by"), dict):
+                    like_count = node["edge_liked_by"].get("count")
+                try:
+                    like_count_int = max(0, int(like_count or 0))
+                except Exception:
+                    like_count_int = 0
+
+                comment_count = node.get("comment_count")
+                if comment_count is None and isinstance(node.get("edge_media_to_comment"), dict):
+                    comment_count = node["edge_media_to_comment"].get("count")
+                try:
+                    comment_count_int = max(0, int(comment_count or 0))
+                except Exception:
+                    comment_count_int = 0
+
                 media_id = str(node.get("pk") or node.get("id") or code)
                 out.append({
                     "original_shortcode": code,
@@ -876,11 +907,13 @@ def _extract_reposts_from_obj(obj, target_username: str, out: list, seen: set):
                     "thumbnail_url": thumb,
                     "reposted_at": ts_int,
                     "is_own_post": bool(author_user and author_user == target_username.lower()),
+                    "like_count": like_count_int,
+                    "comment_count": comment_count_int,
                 })
 
     for val in obj.values():
         if isinstance(val, (dict, list)):
-            _extract_reposts_from_obj(val, target_username, out, seen)
+            _extract_reposts_from_obj(val, target_username, out, seen, meta_flags)
 
 
 def action_fetch_reposts(target: str, session_path: Optional[str], limit: int = 60):
@@ -913,34 +946,49 @@ def action_fetch_reposts(target: str, session_path: Optional[str], limit: int = 
     seen = set()
     authoritative = False
     is_private = False
+    has_more_pages = False
+    confirmed_empty = False
+    meta_flags = {"has_more_pages": False, "saw_explicit_end": False}
 
     try:
         url = f"https://www.instagram.com/{clean_target}/reposts/"
         req = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(req, timeout=18) as resp:
+            final_url = str(getattr(resp, "geturl", lambda: url)()).lower()
             html = resp.read().decode("utf-8", errors="ignore")
 
         lower_html = html.lower()
+        is_login_wall = (
+            "/accounts/login" in final_url
+            or "login_and_signup_page" in lower_html
+            or ("\"viewer\":null" in lower_html and "log in to instagram" in lower_html)
+        )
         if "this account is private" in lower_html or '"is_private":true' in lower_html:
             if '"followed_by_viewer":true' not in lower_html:
                 is_private = True
 
         # Extract embedded JSON script payloads (Relay/GraphQL/SSR)
+        used_structured_json = False
         for script_body in re.findall(r'<script[^>]*type="application/json"[^>]*>(.*?)</script>', html, re.S):
             if "repost" not in script_body.lower() and "shortcode" not in script_body.lower() and '"code":' not in script_body:
                 continue
             try:
                 parsed = json.loads(script_body)
-                _extract_reposts_from_obj(parsed, clean_target, items, seen)
+                before_len = len(items)
+                _extract_reposts_from_obj(parsed, clean_target, items, seen, meta_flags)
+                if len(items) > before_len:
+                    used_structured_json = True
             except Exception:
                 continue
 
         # Lightweight anchor fallback for /p/CODE or /reel/CODE when JSON is omitted
-        if not items and not is_private:
+        used_anchor_fallback = False
+        if not items and not is_private and not is_login_wall:
             for kind, code in re.findall(r'/(p|reel|tv)/([A-Za-z0-9_-]{6,20})/?', html):
                 if code in seen:
                     continue
                 seen.add(code)
+                used_anchor_fallback = True
                 items.append({
                     "original_shortcode": code,
                     "original_media_id": code,
@@ -951,18 +999,40 @@ def action_fetch_reposts(target: str, session_path: Optional[str], limit: int = 
                     "thumbnail_url": "",
                     "reposted_at": int(time.time()),
                     "is_own_post": False,
+                    "like_count": 0,
+                    "comment_count": 0,
                 })
                 if len(items) >= limit:
                     break
 
-        if not is_private and ("/reposts/" in lower_html or items or "no reposts" in lower_html):
-            authoritative = True
+        empty_markers = (
+            "no reposts yet",
+            "no reposts",
+            "henüz yeniden paylaşım yok",
+            "hələ repost yoxdur",
+            "нет репостов",
+            "aún no hay publicaciones compartidas",
+            "noch keine reposts",
+            "aucune republication",
+            "暂无转发",
+        )
+        confirmed_empty = (not is_private and not is_login_wall and len(items) == 0 and any(m in lower_html for m in empty_markers))
+        has_more_pages = bool(meta_flags["has_more_pages"] or len(items) >= limit or used_anchor_fallback)
+
+        # CRITICAL: Single SSR HTML responses frequently omit reposts or return only page 1.
+        # Only mark authoritative when we either saw an explicit empty-reposts banner OR
+        # parsed structured JSON that explicitly signaled page_info.has_next_page == False / more_available == False.
+        if not is_private and not is_login_wall and not has_more_pages:
+            if confirmed_empty or (used_structured_json and meta_flags["saw_explicit_end"] and len(items) > 0):
+                authoritative = True
 
         print(json.dumps({
             "status": "ok",
             "target": clean_target,
             "is_private": is_private,
             "authoritative": authoritative,
+            "has_more_pages": has_more_pages,
+            "confirmed_empty": confirmed_empty,
             "items": items[:limit],
             "count": min(len(items), limit),
         }))
@@ -972,6 +1042,8 @@ def action_fetch_reposts(target: str, session_path: Optional[str], limit: int = 
             "target": clean_target,
             "is_private": is_private,
             "authoritative": False,
+            "has_more_pages": True,
+            "confirmed_empty": False,
             "items": [],
             "count": 0,
             "message": str(e),

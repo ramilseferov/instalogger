@@ -61,7 +61,7 @@ fun ThemeAppearanceBottomSheet(
     onDismissRequest: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberLockedModalBottomSheetState()
     val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.86f).dp
 
     ModalBottomSheet(
@@ -84,6 +84,7 @@ fun ThemeAppearanceBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = maxSheetHeight)
+                .blockSheetScrollDismiss()
                 .navigationBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())

@@ -125,6 +125,19 @@ def assert_no_forbidden_staged(root: Path) -> None:
         sys.exit(2)
 
 
+def ensure_real_git_identity(root: Path) -> None:
+    cur_name = run_git(root, ["config", "--get", "user.name"], check=False).stdout.strip()
+    cur_email = run_git(root, ["config", "--get", "user.email"], check=False).stdout.strip()
+    if cur_name and cur_email:
+        return
+    head_name = run_git(root, ["log", "-1", "--format=%an"], check=False).stdout.strip()
+    head_email = run_git(root, ["log", "-1", "--format=%ae"], check=False).stdout.strip()
+    if head_name and not cur_name:
+        run_git(root, ["config", "user.name", head_name])
+    if head_email and not cur_email:
+        run_git(root, ["config", "user.email", head_email])
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="InstaLogger safe GitHub sync and push helper")
     parser.add_argument("--repo", default="", help=f"GitHub owner/repo (default: auto-detected or {DEFAULT_REPO})")
@@ -134,6 +147,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("-m", "--commit", default="", help="Stage specified paths (or tracked changes) and create a commit")
     parser.add_argument("--paths", nargs="*", default=[], help="Explicit file paths to stage with --commit")
     parser.add_argument("--push", action="store_true", help="Push current branch to origin over HTTPS without modifying .git/config")
+    parser.add_argument("--force-with-lease", action="store_true", help="Use --force-with-lease when pushing")
     return parser.parse_args()
 
 
@@ -145,6 +159,7 @@ def main() -> None:
 
     if args.init_sync:
         bootstrap_git_if_needed(root, repo, args.branch, token)
+        ensure_real_git_identity(root)
 
     if args.status:
         if not (root / ".git").exists():
@@ -164,6 +179,7 @@ def main() -> None:
         sys.exit(1)
 
     if args.commit:
+        ensure_real_git_identity(root)
         if args.paths:
             run_git(root, ["add", "--"] + args.paths)
         else:
@@ -186,7 +202,11 @@ def main() -> None:
             sys.exit(1)
         # Keep remote URL clean before pushing
         bootstrap_git_if_needed(root, repo, args.branch, token)
-        run_git(root, ["push", "origin", args.branch], token=token)
+        push_args = ["push"]
+        if args.force_with_lease:
+            push_args.append("--force-with-lease")
+        push_args.extend(["origin", args.branch])
+        run_git(root, push_args, token=token)
         sha = run_git(root, ["rev-parse", "--short", "HEAD"]).stdout.strip()
         print(f"[push] Pushed {sha} -> origin/{args.branch} ({repo})")
 

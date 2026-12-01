@@ -37,12 +37,17 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
+import com.instalogger.app.data.local.NotificationEntity
+import com.instalogger.app.data.local.PostEntity
+import com.instalogger.app.data.local.RepostEntity
 import com.instalogger.app.settings.NotificationCategory
 import com.instalogger.app.ui.animation.bouncyClickable
 import com.instalogger.app.ui.components.HeaderActionButton
+import com.instalogger.app.ui.components.InstagramPostViewerDialog
 import com.instalogger.app.ui.components.NotificationItem
 import com.instalogger.app.ui.components.NotificationSettingsBottomSheet
 import com.instalogger.app.ui.components.ReachabilityHeader
+import com.instalogger.app.ui.components.RepostViewerDialog
 import com.instalogger.app.ui.components.StatusBadge
 import com.instalogger.app.ui.components.UnifiedEmptyState
 import com.instalogger.app.ui.theme.AccentBlue
@@ -87,6 +92,111 @@ fun NotificationCenterScreen(
     var isRefreshing by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
+    var selectedRepostForViewer by remember { mutableStateOf<RepostEntity?>(null) }
+    var selectedPostForViewer by remember { mutableStateOf<PostEntity?>(null) }
+
+    val shortcodePattern = remember { Regex("""/(?:p|reel|tv)/([A-Za-z0-9_-]{5,32})""") }
+
+    fun openMediaFromNotification(notif: NotificationEntity) {
+        scope.launch {
+            val type = notif.eventType.lowercase(java.util.Locale.ROOT)
+            val cleanUser = notif.username.trim().removePrefix("@").lowercase(java.util.Locale.ROOT)
+            val rawRef = notif.refId?.trim().orEmpty()
+            val shortcode = when {
+                rawRef.contains(":") -> rawRef.substringAfter(":").trim()
+                rawRef.isNotBlank() && !rawRef.contains(" ") -> rawRef
+                else -> shortcodePattern.find("${notif.message} ${notif.subtitleMeta.orEmpty()}")?.groupValues?.getOrNull(1).orEmpty()
+            }
+
+            if (type.startsWith("repost_")) {
+                val resolvedRepost = withContext(Dispatchers.IO) {
+                    val dao = app.database.repostDao()
+                    val byComposite = if (shortcode.isNotBlank() && cleanUser.isNotBlank()) {
+                        dao.getById("${cleanUser}_$shortcode") ?: dao.getById("$cleanUser:$shortcode")
+                    } else null
+                    val byShortcode = byComposite ?: shortcode.takeIf { it.isNotBlank() }?.let { dao.findByShortcode(it) }
+                    if (byShortcode != null) {
+                        byShortcode
+                    } else if (shortcode.isNotBlank()) {
+                        val parsedAuthor = notif.subtitleMeta
+                            ?.substringBefore("·")
+                            ?.trim()
+                            ?.removePrefix("@")
+                            ?.takeIf { it.isNotBlank() && !it.startsWith("/") }
+                            ?: ""
+                        val parsedCaption = notif.subtitleMeta
+                            ?.takeIf { it.contains("·") }
+                            ?.substringAfter("·")
+                            ?.trim()
+                        val mType = notif.mediaType.orEmpty().lowercase(java.util.Locale.ROOT)
+                        RepostEntity(
+                            id = "${cleanUser.ifBlank { "notif" }}_$shortcode",
+                            targetUsername = cleanUser,
+                            originalShortcode = shortcode,
+                            originalAuthorUsername = parsedAuthor,
+                            mediaType = when {
+                                mType.contains("reel") -> "reel"
+                                mType.contains("video") -> "video"
+                                mType.contains("carousel") -> "carousel"
+                                else -> "image"
+                            },
+                            caption = parsedCaption,
+                            thumbnailUrl = notif.mediaThumbnailPath?.takeIf { it.startsWith("http") }.orEmpty(),
+                            repostedAt = notif.timestamp,
+                            firstSeenAt = notif.timestamp,
+                            lastSeenAt = notif.timestamp,
+                            isVanished = type == "repost_vanished",
+                            vanishedAt = if (type == "repost_vanished") notif.timestamp else null
+                        )
+                    } else {
+                        null
+                    }
+                }
+                if (resolvedRepost != null) {
+                    selectedRepostForViewer = resolvedRepost
+                    return@launch
+                }
+            } else if (type.startsWith("post_")) {
+                val resolvedPost = withContext(Dispatchers.IO) {
+                    shortcode.takeIf { it.isNotBlank() }?.let { app.database.postDao().getPostById(it) }
+                }
+                if (resolvedPost != null) {
+                    selectedPostForViewer = resolvedPost
+                    return@launch
+                }
+                // If not in local posts DB (e.g. public account or not archived yet), open via RepostViewerDialog's 3-tier online/cache resolver!
+                if (shortcode.isNotBlank()) {
+                    val mType = notif.mediaType.orEmpty().lowercase(java.util.Locale.ROOT)
+                    selectedRepostForViewer = RepostEntity(
+                        id = "${cleanUser.ifBlank { "post" }}_$shortcode",
+                        targetUsername = cleanUser,
+                        originalShortcode = shortcode,
+                        originalAuthorUsername = cleanUser,
+                        mediaType = when {
+                            mType.contains("reel") -> "reel"
+                            mType.contains("video") -> "video"
+                            mType.contains("carousel") -> "carousel"
+                            else -> "image"
+                        },
+                        caption = notif.subtitleMeta?.takeIf { !it.startsWith("/p/") },
+                        thumbnailUrl = notif.mediaThumbnailPath?.takeIf { it.startsWith("http") }.orEmpty(),
+                        repostedAt = notif.timestamp,
+                        firstSeenAt = notif.timestamp,
+                        lastSeenAt = notif.timestamp,
+                        isVanished = type == "post_vanished",
+                        vanishedAt = if (type == "post_vanished") notif.timestamp else null
+                    )
+                    return@launch
+                }
+            }
+
+            // Fallback: open the target's profile tab if shortcode wasn't available
+            if (cleanUser.isNotBlank()) {
+                val tab = com.instalogger.app.ui.components.resolveProfileTabForEvent(notif.eventType)
+                onNavigateToDetail(cleanUser, tab)
+            }
+        }
+    }
 
     val filteredNotifications = remember(notifications, selectedFilter) {
         when (selectedFilter) {
@@ -312,6 +422,9 @@ fun NotificationCenterScreen(
                                 onOpenTarget = { username, tabIndex ->
                                     onNavigateToDetail(username, tabIndex)
                                 },
+                                onOpenMedia = { notif ->
+                                    openMediaFromNotification(notif)
+                                },
                                 modifier = Modifier.animateItem()
                             )
                         }
@@ -370,5 +483,23 @@ fun NotificationCenterScreen(
 
     if (showSettingsSheet) {
         NotificationSettingsBottomSheet(onDismissRequest = { showSettingsSheet = false })
+    }
+
+    selectedRepostForViewer?.let { repost ->
+        RepostViewerDialog(
+            repost = repost,
+            onDismiss = { selectedRepostForViewer = null },
+            onOpenAuthorProfile = { author ->
+                selectedRepostForViewer = null
+                onNavigateToDetail(author, 0)
+            }
+        )
+    }
+
+    selectedPostForViewer?.let { post ->
+        InstagramPostViewerDialog(
+            post = post,
+            onDismiss = { selectedPostForViewer = null }
+        )
     }
 }
