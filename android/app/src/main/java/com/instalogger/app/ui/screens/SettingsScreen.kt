@@ -81,6 +81,7 @@ import com.instalogger.app.settings.ArchiverSpeedPreset
 import com.instalogger.app.settings.ThemeMode
 import com.instalogger.app.ui.animation.bouncyClickable
 import com.instalogger.app.ui.components.AnimatedSegmentedSelector
+import com.instalogger.app.ui.components.AppDisguiseBottomSheet
 import com.instalogger.app.ui.components.BackupExportImportBottomSheet
 import com.instalogger.app.ui.components.DataManagementBottomSheet
 import com.instalogger.app.ui.components.LanguagePickerBottomSheet
@@ -153,7 +154,11 @@ fun SettingsScreen(
     val autoLockTimeout by appLockManager.autoLockTimeoutSeconds.collectAsStateWithLifecycle()
     var isLockConfigured by remember { mutableStateOf(appLockManager.isLockConfigured()) }
 
+    val activeDisguisePreset by app.settingsManager.activeDisguisePreset.collectAsStateWithLifecycle()
+    val isCalcVaultEnabled by appLockManager.isCalculatorVaultEnabled.collectAsStateWithLifecycle()
+
     var showThemeSheet by remember { mutableStateOf(false) }
+    var showDisguiseSheet by remember { mutableStateOf(false) }
     var showLanguageSheet by remember { mutableStateOf(false) }
     var showNotifSettingsSheet by remember { mutableStateOf(false) }
     var showDataManagementSheet by remember { mutableStateOf(false) }
@@ -255,6 +260,27 @@ fun SettingsScreen(
                             badgeText = themeLabel,
                             badgeColor = AccentBlue,
                             onClick = { showThemeSheet = true }
+                        )
+
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 62.dp, end = 16.dp),
+                            thickness = 0.7.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        )
+
+                        val disguiseBadgeLabel = if (isCalcVaultEnabled) {
+                            stringResource(R.string.disguise_badge_calc_vault)
+                        } else {
+                            stringResource(activeDisguisePreset.labelRes)
+                        }
+                        SettingsHubRow(
+                            icon = Icons.Default.Apps,
+                            iconTint = StatusAmber,
+                            title = stringResource(R.string.disguise_settings_row_title),
+                            subtitle = stringResource(R.string.disguise_settings_row_desc),
+                            badgeText = disguiseBadgeLabel,
+                            badgeColor = if (isCalcVaultEnabled || activeDisguisePreset.key != "default") StatusGreen else AccentBlue,
+                            onClick = { showDisguiseSheet = true }
                         )
 
                         HorizontalDivider(
@@ -1542,6 +1568,12 @@ fun SettingsScreen(
                 scope.launch { app.settingsManager.changeThemeWithAnimation(mode) }
             },
             onDismissRequest = { showThemeSheet = false }
+        )
+    }
+
+    if (showDisguiseSheet) {
+        AppDisguiseBottomSheet(
+            onDismissRequest = { showDisguiseSheet = false }
         )
     }
 

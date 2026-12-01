@@ -34,6 +34,18 @@ class AppLockManager private constructor(context: Context) {
     private val _lockoutRemainingSeconds = MutableStateFlow(0)
     val lockoutRemainingSeconds: StateFlow<Int> = _lockoutRemainingSeconds.asStateFlow()
 
+    private val _isCalculatorVaultEnabled = MutableStateFlow(false)
+    val isCalculatorVaultEnabled: StateFlow<Boolean> = _isCalculatorVaultEnabled.asStateFlow()
+
+    private val _isCalculatorVaultLocked = MutableStateFlow(false)
+    val isCalculatorVaultLocked: StateFlow<Boolean> = _isCalculatorVaultLocked.asStateFlow()
+
+    private val _isCalculatorAutoUnlock = MutableStateFlow(false)
+    val isCalculatorAutoUnlock: StateFlow<Boolean> = _isCalculatorAutoUnlock.asStateFlow()
+
+    private val _hasCalculatorPin = MutableStateFlow(false)
+    val hasCalculatorPin: StateFlow<Boolean> = _hasCalculatorPin.asStateFlow()
+
     private var lastBackgroundTimestamp: Long = 0L
     private var lockoutJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -58,7 +70,13 @@ class AppLockManager private constructor(context: Context) {
         _isBiometricEnabled.value = prefs.getBoolean(KEY_BIOMETRIC_ENABLED, true)
         _isSecureScreenEnabled.value = prefs.getBoolean(KEY_SECURE_SCREEN, true)
         _autoLockTimeoutSeconds.value = prefs.getInt(KEY_AUTOLOCK_TIMEOUT, 0)
+        _isCalculatorAutoUnlock.value = prefs.getBoolean(KEY_CALC_AUTO_UNLOCK, false)
+        _hasCalculatorPin.value = !prefs.getString(KEY_CALC_PIN_HASH, null).isNullOrBlank()
+        _isCalculatorVaultEnabled.value = prefs.getBoolean(KEY_CALC_VAULT_ENABLED, false) && _hasCalculatorPin.value
 
+        if (_isCalculatorVaultEnabled.value) {
+            _isCalculatorVaultLocked.value = true
+        }
         if (isLockConfigured()) {
             _isAppLocked.value = true
         }
@@ -143,17 +161,72 @@ class AppLockManager private constructor(context: Context) {
         }
     }
 
+    fun isCalculatorPinConfigured(): Boolean {
+        val hash = prefs.getString(KEY_CALC_PIN_HASH, null)
+        return !hash.isNullOrBlank()
+    }
+
+    fun setCalculatorPin(pin: String) {
+        val cleanPin = pin.filter { it.isDigit() }
+        if (cleanPin.length < 4) return
+        val salt = generateSalt()
+        val hash = hashPin(cleanPin, salt)
+        prefs.edit()
+            .putString(KEY_CALC_PIN_HASH, "$salt:$hash")
+            .putBoolean(KEY_CALC_VAULT_ENABLED, true)
+            .apply()
+        _hasCalculatorPin.value = true
+        _isCalculatorVaultEnabled.value = true
+        _isCalculatorVaultLocked.value = false
+    }
+
+    fun verifyCalculatorPin(input: String): Boolean {
+        val stored = prefs.getString(KEY_CALC_PIN_HASH, null) ?: return false
+        val parts = stored.split(":")
+        if (parts.size != 2) return false
+        return hashPin(input.trim(), parts[0]) == parts[1]
+    }
+
+    fun unlockCalculatorWithCode(input: String): Boolean {
+        if (!verifyCalculatorPin(input)) return false
+        _isCalculatorVaultLocked.value = false
+        _isAppLocked.value = false
+        return true
+    }
+
+    fun setCalculatorVaultEnabled(enabled: Boolean) {
+        val effective = enabled && isCalculatorPinConfigured()
+        _isCalculatorVaultEnabled.value = effective
+        prefs.edit().putBoolean(KEY_CALC_VAULT_ENABLED, effective).apply()
+        if (!effective) {
+            _isCalculatorVaultLocked.value = false
+        }
+    }
+
+    fun setCalculatorAutoUnlock(enabled: Boolean) {
+        _isCalculatorAutoUnlock.value = enabled
+        prefs.edit().putBoolean(KEY_CALC_AUTO_UNLOCK, enabled).apply()
+    }
+
+    fun lockCalculatorVaultNow() {
+        if (_isCalculatorVaultEnabled.value && isCalculatorPinConfigured()) {
+            _isCalculatorVaultLocked.value = true
+        }
+    }
+
     fun onAppBackgrounded() {
         lastBackgroundTimestamp = System.currentTimeMillis()
     }
 
     fun onAppForegrounded() {
-        if (!isLockConfigured()) return
-
         val timeout = _autoLockTimeoutSeconds.value
         val elapsedMillis = System.currentTimeMillis() - lastBackgroundTimestamp
+        val shouldLockByTimeout = lastBackgroundTimestamp > 0L && (timeout == 0 || elapsedMillis >= (timeout * 1000L))
 
-        if (timeout == 0 || elapsedMillis >= (timeout * 1000L)) {
+        if (_isCalculatorVaultEnabled.value && isCalculatorPinConfigured() && shouldLockByTimeout) {
+            _isCalculatorVaultLocked.value = true
+        }
+        if (isLockConfigured() && shouldLockByTimeout) {
             _isAppLocked.value = true
         }
         checkActiveLockout()
@@ -255,6 +328,9 @@ class AppLockManager private constructor(context: Context) {
         private const val KEY_AUTOLOCK_TIMEOUT = "sec_autolock_timeout"
         private const val KEY_FAILED_ATTEMPTS = "sec_failed_attempts"
         private const val KEY_LOCKOUT_UNTIL = "sec_lockout_until"
+        private const val KEY_CALC_PIN_HASH = "sec_calc_pin_hash"
+        private const val KEY_CALC_VAULT_ENABLED = "sec_calc_vault_enabled"
+        private const val KEY_CALC_AUTO_UNLOCK = "sec_calc_auto_unlock"
 
         const val MAX_FAILED_ATTEMPTS = 5
         const val LOCKOUT_DURATION_SECONDS = 30

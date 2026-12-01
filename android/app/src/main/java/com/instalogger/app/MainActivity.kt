@@ -10,7 +10,14 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -49,7 +56,9 @@ import com.instalogger.app.ui.components.UpdateBottomSheet
 import com.instalogger.app.ui.components.languageTransitionBlur
 import com.instalogger.app.ui.screens.*
 import com.instalogger.app.ui.theme.InstaLoggerTheme
+import com.instalogger.app.util.AppDisguiseManager
 import com.instalogger.app.util.LanguageManager
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 @Immutable
@@ -117,6 +126,23 @@ class MainActivity : FragmentActivity() {
         LanguageManager.init(this)
         val app = application as InstaLoggerApp
 
+        // Sync Recents screen label & icon with active disguise preset / custom name
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                combine(
+                    app.settingsManager.activeDisguisePreset,
+                    app.settingsManager.customRecentsName
+                ) { preset, customName -> preset to customName }
+                    .collect { (preset, customName) ->
+                        AppDisguiseManager.applyRecentsTaskDescription(
+                            this@MainActivity,
+                            preset,
+                            customName.takeIf { it.isNotBlank() }
+                        )
+                    }
+            }
+        }
+
         // Dynamic FLAG_SECURE management to block screenshots and recents previews
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -162,6 +188,7 @@ class MainActivity : FragmentActivity() {
             val currentLanguage by LanguageManager.currentLanguage.collectAsState()
             val themeMode by app.settingsManager.themeMode.collectAsState()
             val startupState by app.startupProgress.collectAsStateWithLifecycle()
+            val isCalculatorVaultLocked by app.appLockManager.isCalculatorVaultLocked.collectAsStateWithLifecycle()
             val isAppLocked by app.appLockManager.isAppLocked.collectAsStateWithLifecycle()
             val isLockConfigured = remember(isAppLocked) { app.appLockManager.isLockConfigured() }
 
@@ -178,13 +205,37 @@ class MainActivity : FragmentActivity() {
                 LocalConfiguration provides localizedConfiguration
             ) {
                 InstaLoggerTheme(themeMode = themeMode) {
+                    val gateState = when {
+                        isCalculatorVaultLocked -> 0
+                        isAppLocked && isLockConfigured -> 1
+                        else -> 2
+                    }
                     Box(modifier = Modifier.fillMaxSize()) {
-                        if (isAppLocked && isLockConfigured) {
-                            AppLockScreen(
-                                activity = this@MainActivity,
-                                appLockManager = app.appLockManager
-                            )
-                        } else {
+                        AnimatedContent(
+                            targetState = gateState,
+                            transitionSpec = {
+                                (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                                    scaleIn(initialScale = 0.96f, animationSpec = tween(240, easing = FastOutSlowInEasing)))
+                                    .togetherWith(
+                                        fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                                            scaleOut(targetScale = 1.03f, animationSpec = tween(180, easing = FastOutSlowInEasing))
+                                    )
+                            },
+                            label = "vault_gate_transition"
+                        ) { activeGate ->
+                            when (activeGate) {
+                                0 -> {
+                                    CalculatorVaultScreen(
+                                        appLockManager = app.appLockManager
+                                    )
+                                }
+                                1 -> {
+                                    AppLockScreen(
+                                        activity = this@MainActivity,
+                                        appLockManager = app.appLockManager
+                                    )
+                                }
+                                else -> {
                             val navController = rememberNavController()
                             val navBackStackEntry by navController.currentBackStackEntryAsState()
                             val currentNavRoute = navBackStackEntry?.destination?.route
@@ -332,9 +383,13 @@ class MainActivity : FragmentActivity() {
                                 LanguageBlurOverlay(isBlurActive = isSettingsTransitionActive)
                                 UpdateBottomSheet(updateManager = app.updateManager)
                             }
+                                }
+                            }
                         }
 
-                        SplashOverlay(state = startupState)
+                        if (!isCalculatorVaultLocked) {
+                            SplashOverlay(state = startupState)
+                        }
                     }
                 }
             }

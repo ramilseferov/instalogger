@@ -21,6 +21,8 @@ import com.instalogger.app.engine.pool.FollowerPoolMode
 import com.instalogger.app.engine.pool.FollowerPoolPolicy
 import com.instalogger.app.engine.pool.TargetPoolOverride
 import com.instalogger.app.update.AppUpdateChannel
+import com.instalogger.app.util.AppDisguisePreset
+import com.instalogger.app.util.NotificationIconStyle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -286,6 +288,36 @@ class AppSettingsManager(private val context: Context) {
 
     private val _vibrationEnabled = MutableStateFlow(loadBoolean(KEY_NOTIF_VIBRATION, true))
     val vibrationEnabled: StateFlow<Boolean> = _vibrationEnabled.asStateFlow()
+
+    // Disguise & Recents Stealth Preferences
+    private val _activeDisguisePreset = MutableStateFlow(
+        AppDisguisePreset.fromKey(prefs.getString(KEY_DISGUISE_PRESET, AppDisguisePreset.DEFAULT.key))
+    )
+    val activeDisguisePreset: StateFlow<AppDisguisePreset> = _activeDisguisePreset.asStateFlow()
+
+    private val _customRecentsName = MutableStateFlow(prefs.getString(KEY_CUSTOM_RECENTS_NAME, "") ?: "")
+    val customRecentsName: StateFlow<String> = _customRecentsName.asStateFlow()
+
+    // Discreet / Stealth Notification Preferences
+    private val _stealthNotificationsEnabled = MutableStateFlow(loadBoolean(KEY_STEALTH_NOTIFS_ENABLED, false))
+    val stealthNotificationsEnabled: StateFlow<Boolean> = _stealthNotificationsEnabled.asStateFlow()
+
+    private val _stealthNotifTitle = MutableStateFlow(prefs.getString(KEY_STEALTH_NOTIF_TITLE, "") ?: "")
+    val stealthNotifTitle: StateFlow<String> = _stealthNotifTitle.asStateFlow()
+
+    private val _stealthNotifBody = MutableStateFlow(prefs.getString(KEY_STEALTH_NOTIF_BODY, "") ?: "")
+    val stealthNotifBody: StateFlow<String> = _stealthNotifBody.asStateFlow()
+
+    private val _stealthNotifIconStyle = MutableStateFlow(
+        NotificationIconStyle.fromKey(prefs.getString(KEY_STEALTH_NOTIF_ICON, NotificationIconStyle.DOT.key))
+    )
+    val stealthNotifIconStyle: StateFlow<NotificationIconStyle> = _stealthNotifIconStyle.asStateFlow()
+
+    private val _stealthNotifHideMedia = MutableStateFlow(loadBoolean(KEY_STEALTH_NOTIF_HIDE_MEDIA, true))
+    val stealthNotifHideMedia: StateFlow<Boolean> = _stealthNotifHideMedia.asStateFlow()
+
+    private val _stealthForegroundNotif = MutableStateFlow(loadBoolean(KEY_STEALTH_FOREGROUND_NOTIF, true))
+    val stealthForegroundNotif: StateFlow<Boolean> = _stealthForegroundNotif.asStateFlow()
 
     private val _daemonSyncEnabled = MutableStateFlow(loadBoolean(KEY_DAEMON_SYNC_ENABLED, false))
     val daemonSyncEnabled: StateFlow<Boolean> = _daemonSyncEnabled.asStateFlow()
@@ -681,6 +713,49 @@ class AppSettingsManager(private val context: Context) {
         prefs.edit().putBoolean(KEY_NOTIF_VIBRATION, enabled).apply()
     }
 
+    fun setActiveDisguisePreset(preset: AppDisguisePreset) {
+        _activeDisguisePreset.value = preset
+        prefs.edit().putString(KEY_DISGUISE_PRESET, preset.key).apply()
+    }
+
+    fun setCustomRecentsName(name: String) {
+        val clean = name.trim().take(32)
+        _customRecentsName.value = clean
+        prefs.edit().putString(KEY_CUSTOM_RECENTS_NAME, clean).apply()
+    }
+
+    fun setStealthNotificationsEnabled(enabled: Boolean) {
+        _stealthNotificationsEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_STEALTH_NOTIFS_ENABLED, enabled).apply()
+    }
+
+    fun setStealthNotifTitle(title: String) {
+        val clean = title.take(64)
+        _stealthNotifTitle.value = clean
+        prefs.edit().putString(KEY_STEALTH_NOTIF_TITLE, clean).apply()
+    }
+
+    fun setStealthNotifBody(body: String) {
+        val clean = body.take(140)
+        _stealthNotifBody.value = clean
+        prefs.edit().putString(KEY_STEALTH_NOTIF_BODY, clean).apply()
+    }
+
+    fun setStealthNotifIconStyle(style: NotificationIconStyle) {
+        _stealthNotifIconStyle.value = style
+        prefs.edit().putString(KEY_STEALTH_NOTIF_ICON, style.key).apply()
+    }
+
+    fun setStealthNotifHideMedia(hide: Boolean) {
+        _stealthNotifHideMedia.value = hide
+        prefs.edit().putBoolean(KEY_STEALTH_NOTIF_HIDE_MEDIA, hide).apply()
+    }
+
+    fun setStealthForegroundNotif(enabled: Boolean) {
+        _stealthForegroundNotif.value = enabled
+        prefs.edit().putBoolean(KEY_STEALTH_FOREGROUND_NOTIF, enabled).apply()
+    }
+
     fun setDaemonSyncEnabled(enabled: Boolean) {
         _daemonSyncEnabled.value = enabled
         prefs.edit().putBoolean(KEY_DAEMON_SYNC_ENABLED, enabled).apply()
@@ -922,6 +997,14 @@ class AppSettingsManager(private val context: Context) {
         const val KEY_REPOSTS_NOTIFY_VANISHED = "pref_reposts_notify_vanished"
         const val KEY_REPOSTS_BG_INDEX_ENABLED = "pref_reposts_bg_index_enabled"
         const val KEY_REPOSTS_BG_INTERVAL_MIN = "pref_reposts_bg_interval_min"
+        const val KEY_DISGUISE_PRESET = "pref_disguise_preset"
+        const val KEY_CUSTOM_RECENTS_NAME = "pref_custom_recents_name"
+        const val KEY_STEALTH_NOTIFS_ENABLED = "pref_stealth_notifs_enabled"
+        const val KEY_STEALTH_NOTIF_TITLE = "pref_stealth_notif_title"
+        const val KEY_STEALTH_NOTIF_BODY = "pref_stealth_notif_body"
+        const val KEY_STEALTH_NOTIF_ICON = "pref_stealth_notif_icon"
+        const val KEY_STEALTH_NOTIF_HIDE_MEDIA = "pref_stealth_notif_hide_media"
+        const val KEY_STEALTH_FOREGROUND_NOTIF = "pref_stealth_foreground_notif"
         const val DEFAULT_POOL_FIXED_THRESHOLD = 50L
         const val DEFAULT_POOL_PERCENT_THRESHOLD = 0.5f
         const val DEFAULT_POOL_SPIKE_MULTIPLIER = 3.0f

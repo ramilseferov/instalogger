@@ -60,9 +60,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import android.widget.Toast
+import androidx.compose.foundation.Image
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.res.painterResource
 import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
 import com.instalogger.app.engine.pool.FollowerPoolMode
+import com.instalogger.app.service.InstaLoggerForegroundService
 import com.instalogger.app.settings.AppSettingsManager
 import com.instalogger.app.settings.NotificationCategory
 import com.instalogger.app.settings.NotificationEventKey
@@ -72,6 +80,7 @@ import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.ShapeTokens
 import com.instalogger.app.ui.theme.StatusAmber
 import com.instalogger.app.ui.theme.StatusGreen
+import com.instalogger.app.util.NotificationIconStyle
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -89,6 +98,13 @@ fun NotificationSettingsBottomSheet(
     val inAppEnabled by settingsManager.inAppNotifications.collectAsStateWithLifecycle()
     val soundEnabled by settingsManager.soundEnabled.collectAsStateWithLifecycle()
     val vibrationEnabled by settingsManager.vibrationEnabled.collectAsStateWithLifecycle()
+
+    val stealthEnabled by settingsManager.stealthNotificationsEnabled.collectAsStateWithLifecycle()
+    val stealthTitle by settingsManager.stealthNotifTitle.collectAsStateWithLifecycle()
+    val stealthBody by settingsManager.stealthNotifBody.collectAsStateWithLifecycle()
+    val stealthIconStyle by settingsManager.stealthNotifIconStyle.collectAsStateWithLifecycle()
+    val stealthHideMedia by settingsManager.stealthNotifHideMedia.collectAsStateWithLifecycle()
+    val stealthForeground by settingsManager.stealthForegroundNotif.collectAsStateWithLifecycle()
 
     val poolMode by settingsManager.poolMode.collectAsStateWithLifecycle()
     val poolFixed by settingsManager.poolFixedThreshold.collectAsStateWithLifecycle()
@@ -229,6 +245,22 @@ fun NotificationSettingsBottomSheet(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
+
+                if (stealthEnabled) {
+                    Surface(
+                        shape = ShapeTokens.PillShape,
+                        color = StatusAmber.copy(alpha = 0.14f),
+                        border = BorderStroke(0.75.dp, StatusAmber.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = stringResource(R.string.stealth_notif_badge_active),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = StatusAmber,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
             }
 
             SlidingPillTabRow(
@@ -334,6 +366,48 @@ fun NotificationSettingsBottomSheet(
                                         }
                                     )
                                 }
+
+                                // Discreet / Stealth Notification Customizer Studio
+                                DiscreetNotificationCustomizerCard(
+                                    stealthEnabled = stealthEnabled,
+                                    stealthTitle = stealthTitle,
+                                    stealthBody = stealthBody,
+                                    stealthIconStyle = stealthIconStyle,
+                                    stealthHideMedia = stealthHideMedia,
+                                    stealthForeground = stealthForeground,
+                                    onToggleStealth = { enabled ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        settingsManager.setStealthNotificationsEnabled(enabled)
+                                        app.refreshNotificationChannels()
+                                        InstaLoggerForegroundService.refreshLanguageNotification()
+                                    },
+                                    onTitleChange = { settingsManager.setStealthNotifTitle(it) },
+                                    onBodyChange = { settingsManager.setStealthNotifBody(it) },
+                                    onSelectIcon = { style ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        settingsManager.setStealthNotifIconStyle(style)
+                                        InstaLoggerForegroundService.refreshLanguageNotification()
+                                    },
+                                    onToggleHideMedia = { hide ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        settingsManager.setStealthNotifHideMedia(hide)
+                                    },
+                                    onToggleForeground = { fg ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        settingsManager.setStealthForegroundNotif(fg)
+                                        app.refreshNotificationChannels()
+                                        InstaLoggerForegroundService.refreshLanguageNotification()
+                                    },
+                                    onSendTest = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        InstaLoggerForegroundService.sendStealthTestNotification(context)
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(R.string.stealth_notif_test_sent_toast),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                )
 
                                 // Android System Notification Settings Shortcut
                                 SettingsSectionBox {
