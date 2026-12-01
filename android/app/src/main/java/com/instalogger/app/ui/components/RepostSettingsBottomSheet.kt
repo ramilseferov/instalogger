@@ -51,28 +51,23 @@ fun RepostSettingsBottomSheet(
     onDismissRequest: () -> Unit,
     onFeedbackMessage: (String) -> Unit = {}
 ) {
-    val sheetState = rememberAppleModalBottomSheetState()
     val maxSheetHeight = rememberUniformSheetMaxHeight()
 
-    ModalBottomSheet(
+    AppModalBottomSheet(
         onDismissRequest = onDismissRequest,
-        sheetState = sheetState,
         shape = UniformSheetShape,
-        containerColor = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.uniformModalSheetModifier(),
-        dragHandle = { SheetDragHandle() }
-    ) {
+        containerColor = MaterialTheme.colorScheme.surface
+    ) { dismissSheet ->
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = maxSheetHeight)
-                .blockSheetScrollDismiss()
                 .navigationBarsPadding()
                 .imePadding()
         ) {
             LanguageManager.ProvideLocalizedContext {
                 RepostSettingsSheetContent(
-                    onDismiss = onDismissRequest,
+                    onDismiss = dismissSheet,
                     onFeedbackMessage = onFeedbackMessage
                 )
             }

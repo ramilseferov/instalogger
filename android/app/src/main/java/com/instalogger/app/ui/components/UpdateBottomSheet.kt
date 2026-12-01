@@ -170,22 +170,17 @@ fun UpdateBottomSheet(
         else -> available
     }
 
-    val sheetState = rememberAppleModalBottomSheetState()
     val maxSheetHeight = rememberUniformSheetMaxHeight()
-    ModalBottomSheet(
+    AppModalBottomSheet(
         onDismissRequest = { updateManager.dismissSheet() },
-        sheetState = sheetState,
         shape = UniformSheetShape,
-        containerColor = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.uniformModalSheetModifier(),
-        dragHandle = { SheetDragHandle() }
-    ) {
+        containerColor = MaterialTheme.colorScheme.surface
+    ) { dismissSheet ->
         LanguageManager.ProvideLocalizedContext {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = maxSheetHeight)
-                .blockSheetScrollDismiss()
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = 20.dp)
@@ -199,7 +194,7 @@ fun UpdateBottomSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 SheetCloseButton(
-                    onClick = { updateManager.dismissSheet() },
+                    onClick = dismissSheet,
                     contentDescription = stringResource(R.string.action_close)
                 )
             }

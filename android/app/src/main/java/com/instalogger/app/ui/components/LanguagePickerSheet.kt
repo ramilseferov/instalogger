@@ -90,26 +90,22 @@ fun LanguagePickerBottomSheet(
     onSelectLanguage: (String) -> Unit,
     onDismissRequest: () -> Unit
 ) {
-    val sheetState = rememberAppleModalBottomSheetState()
     val maxSheetHeight = rememberUniformSheetMaxHeight()
     val haptic = LocalHapticFeedback.current
     var searchQuery by remember { mutableStateOf("") }
-    val handleBackOrClose: () -> Unit = {
-        if (searchQuery.isNotEmpty()) {
-            searchQuery = ""
-        } else {
-            onDismissRequest()
-        }
-    }
 
-    ModalBottomSheet(
+    AppModalBottomSheet(
         onDismissRequest = onDismissRequest,
-        sheetState = sheetState,
         shape = UniformSheetShape,
-        containerColor = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.uniformModalSheetModifier(),
-        dragHandle = { SheetDragHandle() }
-    ) {
+        containerColor = MaterialTheme.colorScheme.surface
+    ) { dismissSheet ->
+        val handleBackOrClose: () -> Unit = {
+            if (searchQuery.isNotEmpty()) {
+                searchQuery = ""
+            } else {
+                dismissSheet()
+            }
+        }
         BackHandler(enabled = searchQuery.isNotEmpty()) {
             searchQuery = ""
         }

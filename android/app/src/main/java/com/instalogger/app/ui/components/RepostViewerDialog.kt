@@ -5,9 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.widget.MediaController
 import android.widget.Toast
-import android.widget.VideoView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -32,7 +30,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -321,23 +318,27 @@ private fun RepostViewerDialogContent(
                     }
                     playbackUri != null -> {
                         val videoUri = playbackUri!!
-                        AndroidView(
+                        StreamingVideoPlayer(
+                            mediaUri = videoUri,
                             modifier = Modifier.fillMaxSize(),
-                            factory = { ctx ->
-                                VideoView(ctx).apply {
-                                    val controller = MediaController(ctx)
-                                    controller.setAnchorView(this)
-                                    setMediaController(controller)
-                                    setVideoURI(videoUri)
-                                    setOnPreparedListener { mp ->
-                                        mp.isLooping = true
-                                        start()
-                                    }
-                                }
-                            },
-                            update = { view ->
-                                if (!view.isPlaying) {
-                                    view.start()
+                            showControls = true,
+                            loopPlayback = true,
+                            onRequestFreshUrl = {
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val details = app.instagramEngine.fetchPostMediaDetails(
+                                            shortcode = liveRepost.originalShortcode,
+                                            cookieString = app.sessionManager.getCookieString(),
+                                            fallbackDisplayUrl = liveRepost.thumbnailUrl,
+                                            fallbackVideoUrl = liveRepost.videoUrl,
+                                            isVideoHint = true
+                                        )
+                                        val freshUrl = details?.slides
+                                            ?.firstOrNull { !it.videoUrl.isNullOrBlank() }
+                                            ?.videoUrl
+                                            ?: details?.slides?.firstOrNull()?.displayUrl?.takeIf { it.contains(".mp4", ignoreCase = true) }
+                                        freshUrl?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+                                    }.getOrNull()
                                 }
                             }
                         )

@@ -1,7 +1,15 @@
 package com.instalogger.app.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +29,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -28,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.instalogger.app.R
 import com.instalogger.app.data.local.HighlightMediaEntity
 import com.instalogger.app.engine.media.PostDownloadState
@@ -37,21 +47,23 @@ import com.instalogger.app.ui.theme.ShapeTokens
 import com.instalogger.app.ui.theme.StatusAmber
 import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.ui.theme.StatusRed
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 
 data class StoryDayGroup(
-    val dayKey: String,        // "yyyy-MM-dd"
+    val dayKey: String,
     val year: Int,
-    val month: Int,            // 0-11
+    val month: Int,
     val dayOfMonth: Int,
     val sampleTimestamp: Long,
     val stories: List<HighlightMediaEntity>
 )
 
 data class StoryMonthGroup(
-    val monthKey: String,      // "yyyy-MM"
+    val monthKey: String,
     val year: Int,
     val month: Int,
     val sampleTimestamp: Long,
@@ -60,7 +72,7 @@ data class StoryMonthGroup(
 )
 
 data class StoryYearGroup(
-    val yearKey: String,       // "yyyy"
+    val yearKey: String,
     val year: Int,
     val months: List<StoryMonthGroup>,
     val totalCount: Int
@@ -120,11 +132,30 @@ fun buildStoryChronologicalTree(stories: List<HighlightMediaEntity>): List<Story
         }
 }
 
-private fun isStoryArchivedOnDisk(story: HighlightMediaEntity): Boolean {
-    if (story.localPath.startsWith("http")) return false
+private fun isStoryArchivedFast(story: HighlightMediaEntity): Boolean {
+    if (story.localPath.isBlank() || story.localPath.startsWith("http")) return false
+    return story.fileSize > 0L || story.downloadStatus == "completed"
+}
+
+private fun checkStoryOnDiskIo(story: HighlightMediaEntity): Boolean {
+    if (story.localPath.isBlank() || story.localPath.startsWith("http")) return false
     val f = File(story.localPath)
     return f.exists() && f.length() > 0L
 }
+
+private val TreeExpandSpec = expandVertically(
+    animationSpec = spring(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 380f
+    )
+) + fadeIn(animationSpec = tween(durationMillis = 190))
+
+private val TreeCollapseSpec = shrinkVertically(
+    animationSpec = spring(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 440f
+    )
+) + fadeOut(animationSpec = tween(durationMillis = 140))
 
 fun LazyListScope.storyArchiveTreeItems(
     archivedStories: List<HighlightMediaEntity>,
@@ -152,9 +183,15 @@ fun LazyListScope.storyArchiveTreeItems(
         tree.all { y -> y.months.all { it.monthKey in expandedMonths } } &&
         tree.all { y -> y.months.all { m -> m.days.all { it.dayKey in expandedDays } } }
 
-    // Tree Section Header with Expand/Collapse All toggle
     item(key = "story_tree_header") {
-        val archivedCount = remember(archivedStories) { archivedStories.count { isStoryArchivedOnDisk(it) } }
+        val archivedCount by produceState(
+            initialValue = archivedStories.count { isStoryArchivedFast(it) },
+            key1 = archivedStories
+        ) {
+            value = withContext(Dispatchers.IO) {
+                archivedStories.count { checkStoryOnDiskIo(it) }
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -231,80 +268,99 @@ fun LazyListScope.storyArchiveTreeItems(
         }
     }
 
-    tree.forEach { yearGroup ->
+    items(
+        items = tree,
+        key = { "tree_year_${it.yearKey}" }
+    ) { yearGroup ->
         val yearExpanded = yearGroup.yearKey in expandedYears
 
-        // LEVEL 1: YEAR NODE
-        item(key = "tree_year_${yearGroup.yearKey}") {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateItem()
+        ) {
             StoryTreeYearRow(
                 yearGroup = yearGroup,
                 expanded = yearExpanded,
                 onClick = { onToggleYear(yearGroup.yearKey) }
             )
-        }
 
-        if (yearExpanded) {
-            yearGroup.months.forEachIndexed { mIdx, monthGroup ->
-                val monthExpanded = monthGroup.monthKey in expandedMonths
-                val isLastMonth = mIdx == yearGroup.months.lastIndex
+            AnimatedVisibility(
+                visible = yearExpanded,
+                enter = TreeExpandSpec,
+                exit = TreeCollapseSpec
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    yearGroup.months.forEachIndexed { mIdx, monthGroup ->
+                        val monthExpanded = monthGroup.monthKey in expandedMonths
+                        val isLastMonth = mIdx == yearGroup.months.lastIndex
 
-                // LEVEL 2: MONTH NODE
-                item(key = "tree_month_${monthGroup.monthKey}") {
-                    StoryTreeMonthRow(
-                        monthGroup = monthGroup,
-                        expanded = monthExpanded,
-                        isLastMonth = isLastMonth,
-                        locale = locale,
-                        onClick = { onToggleMonth(monthGroup.monthKey) }
-                    )
-                }
+                        StoryTreeMonthRow(
+                            monthGroup = monthGroup,
+                            expanded = monthExpanded,
+                            isLastMonth = isLastMonth,
+                            locale = locale,
+                            onClick = { onToggleMonth(monthGroup.monthKey) }
+                        )
 
-                if (monthExpanded) {
-                    monthGroup.days.forEachIndexed { dIdx, dayGroup ->
-                        val dayExpanded = dayGroup.dayKey in expandedDays
-                        val isLastDay = dIdx == monthGroup.days.lastIndex
+                        AnimatedVisibility(
+                            visible = monthExpanded,
+                            enter = TreeExpandSpec,
+                            exit = TreeCollapseSpec
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                monthGroup.days.forEachIndexed { dIdx, dayGroup ->
+                                    val dayExpanded = dayGroup.dayKey in expandedDays
+                                    val isLastDay = dIdx == monthGroup.days.lastIndex
 
-                        // LEVEL 3: DAY NODE
-                        item(key = "tree_day_${dayGroup.dayKey}") {
-                            StoryTreeDayRow(
-                                dayGroup = dayGroup,
-                                expanded = dayExpanded,
-                                isLastDay = isLastDay,
-                                locale = locale,
-                                onClick = { onToggleDay(dayGroup.dayKey) },
-                                onArchiveDay = { onArchiveDay(dayGroup.stories) }
-                            )
-                        }
+                                    StoryTreeDayRow(
+                                        dayGroup = dayGroup,
+                                        expanded = dayExpanded,
+                                        isLastDay = isLastDay,
+                                        locale = locale,
+                                        onClick = { onToggleDay(dayGroup.dayKey) },
+                                        onArchiveDay = { onArchiveDay(dayGroup.stories) }
+                                    )
 
-                        // DAY STORIES 3-COLUMN GRID
-                        if (dayExpanded) {
-                            val rows = dayGroup.stories.chunked(3)
-                            items(
-                                items = rows,
-                                key = { row -> "tree_grid_${dayGroup.dayKey}_${row.first().id}" }
-                            ) { rowStories ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 38.dp, end = 16.dp, top = 3.dp, bottom = 3.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    rowStories.forEach { story ->
-                                        val storyIdx = indexById[story.id] ?: 0
-                                        StoryTreeGridCard(
-                                            story = story,
-                                            isActiveNow = !story.isVanished && story.takenAt >= activeStoryCutoff,
-                                            downloadState = downloadStates[story.id],
-                                            locale = locale,
-                                            onOpen = { onOpenStory(storyIdx) },
-                                            onArchive = { onArchiveStory(story) },
-                                            onPause = { onPauseStory(story) },
-                                            onDelete = { onDeleteStory(story) },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                    repeat(3 - rowStories.size) {
-                                        Spacer(modifier = Modifier.weight(1f))
+                                    AnimatedVisibility(
+                                        visible = dayExpanded,
+                                        enter = TreeExpandSpec,
+                                        exit = TreeCollapseSpec
+                                    ) {
+                                        val rows = remember(dayGroup.stories) { dayGroup.stories.chunked(3) }
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 2.dp, bottom = 4.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            rows.forEach { rowStories ->
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(start = 38.dp, end = 16.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    rowStories.forEach { story ->
+                                                        val storyIdx = indexById[story.id] ?: 0
+                                                        StoryTreeGridCard(
+                                                            story = story,
+                                                            isActiveNow = !story.isVanished && story.takenAt >= activeStoryCutoff,
+                                                            downloadState = downloadStates[story.id],
+                                                            locale = locale,
+                                                            onOpen = { onOpenStory(storyIdx) },
+                                                            onArchive = { onArchiveStory(story) },
+                                                            onPause = { onPauseStory(story) },
+                                                            onDelete = { onDeleteStory(story) },
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                    }
+                                                    repeat(3 - rowStories.size) {
+                                                        Spacer(modifier = Modifier.weight(1f))
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -324,8 +380,18 @@ private fun StoryTreeYearRow(
 ) {
     val chevronRot by animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
-        animationSpec = tween(200),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 460f),
         label = "year_chevron"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (expanded) AccentBlue.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surfaceContainer,
+        animationSpec = tween(200),
+        label = "year_bg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (expanded) AccentBlue.copy(alpha = 0.42f) else MaterialTheme.colorScheme.outlineVariant,
+        animationSpec = tween(200),
+        label = "year_border"
     )
 
     Surface(
@@ -336,10 +402,10 @@ private fun StoryTreeYearRow(
             .bouncyClickable(pressScale = 0.985f, onClick = onClick)
             .testTag("story_tree_year_${yearGroup.yearKey}"),
         shape = ShapeTokens.MediumShape,
-        color = if (expanded) AccentBlue.copy(alpha = 0.11f) else MaterialTheme.colorScheme.surfaceContainer,
+        color = bgColor,
         border = BorderStroke(
-            width = if (expanded) 1.25.dp else 0.75.dp,
-            color = if (expanded) AccentBlue.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant
+            width = if (expanded) 1.15.dp else 0.75.dp,
+            color = borderColor
         )
     ) {
         Row(
@@ -353,7 +419,7 @@ private fun StoryTreeYearRow(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(AccentBlue.copy(alpha = 0.18f)),
+                    .background(AccentBlue.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -380,7 +446,7 @@ private fun StoryTreeYearRow(
 
             Surface(
                 shape = CircleShape,
-                color = AccentBlue.copy(alpha = 0.16f)
+                color = AccentBlue.copy(alpha = 0.15f)
             ) {
                 Text(
                     text = "${yearGroup.totalCount}",
@@ -413,8 +479,13 @@ private fun StoryTreeMonthRow(
 ) {
     val chevronRot by animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
-        animationSpec = tween(180),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 460f),
         label = "month_chevron"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (expanded) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
+        animationSpec = tween(180),
+        label = "month_bg"
     )
     val monthTitle = remember(monthGroup.sampleTimestamp, locale) {
         val raw = SimpleDateFormat("LLLL", locale).format(Date(monthGroup.sampleTimestamp))
@@ -428,7 +499,6 @@ private fun StoryTreeMonthRow(
             .height(IntrinsicSize.Min),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Tree vertical branch rail
         Box(
             modifier = Modifier
                 .width(16.dp)
@@ -458,7 +528,7 @@ private fun StoryTreeMonthRow(
                 .bouncyClickable(pressScale = 0.985f, onClick = onClick)
                 .testTag("story_tree_month_${monthGroup.monthKey}"),
             shape = RoundedCornerShape(12.dp),
-            color = if (expanded) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
+            color = bgColor,
             border = BorderStroke(
                 width = 0.75.dp,
                 color = if (expanded) AccentBlue.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
@@ -526,15 +596,20 @@ private fun StoryTreeDayRow(
 ) {
     val chevronRot by animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
-        animationSpec = tween(160),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 460f),
         label = "day_chevron"
     )
     val dayTitle = remember(dayGroup.sampleTimestamp, locale) {
         val raw = SimpleDateFormat("dd MMMM · EEEE", locale).format(Date(dayGroup.sampleTimestamp))
         raw.replaceFirstChar { if (it.isLowerCase()) it.titlecase(locale) else it.toString() }
     }
-    val pendingInDay = remember(dayGroup.stories) {
-        dayGroup.stories.count { !it.isVanished && !isStoryArchivedOnDisk(it) }
+    val pendingInDay by produceState(
+        initialValue = dayGroup.stories.count { !it.isVanished && !isStoryArchivedFast(it) },
+        key1 = dayGroup.stories
+    ) {
+        value = withContext(Dispatchers.IO) {
+            dayGroup.stories.count { !it.isVanished && !checkStoryOnDiskIo(it) }
+        }
     }
 
     Row(
@@ -544,7 +619,6 @@ private fun StoryTreeDayRow(
             .height(IntrinsicSize.Min),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Sub-tree branch rail
         Box(
             modifier = Modifier
                 .width(14.dp)
@@ -665,12 +739,26 @@ private fun StoryTreeGridCard(
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val isVideo = story.mediaType == "video" || story.localPath.contains(".mp4", ignoreCase = true)
-    val thumbFile = remember(story.localPath) { File(story.localPath) }
-    val isArchived = remember(story.localPath, story.fileSize) {
-        !story.localPath.startsWith("http") && thumbFile.exists() && thumbFile.length() > 0L
+    val isArchived by produceState(
+        initialValue = isStoryArchivedFast(story),
+        key1 = story.id,
+        key2 = story.localPath,
+        key3 = story.fileSize
+    ) {
+        value = withContext(Dispatchers.IO) { checkStoryOnDiskIo(story) }
     }
-    val thumbModel: Any = if (isArchived) thumbFile else story.mediaUrl
+    val thumbModel: Any = remember(isArchived, story.localPath, story.mediaUrl) {
+        if (isArchived) File(story.localPath) else story.mediaUrl
+    }
+    val imageRequest = remember(context, thumbModel) {
+        ImageRequest.Builder(context)
+            .data(thumbModel)
+            .size(300)
+            .crossfade(160)
+            .build()
+    }
     val isDownloading = downloadState?.isActive == true
     val isPaused = downloadState?.isPaused == true || story.downloadStatus == "paused"
 
@@ -694,7 +782,7 @@ private fun StoryTreeGridCard(
     ) {
         if (!isVideo || !isArchived) {
             AsyncImage(
-                model = thumbModel,
+                model = imageRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -719,23 +807,21 @@ private fun StoryTreeGridCard(
             }
         }
 
-        // Top & bottom scrims for crisp readability
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0.0f to Color.Black.copy(alpha = 0.50f),
+                            0.0f to Color.Black.copy(alpha = 0.48f),
                             0.30f to Color.Transparent,
                             0.58f to Color.Transparent,
-                            1.0f to Color.Black.copy(alpha = 0.80f)
+                            1.0f to Color.Black.copy(alpha = 0.78f)
                         )
                     )
                 )
         )
 
-        // Top-start status pill
         val (statusText, statusColor) = when {
             story.isVanished -> stringResource(R.string.story_status_deleted) to StatusRed
             isActiveNow -> stringResource(R.string.story_status_active) to StatusGreen
@@ -758,7 +844,6 @@ private fun StoryTreeGridCard(
             )
         }
 
-        // Top-end archive/download action button
         if (!story.isVanished) {
             Box(
                 modifier = Modifier
@@ -804,7 +889,6 @@ private fun StoryTreeGridCard(
             }
         }
 
-        // Bottom metadata bar: time + delete button
         Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)

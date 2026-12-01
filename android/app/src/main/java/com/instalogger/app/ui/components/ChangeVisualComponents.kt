@@ -310,7 +310,7 @@ fun resolveEventVisualSpec(
             badgeLabelRes = R.string.notif_badge_story
         )
         "highlight_added", "highlight_updated" -> EventVisualSpec(
-            icon = Icons.Rounded.AutoAwesome,
+            icon = Icons.Rounded.CollectionsBookmark,
             accentColor = Color(0xFF06B6D4),
             secondaryColor = AccentBlue,
             badgeLabelRes = R.string.notif_badge_highlight
@@ -926,7 +926,7 @@ fun RichEventMediaPreviewCard(
     val mediaTypeIcon = when {
         isAvatar -> Icons.Rounded.AccountCircle
         isRepost -> Icons.Rounded.Repeat
-        type.startsWith("highlight_") -> Icons.Rounded.AutoAwesome
+        type.startsWith("highlight_") -> Icons.Rounded.CollectionsBookmark
         type.startsWith("story_") -> Icons.Rounded.PlayCircle
         isVideo -> Icons.Rounded.Videocam
         isCarousel -> Icons.Rounded.Collections

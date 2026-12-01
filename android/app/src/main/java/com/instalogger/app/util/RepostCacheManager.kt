@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -89,6 +90,10 @@ class RepostCacheManager(
         .readTimeout(35, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
+
+    private val backgroundCacheScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.IO
+    )
 
     private val _cacheStats = MutableStateFlow(
         RepostCacheStats(maxBytes = settingsManager.repostsCacheMaxMb.value * 1024L * 1024L)
@@ -238,12 +243,48 @@ class RepostCacheManager(
             )
         }
 
+        // For videos, return stream URL immediately for progressive playback while caching concurrently in background
+        if (isVideo) {
+            repostDao.touchAccessed(repost.id, now)
+            backgroundCacheScope.launch {
+                runCatching {
+                    val cachedEncrypted = downloadAndEncryptToRepostCache(
+                        repost = repost,
+                        mediaUrl = mediaUrl,
+                        thumbUrl = resolvedImageUrl,
+                        isVideo = true,
+                        cookie = cookie
+                    )
+                    if (cachedEncrypted != null) {
+                        val (encFile, encThumb) = cachedEncrypted
+                        val totalSize = encFile.length() + (encThumb?.length() ?: 0L)
+                        val cachedTime = System.currentTimeMillis()
+                        repostDao.updateCacheInfo(
+                            id = repost.id,
+                            localPath = encFile.absolutePath,
+                            thumbPath = encThumb?.absolutePath,
+                            sizeBytes = totalSize,
+                            cachedAt = cachedTime,
+                            accessedAt = cachedTime
+                        )
+                        enforceLimits()
+                    }
+                }
+            }
+            return@withContext RepostMediaResolution.StreamedOnDemand(
+                localFile = null,
+                remoteUrl = mediaUrl,
+                isVideo = true,
+                cachedNow = false
+            )
+        }
+
         // Download to temp file, encrypt into vault/_repost_cache/, update DB, and enforce LRU limits
         val cachedEncrypted = downloadAndEncryptToRepostCache(
             repost = repost,
             mediaUrl = mediaUrl,
             thumbUrl = resolvedImageUrl,
-            isVideo = isVideo,
+            isVideo = false,
             cookie = cookie
         )
 

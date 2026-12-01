@@ -145,27 +145,22 @@ fun DataManagementBottomSheet(
     onDismissRequest: () -> Unit,
     onStorageChanged: (DeviceStorageSnapshot) -> Unit = {},
 ) {
-    val sheetState = rememberAppleModalBottomSheetState()
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val maxSheetHeight = rememberUniformSheetMaxHeight()
 
-    ModalBottomSheet(
+    AppModalBottomSheet(
         onDismissRequest = onDismissRequest,
-        sheetState = sheetState,
         shape = UniformSheetShape,
-        containerColor = if (isDark) Color(0xFF10151C) else MaterialTheme.colorScheme.surface,
-        modifier = Modifier.uniformModalSheetModifier(),
-        dragHandle = { SheetDragHandle() }
-    ) {
+        containerColor = if (isDark) Color(0xFF10151C) else MaterialTheme.colorScheme.surface
+    ) { dismissSheet ->
         com.instalogger.app.util.LanguageManager.ProvideLocalizedContext {
             DataManagementContent(
                 showHeaderBar = true,
-                onDismiss = onDismissRequest,
+                onDismiss = dismissSheet,
                 onStorageChanged = onStorageChanged,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = maxSheetHeight)
-                    .blockSheetScrollDismiss()
                     .navigationBarsPadding()
                     .imePadding()
                     .padding(horizontal = 16.dp)

@@ -901,4 +901,33 @@
     <string name="story_tree_collapse_all">Collapse</string>
     <string name="story_tree_year_meta">%1$d month(s) · %2$d stories</string>
     <string name="story_tree_month_meta">%1$d day(s) · %2$d stories</string>
+
+    <string name="chart_range_1h">1H</string>
+    <string name="chart_range_24h">24H</string>
+    <string name="chart_range_7d">7D</string>
+    <string name="chart_range_30d">30D</string>
+    <string name="chart_range_1y">1Y</string>
+    <string name="chart_range_all">All</string>
+    <string name="chart_range_custom">Custom range</string>
+    <string name="chart_no_data_in_range">No history recorded in this time window.</string>
+    <string name="chart_custom_range_title">Custom Date &amp; Time Range</string>
+    <string name="chart_custom_start">Start</string>
+    <string name="chart_custom_end">End</string>
+    <string name="chart_custom_apply">Apply</string>
+    <string name="chart_quick_6h">Last 6H</string>
+    <string name="chart_quick_48h">Last 48H</string>
+    <string name="chart_quick_14d">Last 14D</string>
+    <string name="chart_quick_90d">Last 90D</string>
+    <string name="notif_ignore_single_delta_title">Ignore ±1 follower fluctuations</string>
+    <string name="notif_ignore_single_delta_desc">Skip repetitive +1 / -1 count jitter notifications until the net change reaches ±2 or more.</string>
+    <string name="posts_private_not_following_title">Private Account</string>
+    <string name="posts_private_not_following_desc">Your session is active, but you are not following this private account. Follow it on Instagram to view and archive posts.</string>
+    <string name="reposts_private_not_following_desc">Your session is active, but this private account is not followed yet. Follow it on Instagram to view reposts.</string>
+    <string name="video_player_buffering">Buffering video…</string>
+    <string name="video_player_error_title">Playback stream interrupted</string>
+    <string name="video_player_retry">Retry stream</string>
+    <string name="video_player_mute">Mute</string>
+    <string name="video_player_unmute">Unmute</string>
+    <string name="video_player_play">Play</string>
+    <string name="video_player_pause">Pause</string>
 </resources>

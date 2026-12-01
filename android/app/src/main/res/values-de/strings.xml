@@ -901,4 +901,33 @@
     <string name="story_tree_collapse_all">Einklappen</string>
     <string name="story_tree_year_meta">%1$d Monat(e) · %2$d Storys</string>
     <string name="story_tree_month_meta">%1$d Tag(e) · %2$d Storys</string>
+
+    <string name="chart_range_1h">1Std</string>
+    <string name="chart_range_24h">24Std</string>
+    <string name="chart_range_7d">7T</string>
+    <string name="chart_range_30d">30T</string>
+    <string name="chart_range_1y">1J</string>
+    <string name="chart_range_all">Alle</string>
+    <string name="chart_range_custom">Zeitraum</string>
+    <string name="chart_no_data_in_range">Keine Einträge in diesem Zeitraum.</string>
+    <string name="chart_custom_range_title">Benutzerdefinierter Zeitraum</string>
+    <string name="chart_custom_start">Beginn</string>
+    <string name="chart_custom_end">Ende</string>
+    <string name="chart_custom_apply">Anwenden</string>
+    <string name="chart_quick_6h">Letzte 6Std</string>
+    <string name="chart_quick_48h">Letzte 48Std</string>
+    <string name="chart_quick_14d">Letzte 14T</string>
+    <string name="chart_quick_90d">Letzte 90T</string>
+    <string name="notif_ignore_single_delta_title">±1 Follower-Schwankungen ignorieren</string>
+    <string name="notif_ignore_single_delta_desc">Wiederholte +1 / -1 Benachrichtigungen ausblenden, bis die Nettoänderung mindestens ±2 erreicht.</string>
+    <string name="posts_private_not_following_title">Privates Konto</string>
+    <string name="posts_private_not_following_desc">Deine Sitzung ist aktiv, aber du folgst diesem privaten Konto nicht. Folge ihm auf Instagram, um Beiträge zu sehen.</string>
+    <string name="reposts_private_not_following_desc">Deine Sitzung ist aktiv, aber du folgst diesem privaten Konto nicht. Folge ihm auf Instagram, um Reposts zu sehen.</string>
+    <string name="video_player_buffering">Video wird gepuffert…</string>
+    <string name="video_player_error_title">Videostream unterbrochen</string>
+    <string name="video_player_retry">Erneut laden</string>
+    <string name="video_player_mute">Stumm</string>
+    <string name="video_player_unmute">Ton ein</string>
+    <string name="video_player_play">Abspielen</string>
+    <string name="video_player_pause">Pause</string>
 </resources>

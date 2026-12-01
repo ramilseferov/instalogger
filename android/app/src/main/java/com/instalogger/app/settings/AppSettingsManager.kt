@@ -341,6 +341,9 @@ class AppSettingsManager(private val context: Context) {
     private val _poolAntiFlickerEnabled = MutableStateFlow(loadBoolean(KEY_POOL_ANTI_FLICKER, true))
     val poolAntiFlickerEnabled: StateFlow<Boolean> = _poolAntiFlickerEnabled.asStateFlow()
 
+    private val _ignoreSingleFollowerFlicker = MutableStateFlow(loadBoolean(KEY_IGNORE_SINGLE_FOLLOWER_FLICKER, false))
+    val ignoreSingleFollowerFlicker: StateFlow<Boolean> = _ignoreSingleFollowerFlicker.asStateFlow()
+
     private val _poolSpikeAlertEnabled = MutableStateFlow(loadBoolean(KEY_POOL_SPIKE_ALERT, true))
     val poolSpikeAlertEnabled: StateFlow<Boolean> = _poolSpikeAlertEnabled.asStateFlow()
 
@@ -748,6 +751,11 @@ class AppSettingsManager(private val context: Context) {
         prefs.edit().putBoolean(KEY_POOL_ANTI_FLICKER, enabled).apply()
     }
 
+    fun setIgnoreSingleFollowerFlicker(enabled: Boolean) {
+        _ignoreSingleFollowerFlicker.value = enabled
+        prefs.edit().putBoolean(KEY_IGNORE_SINGLE_FOLLOWER_FLICKER, enabled).apply()
+    }
+
     fun setPoolSpikeAlertEnabled(enabled: Boolean) {
         _poolSpikeAlertEnabled.value = enabled
         prefs.edit().putBoolean(KEY_POOL_SPIKE_ALERT, enabled).apply()
@@ -827,7 +835,8 @@ class AppSettingsManager(private val context: Context) {
             antiFlickerEnabled = _poolAntiFlickerEnabled.value,
             spikeAlertEnabled = _poolSpikeAlertEnabled.value,
             spikeMultiplier = _poolSpikeMultiplier.value,
-            suppressMinorAuditLogs = _poolSuppressMinorAuditLogs.value
+            suppressMinorAuditLogs = _poolSuppressMinorAuditLogs.value,
+            ignoreSingleDelta = _ignoreSingleFollowerFlicker.value
         )
     }
 
@@ -890,6 +899,7 @@ class AppSettingsManager(private val context: Context) {
         const val KEY_POOL_DIGEST_MINUTES = "pref_pool_digest_minutes"
         const val KEY_POOL_COOLDOWN_MINUTES = "pref_pool_cooldown_minutes"
         const val KEY_POOL_ANTI_FLICKER = "pref_pool_anti_flicker"
+        const val KEY_IGNORE_SINGLE_FOLLOWER_FLICKER = "pref_ignore_single_follower_flicker"
         const val KEY_POOL_SPIKE_ALERT = "pref_pool_spike_alert"
         const val KEY_POOL_SPIKE_MULTIPLIER = "pref_pool_spike_multiplier"
         const val KEY_POOL_SUPPRESS_MINOR_LOGS = "pref_pool_suppress_minor_logs"

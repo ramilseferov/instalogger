@@ -277,7 +277,6 @@ fun DownloadQueueBottomSheet(
     val activeWorkers by orchestrator.activeDownloadCount.collectAsStateWithLifecycle()
     val speedPreset by app.settingsManager.archiverSpeedPreset.collectAsStateWithLifecycle()
 
-    val sheetState = rememberAppleModalBottomSheetState()
     var selectedTab by remember { mutableStateOf(DownloadQueueTab.ACTIVE) }
 
     // Confirmation dialog states
@@ -314,20 +313,16 @@ fun DownloadQueueBottomSheet(
 
     val maxSheetHeight = rememberUniformSheetMaxHeight()
 
-    ModalBottomSheet(
+    AppModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        shape = UniformSheetShape,
-        modifier = Modifier.uniformModalSheetModifier(),
-        dragHandle = { SheetDragHandle() }
-    ) {
+        shape = UniformSheetShape
+    ) { _ ->
         com.instalogger.app.util.LanguageManager.ProvideLocalizedContext {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(maxSheetHeight)
-                .blockSheetScrollDismiss()
                 .navigationBarsPadding()
                 .imePadding()
         ) {
