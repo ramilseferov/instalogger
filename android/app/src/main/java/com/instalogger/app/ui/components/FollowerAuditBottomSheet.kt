@@ -201,23 +201,19 @@ fun FollowerAuditBottomSheet(
     }
 
     val maxSheetHeight = rememberUniformSheetMaxHeight()
-    val sheetState = rememberAppleModalBottomSheetState()
-    val handleBackOrClose: () -> Unit = {
-        if (searchQuery.isNotEmpty()) {
-            searchQuery = ""
-        } else {
-            onDismiss()
-        }
-    }
 
-    ModalBottomSheet(
+    AppModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        shape = UniformSheetShape,
-        modifier = Modifier.uniformModalSheetModifier(),
-        dragHandle = { SheetDragHandle() }
-    ) {
+        shape = UniformSheetShape
+    ) { dismissSheet ->
+        val handleBackOrClose: () -> Unit = {
+            if (searchQuery.isNotEmpty()) {
+                searchQuery = ""
+            } else {
+                dismissSheet()
+            }
+        }
         BackHandler(enabled = searchQuery.isNotEmpty()) {
             searchQuery = ""
         }
@@ -226,7 +222,6 @@ fun FollowerAuditBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(maxSheetHeight)
-                .blockSheetScrollDismiss()
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(bottom = 16.dp)

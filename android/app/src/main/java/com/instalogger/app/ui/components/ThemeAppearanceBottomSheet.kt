@@ -61,23 +61,18 @@ fun ThemeAppearanceBottomSheet(
     onDismissRequest: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
-    val sheetState = rememberAppleModalBottomSheetState()
     val maxSheetHeight = rememberUniformSheetMaxHeight()
 
-    ModalBottomSheet(
+    AppModalBottomSheet(
         onDismissRequest = onDismissRequest,
-        sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        shape = UniformSheetShape,
-        modifier = Modifier.uniformModalSheetModifier(),
-        dragHandle = { SheetDragHandle() }
-    ) {
+        shape = UniformSheetShape
+    ) { _ ->
         LanguageManager.ProvideLocalizedContext {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = maxSheetHeight)
-                .blockSheetScrollDismiss()
                 .navigationBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())

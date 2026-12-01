@@ -12,7 +12,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
@@ -455,12 +456,19 @@ fun ProfileDetailScreen(
                         InstagramHighlightRow(
                             highlights = highlights,
                             onHighlightClick = { hl ->
+                                val cachedItems = allHighlightMedia.filter { it.highlightId == hl.id }
                                 activeHighlight = hl
-                                activeHighlightMedia = emptyList()
-                                isLoadingHighlightMedia = true
-                                scope.launch {
-                                    activeHighlightMedia = app.profileInspector.fetchHighlightMediaOnDemand(hl)
-                                    isLoadingHighlightMedia = false
+                                activeHighlightStartIndex = 0
+                                activeHighlightMedia = cachedItems
+                                isLoadingHighlightMedia = cachedItems.isEmpty()
+                                if (cachedItems.isEmpty()) {
+                                    scope.launch {
+                                        val fetched = app.profileInspector.fetchHighlightMediaOnDemand(hl)
+                                        if (activeHighlight?.id == hl.id) {
+                                            activeHighlightMedia = fetched
+                                            isLoadingHighlightMedia = false
+                                        }
+                                    }
                                 }
                             },
                             modifier = Modifier.padding(vertical = 4.dp)
@@ -497,7 +505,7 @@ fun ProfileDetailScreen(
                             ),
                             TabItem(
                                 title = stringResource(R.string.tab_stories_short, totalStoryArchiveCount),
-                                icon = Icons.Default.AutoAwesome
+                                icon = Icons.Rounded.AutoStories
                             ),
                             TabItem(
                                 title = stringResource(R.string.tab_avatars_short, avatars.size),
@@ -636,7 +644,10 @@ fun ProfileDetailScreen(
                                             }
 
                                             Text(
-                                                text = stringResource(R.string.posts_private_account_title),
+                                                text = stringResource(
+                                                    if (hasSession) R.string.posts_private_not_following_title
+                                                    else R.string.posts_private_account_title
+                                                ),
                                                 style = MaterialTheme.typography.titleMedium,
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.onSurface,
@@ -644,7 +655,10 @@ fun ProfileDetailScreen(
                                             )
 
                                             Text(
-                                                text = stringResource(R.string.posts_private_account_desc),
+                                                text = stringResource(
+                                                    if (hasSession) R.string.posts_private_not_following_desc
+                                                    else R.string.posts_private_account_desc
+                                                ),
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 textAlign = TextAlign.Center
@@ -652,35 +666,32 @@ fun ProfileDetailScreen(
 
                                             Spacer(modifier = Modifier.height(4.dp))
 
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(IntrinsicSize.Min),
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                                verticalAlignment = Alignment.CenterVertically
+                                            Column(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp)
                                             ) {
-                                                if (onNavigateToSession != null) {
+                                                if (!hasSession && onNavigateToSession != null) {
                                                     Button(
                                                         onClick = onNavigateToSession,
                                                         modifier = Modifier
-                                                            .weight(1f)
-                                                            .fillMaxHeight()
-                                                            .minimumInteractiveComponentSize()
+                                                            .fillMaxWidth()
+                                                            .heightIn(min = 48.dp)
                                                             .testTag("private_login_button"),
                                                         shape = ShapeTokens.MediumShape,
                                                         colors = ButtonDefaults.buttonColors(containerColor = AccentBlue),
-                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
                                                     ) {
                                                         Icon(
                                                             imageVector = Icons.Default.VpnKey,
                                                             contentDescription = null,
-                                                            modifier = Modifier.size(16.dp)
+                                                            modifier = Modifier.size(18.dp)
                                                         )
-                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        Spacer(modifier = Modifier.width(8.dp))
                                                         Text(
                                                             text = stringResource(R.string.btn_login_session),
                                                             fontWeight = FontWeight.Bold,
-                                                            maxLines = 1,
+                                                            textAlign = TextAlign.Center,
+                                                            maxLines = 2,
                                                             overflow = TextOverflow.Ellipsis
                                                         )
                                                     }
@@ -689,22 +700,23 @@ fun ProfileDetailScreen(
                                                 OutlinedButton(
                                                     onClick = { refreshTargetData() },
                                                     modifier = Modifier
-                                                        .weight(if (onNavigateToSession != null) 0.8f else 1f)
-                                                        .fillMaxHeight()
-                                                        .minimumInteractiveComponentSize()
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 48.dp)
                                                         .testTag("private_refresh_button"),
                                                     shape = ShapeTokens.MediumShape,
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.Default.Refresh,
                                                         contentDescription = null,
-                                                        modifier = Modifier.size(16.dp)
+                                                        modifier = Modifier.size(18.dp)
                                                     )
-                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Spacer(modifier = Modifier.width(8.dp))
                                                     Text(
                                                         text = stringResource(R.string.action_refresh_list),
-                                                        maxLines = 1,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        textAlign = TextAlign.Center,
+                                                        maxLines = 2,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
@@ -1370,15 +1382,35 @@ fun ProfileDetailScreen(
                                 )
                             }
                             items(highlights, key = { "hl_archive_${it.id}" }) { hl ->
-                                val hlMedia = allHighlightMedia.filter { it.highlightId == hl.id }
-                                val hlBytes = remember(hlMedia, hl.localCoverPath) {
-                                    var b = hl.localCoverPath?.let { File(it) }?.takeIf { it.exists() }?.length() ?: 0L
-                                    for (m in hlMedia) {
-                                        val f = File(m.localPath)
-                                        b += if (!m.localPath.startsWith("http") && f.exists()) f.length() else m.fileSize
-                                    }
-                                    b
+                                val hlMedia = remember(allHighlightMedia, hl.id) {
+                                    allHighlightMedia.filter { it.highlightId == hl.id }
                                 }
+                                val hlDiskStats by produceState(
+                                    initialValue = Triple(
+                                        hlMedia.sumOf { it.fileSize },
+                                        hlMedia.count { !it.localPath.startsWith("http") && (it.fileSize > 0L || it.downloadStatus == "completed") },
+                                        hlMedia.filter { !it.isVanished && (it.localPath.startsWith("http") || (it.fileSize == 0L && it.downloadStatus != "completed")) }
+                                    ),
+                                    key1 = hlMedia,
+                                    key2 = hl.localCoverPath
+                                ) {
+                                    value = withContext(Dispatchers.IO) {
+                                        var b = hl.localCoverPath?.let { File(it) }?.takeIf { it.exists() }?.length() ?: 0L
+                                        var archivedCnt = 0
+                                        val pending = mutableListOf<HighlightMediaEntity>()
+                                        for (m in hlMedia) {
+                                            val f = File(m.localPath)
+                                            val onDisk = !m.localPath.startsWith("http") && f.exists() && f.length() > 0L
+                                            b += if (onDisk) f.length() else m.fileSize
+                                            if (onDisk) archivedCnt++
+                                            else if (!m.isVanished) pending.add(m)
+                                        }
+                                        Triple(b, archivedCnt, pending)
+                                    }
+                                }
+                                val hlBytes = hlDiskStats.first
+                                val hlArchivedCount = hlDiskStats.second
+                                val hlPendingItems = hlDiskStats.third
                                 val hlSizeLabel = remember(hlBytes) {
                                     when {
                                         hlBytes >= 1024L * 1024L -> String.format(Locale.US, "%.2f MB", hlBytes / (1024.0 * 1024.0))
@@ -1386,22 +1418,8 @@ fun ProfileDetailScreen(
                                         else -> "$hlBytes B"
                                     }
                                 }
-                                val hlArchivedCount = remember(hlMedia) {
-                                    hlMedia.count { m ->
-                                        !m.localPath.startsWith("http") &&
-                                            File(m.localPath).exists() &&
-                                            File(m.localPath).length() > 0L
-                                    }
-                                }
                                 val hlTotalCount = maxOf(hl.mediaCount, hlMedia.size)
                                 val hlIsDownloading = hlMedia.any { downloadStates[it.id]?.isActive == true }
-                                val hlPendingItems = hlMedia.filter { m ->
-                                    !m.isVanished && (
-                                        m.localPath.startsWith("http") ||
-                                            !File(m.localPath).exists() ||
-                                            File(m.localPath).length() == 0L
-                                        )
-                                }
                                 Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1411,9 +1429,14 @@ fun ProfileDetailScreen(
                                             activeHighlightStartIndex = 0
                                             activeHighlightMedia = hlMedia
                                             isLoadingHighlightMedia = hlMedia.isEmpty()
-                                            scope.launch {
-                                                activeHighlightMedia = app.profileInspector.fetchHighlightMediaOnDemand(hl)
-                                                isLoadingHighlightMedia = false
+                                            if (hlMedia.isEmpty()) {
+                                                scope.launch {
+                                                    val fetched = app.profileInspector.fetchHighlightMediaOnDemand(hl)
+                                                    if (activeHighlight?.id == hl.id) {
+                                                        activeHighlightMedia = fetched
+                                                        isLoadingHighlightMedia = false
+                                                    }
+                                                }
                                             }
                                         },
                                     shape = ShapeTokens.MediumShape,
@@ -1431,8 +1454,16 @@ fun ProfileDetailScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        val coverModel: Any? = hl.localCoverPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
-                                            ?: hl.coverUrl.takeIf { it.isNotBlank() }
+                                        val coverModel by produceState<Any?>(
+                                            initialValue = hl.coverUrl.takeIf { it.isNotBlank() },
+                                            key1 = hl.localCoverPath,
+                                            key2 = hl.coverUrl
+                                        ) {
+                                            value = withContext(Dispatchers.IO) {
+                                                hl.localCoverPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                                                    ?: hl.coverUrl.takeIf { it.isNotBlank() }
+                                            }
+                                        }
                                         Box(
                                             modifier = Modifier
                                                 .size(48.dp)
@@ -1448,7 +1479,7 @@ fun ProfileDetailScreen(
                                                     modifier = Modifier.fillMaxSize()
                                                 )
                                             } else {
-                                                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = AccentBlue)
+                                                Icon(Icons.Rounded.CollectionsBookmark, contentDescription = null, tint = AccentBlue)
                                             }
                                         }
                                         Column(modifier = Modifier.weight(1f)) {

@@ -97,6 +97,7 @@ fun NotificationSettingsBottomSheet(
     val poolDigest by settingsManager.poolDigestWindowMinutes.collectAsStateWithLifecycle()
     val poolCooldown by settingsManager.poolCooldownMinutes.collectAsStateWithLifecycle()
     val poolAntiFlicker by settingsManager.poolAntiFlickerEnabled.collectAsStateWithLifecycle()
+    val ignoreSingleFollowerFlicker by settingsManager.ignoreSingleFollowerFlicker.collectAsStateWithLifecycle()
     val poolSpikeEnabled by settingsManager.poolSpikeAlertEnabled.collectAsStateWithLifecycle()
     val poolSuppressLogs by settingsManager.poolSuppressMinorAuditLogs.collectAsStateWithLifecycle()
     val listCompletenessGuard by settingsManager.listCompletenessGuardEnabled.collectAsStateWithLifecycle()
@@ -114,24 +115,20 @@ fun NotificationSettingsBottomSheet(
         )
     }
 
-    val sheetState = rememberAppleModalBottomSheetState()
     val maxSheetHeight = rememberUniformSheetMaxHeight()
-    val handleBackOrClose: () -> Unit = {
-        if (selectedScopeUsername != null) {
-            selectedScopeUsername = null
-        } else {
-            onDismissRequest()
-        }
-    }
 
-    ModalBottomSheet(
+    AppModalBottomSheet(
         onDismissRequest = onDismissRequest,
-        sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.uniformModalSheetModifier(),
-        dragHandle = { SheetDragHandle() },
         shape = UniformSheetShape
-    ) {
+    ) { dismissSheet ->
+        val handleBackOrClose: () -> Unit = {
+            if (selectedScopeUsername != null) {
+                selectedScopeUsername = null
+            } else {
+                dismissSheet()
+            }
+        }
         BackHandler(enabled = selectedScopeUsername != null) {
             selectedScopeUsername = null
         }
@@ -140,7 +137,6 @@ fun NotificationSettingsBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = maxSheetHeight)
-                .blockSheetScrollDismiss()
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = 20.dp)
@@ -325,6 +321,18 @@ fun NotificationSettingsBottomSheet(
                                             }
                                         )
                                     }
+                                }
+
+                                SettingsSectionBox {
+                                    SettingSwitchRow(
+                                        title = stringResource(R.string.notif_ignore_single_delta_title),
+                                        description = stringResource(R.string.notif_ignore_single_delta_desc),
+                                        checked = ignoreSingleFollowerFlicker,
+                                        onCheckedChange = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            settingsManager.setIgnoreSingleFollowerFlicker(it)
+                                        }
+                                    )
                                 }
 
                                 // Android System Notification Settings Shortcut

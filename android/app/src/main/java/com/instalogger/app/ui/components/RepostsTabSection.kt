@@ -187,9 +187,15 @@ fun LazyListScope.repostsTabItems(
                 icon = Icons.Default.Lock,
                 iconTint = AccentBlue,
                 title = stringResource(R.string.reposts_private_title),
-                description = stringResource(R.string.reposts_private_desc),
-                actionLabel = if (!hasSession && onNavigateToSession != null) stringResource(R.string.action_connect_session) else null,
-                onAction = onNavigateToSession
+                description = stringResource(
+                    if (hasSession) R.string.reposts_private_not_following_desc else R.string.reposts_private_desc
+                ),
+                actionLabel = if (!hasSession && onNavigateToSession != null) {
+                    stringResource(R.string.action_connect_session)
+                } else {
+                    stringResource(R.string.action_refresh_list)
+                },
+                onAction = if (!hasSession && onNavigateToSession != null) onNavigateToSession else onSyncReposts
             )
         }
         return

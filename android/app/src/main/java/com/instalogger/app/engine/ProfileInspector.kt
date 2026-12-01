@@ -647,6 +647,7 @@ class ProfileInspector(
             baseline = snapshot.followingCount,
             startedAt = now
         )
+        var keepPreviousFollowingCountForFlicker = false
 
         if (existing != null && existing.followingCount > 0 && snapshot.followingCount > 0) {
             val shouldEvaluateFollowing = existing.followingCount != snapshot.followingCount ||
@@ -661,6 +662,9 @@ class ProfileInspector(
                     nowMs = now
                 )
                 nextFollowingPoolState = eval.updatedState
+                if (eval.action == PoolAction.SUPPRESSED_FLICKER && followingPolicy.mode == FollowerPoolMode.OFF) {
+                    keepPreviousFollowingCountForFlicker = true
+                }
                 when (eval.action) {
                     PoolAction.INSTANT_ALERT -> {
                         val latestLog = changeLogDao.getLatestLogForEvent(cleanUser, "following_change")
@@ -802,7 +806,9 @@ class ProfileInspector(
         } else {
             freshInDb?.followersCount ?: existing?.followersCount ?: 0L
         }
-        val storedFollowingCount = if (snapshot.followingCount > 0) {
+        val storedFollowingCount = if (keepPreviousFollowingCountForFlicker && existing != null) {
+            existing.followingCount
+        } else if (snapshot.followingCount > 0) {
             snapshot.followingCount
         } else {
             freshInDb?.followingCount ?: existing?.followingCount ?: 0L

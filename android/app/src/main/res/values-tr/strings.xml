@@ -901,4 +901,33 @@
     <string name="story_tree_collapse_all">Daralt</string>
     <string name="story_tree_year_meta">%1$d ay · %2$d hikaye</string>
     <string name="story_tree_month_meta">%1$d gün · %2$d hikaye</string>
+
+    <string name="chart_range_1h">1S</string>
+    <string name="chart_range_24h">24S</string>
+    <string name="chart_range_7d">7G</string>
+    <string name="chart_range_30d">30G</string>
+    <string name="chart_range_1y">1Y</string>
+    <string name="chart_range_all">Tümü</string>
+    <string name="chart_range_custom">Özel aralık</string>
+    <string name="chart_no_data_in_range">Bu zaman aralığında kayıt bulunamadı.</string>
+    <string name="chart_custom_range_title">Özel Tarih ve Saat Aralığı</string>
+    <string name="chart_custom_start">Başlangıç</string>
+    <string name="chart_custom_end">Bitiş</string>
+    <string name="chart_custom_apply">Uygula</string>
+    <string name="chart_quick_6h">Son 6S</string>
+    <string name="chart_quick_48h">Son 48S</string>
+    <string name="chart_quick_14d">Son 14G</string>
+    <string name="chart_quick_90d">Son 90G</string>
+    <string name="notif_ignore_single_delta_title">±1 takipçi dalgalanmalarını yoksay</string>
+    <string name="notif_ignore_single_delta_desc">Tekrarlayan +1 / -1 bildirimlerini sustur; net değişim ±2 veya daha fazla olduğunda bildir.</string>
+    <string name="posts_private_not_following_title">Gizli Hesap</string>
+    <string name="posts_private_not_following_desc">Oturumunuz aktif ancak bu gizli hesabı takip etmiyorsunuz. Gönderileri görmek için Instagram üzerinden takip edin.</string>
+    <string name="reposts_private_not_following_desc">Oturumunuz aktif ancak bu gizli hesabı takip etmiyorsunuz. Yeniden paylaşımları görmek için hesabı takip edin.</string>
+    <string name="video_player_buffering">Video arabelleğe alınıyor…</string>
+    <string name="video_player_error_title">Video akışı kesildi</string>
+    <string name="video_player_retry">Tekrar dene</string>
+    <string name="video_player_mute">Sessize al</string>
+    <string name="video_player_unmute">Sesi aç</string>
+    <string name="video_player_play">Oynat</string>
+    <string name="video_player_pause">Duraklat</string>
 </resources>

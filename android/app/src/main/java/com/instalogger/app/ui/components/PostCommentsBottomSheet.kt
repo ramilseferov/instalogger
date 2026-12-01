@@ -81,7 +81,6 @@ fun PostCommentsBottomSheet(
     val context = LocalContext.current
     val app = context.applicationContext as InstaLoggerApp
     val scope = rememberCoroutineScope()
-    val sheetState = rememberAppleModalBottomSheetState()
 
     val allComments by app.database.postCommentDao()
         .getCommentsForPostFlow(post.id)
@@ -165,22 +164,18 @@ fun PostCommentsBottomSheet(
         minLikes = 0
         authorFilter = null
     }
-    val handleBackOrClose: () -> Unit = {
-        if (hasActiveFilter) {
-            clearActiveFilters()
-        } else {
-            onDismiss()
-        }
-    }
-
-    ModalBottomSheet(
+    AppModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        shape = UniformSheetShape,
-        modifier = Modifier.uniformModalSheetModifier(),
-        dragHandle = { SheetDragHandle() }
-    ) {
+        shape = UniformSheetShape
+    ) { dismissSheet ->
+        val handleBackOrClose: () -> Unit = {
+            if (hasActiveFilter) {
+                clearActiveFilters()
+            } else {
+                dismissSheet()
+            }
+        }
         BackHandler(enabled = hasActiveFilter) {
             clearActiveFilters()
         }
@@ -189,7 +184,6 @@ fun PostCommentsBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(maxSheetHeight)
-                .blockSheetScrollDismiss()
                 .navigationBarsPadding()
                 .imePadding()
         ) {

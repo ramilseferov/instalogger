@@ -901,4 +901,33 @@
     <string name="story_tree_collapse_all">全部收起</string>
     <string name="story_tree_year_meta">%1$d 个月 · %2$d 条快拍</string>
     <string name="story_tree_month_meta">%1$d 天 · %2$d 条快拍</string>
+
+    <string name="chart_range_1h">1小时</string>
+    <string name="chart_range_24h">24小时</string>
+    <string name="chart_range_7d">7天</string>
+    <string name="chart_range_30d">30天</string>
+    <string name="chart_range_1y">1年</string>
+    <string name="chart_range_all">全部</string>
+    <string name="chart_range_custom">自定义范围</string>
+    <string name="chart_no_data_in_range">此时间范围内暂无记录。</string>
+    <string name="chart_custom_range_title">自定义日期与时间范围</string>
+    <string name="chart_custom_start">开始</string>
+    <string name="chart_custom_end">结束</string>
+    <string name="chart_custom_apply">应用</string>
+    <string name="chart_quick_6h">近6小时</string>
+    <string name="chart_quick_48h">近48小时</string>
+    <string name="chart_quick_14d">近14天</string>
+    <string name="chart_quick_90d">近90天</string>
+    <string name="notif_ignore_single_delta_title">忽略 ±1 粉丝波动</string>
+    <string name="notif_ignore_single_delta_desc">过滤频繁的 +1 / -1 抖动通知，仅在净变化达到 ±2 及以上时提醒。</string>
+    <string name="posts_private_not_following_title">私密账号</string>
+    <string name="posts_private_not_following_desc">您的会话已连接，但尚未关注此私密账号。请在 Instagram 上关注以查看和归档帖子。</string>
+    <string name="reposts_private_not_following_desc">您的会话已连接，但尚未关注此私密账号。请在 Instagram 上关注以查看转发。</string>
+    <string name="video_player_buffering">正在缓冲视频…</string>
+    <string name="video_player_error_title">视频流已中断</string>
+    <string name="video_player_retry">重试播放</string>
+    <string name="video_player_mute">静音</string>
+    <string name="video_player_unmute">取消静音</string>
+    <string name="video_player_play">播放</string>
+    <string name="video_player_pause">暂停</string>
 </resources>

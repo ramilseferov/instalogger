@@ -40,7 +40,8 @@ data class FollowerPoolPolicy(
     val antiFlickerEnabled: Boolean = true,
     val spikeAlertEnabled: Boolean = true,
     val spikeMultiplier: Double = 3.0,
-    val suppressMinorAuditLogs: Boolean = true
+    val suppressMinorAuditLogs: Boolean = true,
+    val ignoreSingleDelta: Boolean = false
 )
 
 data class PoolMetricState(
@@ -145,6 +146,27 @@ object FollowerPoolEngine {
                     grossGain = 0L,
                     grossLoss = 0L,
                     effectiveThreshold = 1L,
+                    windowDurationMs = 0L,
+                    shouldWriteAuditLog = false,
+                    shouldDispatchNotification = false
+                )
+            }
+
+            // Suppress +/-1 oscillation spam when user enables Ignore Single-Unit Fluctuations
+            if (policy.ignoreSingleDelta && abs(tickDelta) <= 1L) {
+                return PoolEvaluationResult(
+                    action = PoolAction.SUPPRESSED_FLICKER,
+                    updatedState = state.copy(
+                        baseline = previousCount,
+                        pendingFlickerCount = -1L
+                    ),
+                    baselineCount = previousCount,
+                    newCount = newCount,
+                    netDelta = tickDelta,
+                    tickDelta = tickDelta,
+                    grossGain = 0L,
+                    grossLoss = 0L,
+                    effectiveThreshold = 2L,
                     windowDurationMs = 0L,
                     shouldWriteAuditLog = false,
                     shouldDispatchNotification = false

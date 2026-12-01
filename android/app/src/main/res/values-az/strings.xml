@@ -901,4 +901,33 @@
     <string name="story_tree_collapse_all">Hamısını yığ</string>
     <string name="story_tree_year_meta">%1$d ay · %2$d hekayə</string>
     <string name="story_tree_month_meta">%1$d gün · %2$d hekayə</string>
+
+    <string name="chart_range_1h">1S</string>
+    <string name="chart_range_24h">24S</string>
+    <string name="chart_range_7d">7G</string>
+    <string name="chart_range_30d">30G</string>
+    <string name="chart_range_1y">1İL</string>
+    <string name="chart_range_all">Hamısı</string>
+    <string name="chart_range_custom">Xüsusi aralıq</string>
+    <string name="chart_no_data_in_range">Bu tarix aralığında qeyd tapılmadı.</string>
+    <string name="chart_custom_range_title">Tarix və Saat Aralığı</string>
+    <string name="chart_custom_start">Başlanğıc</string>
+    <string name="chart_custom_end">Bitiş</string>
+    <string name="chart_custom_apply">Tətbiq et</string>
+    <string name="chart_quick_6h">Son 6 saat</string>
+    <string name="chart_quick_48h">Son 48 saat</string>
+    <string name="chart_quick_14d">Son 14 gün</string>
+    <string name="chart_quick_90d">Son 90 gün</string>
+    <string name="notif_ignore_single_delta_title">±1 izləyici dalğalanmalarını gizlət</string>
+    <string name="notif_ignore_single_delta_desc">Təkrarlanan +1 / -1 artıb-azalma bildirişlərini saxla; yalnız ±2 və daha böyük dəyişiklikdə bildir.</string>
+    <string name="posts_private_not_following_title">Gizli Hesab</string>
+    <string name="posts_private_not_following_desc">Sessiyanız aktivdir, lakin bu gizli hesabı izləmirsiniz. Postları görmək və arxivləmək üçün hesabda izləmə göndərin.</string>
+    <string name="reposts_private_not_following_desc">Sessiyanız aktivdir, lakin bu gizli hesabı izləmirsiniz. Repostları görmək üçün əvvəlcə hesabı izləyin.</string>
+    <string name="video_player_buffering">Video yüklənir…</string>
+    <string name="video_player_error_title">Video axını kəsildi</string>
+    <string name="video_player_retry">Yenidən yoxla</string>
+    <string name="video_player_mute">Səsi bağla</string>
+    <string name="video_player_unmute">Səsi aç</string>
+    <string name="video_player_play">Oynat</string>
+    <string name="video_player_pause">Dayandır</string>
 </resources>
