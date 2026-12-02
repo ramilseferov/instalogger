@@ -160,7 +160,8 @@ class ProfileInspector(
             message = message,
             eventType = eventType,
             targetUsername = targetUsername,
-            mediaThumbnailPath = mediaThumbnailPath
+            mediaThumbnailPath = mediaThumbnailPath,
+            refId = refId
         )
         onAlertNotification(title, message)
     }
@@ -3091,8 +3092,18 @@ class ProfileInspector(
                 } else {
                     LanguageManager.getString(context, R.string.notif_media_type_photo)
                 }
+                val alreadyArchived = ent.downloadStatus == "complete"
                 val title = LanguageManager.getString(context, R.string.notif_story_added_single_title, cleanUser, typeLabel)
-                val desc = LanguageManager.getString(context, R.string.notif_story_added_single_desc, typeLabel, timeLabel)
+                val desc = if (alreadyArchived) {
+                    LanguageManager.getString(context, R.string.notif_story_added_archived_desc, typeLabel, timeLabel)
+                } else {
+                    LanguageManager.getString(context, R.string.notif_story_added_single_desc, typeLabel, timeLabel)
+                }
+                val stageMeta = com.instalogger.app.util.AdaptiveNotificationSync.withStage(
+                    timeLabel,
+                    if (alreadyArchived) com.instalogger.app.util.AdaptiveNotificationSync.STAGE_ARCHIVED
+                    else com.instalogger.app.util.AdaptiveNotificationSync.STAGE_QUEUED
+                )
                 val thumb = ent.localPath.takeIf { it.isNotBlank() } ?: ent.mediaUrl.takeIf { it.isNotBlank() }
                 val mType = if (ent.mediaType == "video") "story_video" else "story_image"
                 database.changeLogDao().insertLog(
@@ -3106,7 +3117,7 @@ class ProfileInspector(
                         mediaThumbnailPath = thumb,
                         mediaType = mType,
                         refId = ent.id,
-                        subtitleMeta = timeLabel
+                        subtitleMeta = stageMeta
                     )
                 )
                 dispatchAlert(
@@ -3118,7 +3129,7 @@ class ProfileInspector(
                     mediaThumbnailPath = thumb,
                     mediaType = mType,
                     refId = ent.id,
-                    subtitleMeta = timeLabel
+                    subtitleMeta = stageMeta
                 )
             }
             if (newlyAdded.size > 5) {
@@ -3310,40 +3321,44 @@ class ProfileInspector(
     // evaluates Comment Trackers (USER / POST / KEYWORD), and persists lossless sidecar JSON.
     suspend fun syncPostComments(
         post: PostEntity,
-        maxComments: Int = 600
+        maxComments: Int = 600,
+        isRepostContext: Boolean = false
     ): CommentFetchResult {
         val cleanCode = post.id.trim()
-        val cleanUser = post.username.trim().trimStart('@').lowercase()
-        val job = appBackgroundScope.async {
-            val mutex = commentSyncMutexMap.computeIfAbsent(cleanCode) { Mutex() }
-            if (!mutex.tryLock()) {
-                val existing = database.postCommentDao().getCommentsForPost(cleanCode)
-                return@async CommentFetchResult(
-                    comments = existing.filter { !it.isDeleted }.map {
-                        InstagramCommentItem(
-                            id = it.id,
-                            parentCommentId = it.parentCommentId,
-                            authorUsername = it.authorUsername,
-                            authorId = it.authorId,
-                            authorFullName = it.authorFullName,
-                            authorAvatarUrl = it.authorAvatarUrl,
-                            isAuthorVerified = it.isAuthorVerified,
-                            text = it.text,
-                            likeCount = it.likeCount,
-                            replyCount = it.replyCount,
-                            createdAt = it.createdAt,
-                            hasGifOrMedia = it.hasGifOrMedia,
-                            isPinned = it.isPinned,
-                            replyToUsername = it.replyToUsername,
-                            rawMetadataJson = it.rawMetadataJson
-                        )
-                    },
-                    mediaId = existing.firstOrNull()?.mediaId,
-                    collectionStatus = if (existing.any { it.collectionStatus == "partial" }) "partial" else "complete",
-                    source = "cached_inflight"
-                )
-            }
-            try {
+        val rawCleanUser = post.username.trim().trimStart('@').lowercase()
+        val effectiveRepostContext = isRepostContext || rawCleanUser == "__repost_cache__"
+        val cleanUser = if (effectiveRepostContext) "__repost_cache__" else rawCleanUser
+
+        val mutex = commentSyncMutexMap.computeIfAbsent(cleanCode) { Mutex() }
+        if (!mutex.tryLock()) {
+            val existing = database.postCommentDao().getCommentsForPost(cleanCode)
+            return CommentFetchResult(
+                comments = existing.filter { !it.isDeleted }.map {
+                    InstagramCommentItem(
+                        id = it.id,
+                        parentCommentId = it.parentCommentId,
+                        authorUsername = it.authorUsername,
+                        authorId = it.authorId,
+                        authorFullName = it.authorFullName,
+                        authorAvatarUrl = it.authorAvatarUrl,
+                        isAuthorVerified = it.isAuthorVerified,
+                        text = it.text,
+                        likeCount = it.likeCount,
+                        replyCount = it.replyCount,
+                        createdAt = it.createdAt,
+                        hasGifOrMedia = it.hasGifOrMedia,
+                        isPinned = it.isPinned,
+                        replyToUsername = it.replyToUsername,
+                        rawMetadataJson = it.rawMetadataJson
+                    )
+                },
+                mediaId = existing.firstOrNull()?.mediaId,
+                collectionStatus = if (existing.any { it.collectionStatus == "partial" }) "partial" else "complete",
+                source = "cached_inflight"
+            )
+        }
+        return try {
+            withContext(Dispatchers.IO) {
                 _commentSyncProgress.value = _commentSyncProgress.value + (cleanCode to 0)
                 val previousStored = database.postCommentDao().getCommentsForPost(cleanCode)
                 val previousById = previousStored.associateBy { it.id }
@@ -3471,49 +3486,52 @@ class ProfileInspector(
                     emptyList()
                 }
 
-                // 4. Evaluate Comment Trackers (USER / POST / KEYWORD) for both newly added and deleted comments
-                if (newlyAdded.isNotEmpty() || newlyDeleted.isNotEmpty()) {
-                    evaluateCommentTrackers(
-                        cleanUser = cleanUser,
-                        post = post,
-                        newlyAdded = newlyAdded,
-                        newlyDeleted = newlyDeleted,
-                        timestamp = now
-                    )
-                }
-
-                // 5. Update post commentCount & lossless sidecar JSON archive
-                val activeCount = allStored.count { !it.isDeleted }
-                if (activeCount > post.commentCount) {
-                    database.postDao().insertPosts(listOf(post.copy(commentCount = activeCount)))
-                }
-                if (allStored.isNotEmpty()) {
-                    try {
-                        val tree = com.instalogger.app.engine.comments.CommentTreeEngine.buildCommentTree(allStored)
-                        val stats = com.instalogger.app.engine.comments.CommentTreeEngine.computeStats(allStored, post.commentCount)
-                        val json = com.instalogger.app.engine.comments.CommentExporter.renderJson(
-                            shortcode = cleanCode,
-                            mediaId = result.mediaId ?: mediaId,
-                            targetUsername = cleanUser,
-                            nodes = tree,
-                            stats = stats,
-                            post = post
+                // 4. Evaluate Comment Trackers & persist sidecar archive ONLY for real target posts (never repost caches)
+                if (!effectiveRepostContext) {
+                    if (newlyAdded.isNotEmpty() || newlyDeleted.isNotEmpty()) {
+                        evaluateCommentTrackers(
+                            cleanUser = cleanUser,
+                            post = post,
+                            newlyAdded = newlyAdded,
+                            newlyDeleted = newlyDeleted,
+                            timestamp = now
                         )
-                        ArchiveDirectoryManager.saveUserArchiveJson(context, cleanUser, "comments/${cleanCode}_comments.json", json)
-                    } catch (e: Exception) {
-                        AppLogger.w("ProfileInspector", "Failed to save sidecar _comments.json for $cleanCode: ${e.message}")
+                    }
+
+                    val existingRealPost = database.postDao().getPostById(cleanCode)
+                    val activeCount = allStored.count { !it.isDeleted }
+                    if (existingRealPost != null && activeCount > existingRealPost.commentCount) {
+                        database.postDao().insertPosts(listOf(existingRealPost.copy(commentCount = activeCount)))
+                    }
+                    if (allStored.isNotEmpty() && existingRealPost != null) {
+                        try {
+                            val tree = com.instalogger.app.engine.comments.CommentTreeEngine.buildCommentTree(allStored)
+                            val stats = com.instalogger.app.engine.comments.CommentTreeEngine.computeStats(allStored, existingRealPost.commentCount)
+                            val json = com.instalogger.app.engine.comments.CommentExporter.renderJson(
+                                shortcode = cleanCode,
+                                mediaId = result.mediaId ?: mediaId,
+                                targetUsername = cleanUser,
+                                nodes = tree,
+                                stats = stats,
+                                post = existingRealPost
+                            )
+                            ArchiveDirectoryManager.saveUserArchiveJson(context, cleanUser, "comments/${cleanCode}_comments.json", json)
+                        } catch (e: Exception) {
+                            AppLogger.w("ProfileInspector", "Failed to save sidecar _comments.json for $cleanCode: ${e.message}")
+                        }
                     }
                 }
                 result
-            } catch (e: Exception) {
-                AppLogger.e("ProfileInspector", "syncPostComments($cleanCode) failed: ${e.message}")
-                CommentFetchResult(emptyList(), collectionStatus = "partial", errorMessage = e.message)
-            } finally {
-                _commentSyncProgress.value = _commentSyncProgress.value - cleanCode
-                mutex.unlock()
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLogger.e("ProfileInspector", "syncPostComments($cleanCode) failed: ${e.message}")
+            CommentFetchResult(emptyList(), collectionStatus = "partial", errorMessage = e.message)
+        } finally {
+            _commentSyncProgress.value = _commentSyncProgress.value - cleanCode
+            mutex.unlock()
         }
-        return job.await()
     }
 
     private suspend fun evaluateCommentTrackers(

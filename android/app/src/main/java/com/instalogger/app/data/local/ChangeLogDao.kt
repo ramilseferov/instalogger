@@ -26,6 +26,25 @@ interface ChangeLogDao {
     @Query("DELETE FROM change_logs WHERE targetUsername = :username")
     suspend fun deleteLogsForTarget(username: String)
 
+    @Query("SELECT * FROM change_logs WHERE refId = :refId ORDER BY timestamp DESC LIMIT 1")
+    suspend fun findLatestByRefId(refId: String): ChangeLogEntity?
+
+    @Query(
+        """
+        UPDATE change_logs
+        SET newValue = :newValue,
+            subtitleMeta = COALESCE(:subtitleMeta, subtitleMeta),
+            mediaThumbnailPath = COALESCE(:mediaThumbnailPath, mediaThumbnailPath)
+        WHERE refId = :refId
+        """
+    )
+    suspend fun updateAdaptiveStatusByRefId(
+        refId: String,
+        newValue: String,
+        subtitleMeta: String?,
+        mediaThumbnailPath: String?
+    ): Int
+
     @Query("DELETE FROM change_logs")
     suspend fun clearAll()
 }

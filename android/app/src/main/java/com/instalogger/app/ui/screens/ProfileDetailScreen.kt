@@ -138,6 +138,8 @@ fun ProfileDetailScreen(
     val repostsEnabled by app.settingsManager.repostsEnabled.collectAsStateWithLifecycle()
     val repostsReuseArchives by app.settingsManager.repostsReuseArchives.collectAsStateWithLifecycle()
     val cleanUserLower = remember(username) { username.trim().trimStart('@').lowercase() }
+    val commentArchiveJobs by app.commentArchiveManager.jobs.collectAsStateWithLifecycle()
+    val activeCommentJob = commentArchiveJobs[cleanUserLower]
     val targetSyncStatus = syncStateMap[cleanUserLower] ?: PostSyncStatus.IDLE
     val targetRepostSyncStatus = repostSyncStateMap[cleanUserLower] ?: PostSyncStatus.IDLE
     val repostIndexingFoundCount = repostIndexingProgressMap[cleanUserLower] ?: 0
@@ -150,6 +152,8 @@ fun ProfileDetailScreen(
     var selectedTab by remember(username, initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 5)) }
     val commentsState = rememberCommentsAnalyzerState(username)
     var selectedPostForCommentsSheet by remember { mutableStateOf<PostEntity?>(null) }
+    var showCommentArchiveLauncher by remember { mutableStateOf(false) }
+    var showConfirmClearComments by remember { mutableStateOf(false) }
     val commentAnalytics = remember(allComments, posts) {
         CommentTreeEngine.computeAnalytics(allComments, posts)
     }
@@ -1069,35 +1073,44 @@ fun ProfileDetailScreen(
                             allComments = allComments,
                             trackers = commentTrackers,
                             state = commentsState,
+                            archiveJob = activeCommentJob,
                             analytics = commentAnalytics,
                             chainMeta = commentChainMeta,
                             displayedNodes = displayedCommentNodes,
+                            onOpenArchiveLauncher = {
+                                showCommentArchiveLauncher = true
+                            },
                             onScanPosts = { postsToScan ->
-                                if (!commentsState.isScanningBatch && postsToScan.isNotEmpty()) {
-                                    commentsState.isScanningBatch = true
-                                    commentsState.scanDone = 0
-                                    commentsState.scanTotal = postsToScan.size
-                                    commentsState.scanCurrentShortcode = postsToScan.first().id
-                                    scope.launch {
-                                        try {
-                                            val (scanned, found) = app.profileInspector.syncCommentsForPostsBatch(
-                                                posts = postsToScan,
-                                                maxPerPost = 500
-                                            ) { done, total, code ->
-                                                commentsState.scanDone = done
-                                                commentsState.scanTotal = total
-                                                commentsState.scanCurrentShortcode = code
-                                            }
-                                            Toast.makeText(
-                                                context,
-                                                context.getString(R.string.comments_scan_done_toast, scanned, found),
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        } finally {
-                                            commentsState.isScanningBatch = false
-                                        }
+                                if (postsToScan.isNotEmpty()) {
+                                    val parallel = app.settingsManager.commentArchiveConcurrency.value
+                                    val maxPerPost = app.settingsManager.commentArchiveMaxPerPost.value
+                                    val started = app.commentArchiveManager.startArchive(
+                                        username = cleanUserLower,
+                                        posts = postsToScan,
+                                        concurrency = parallel,
+                                        maxCommentsPerPost = maxPerPost
+                                    )
+                                    if (started) {
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(
+                                                R.string.comment_archive_started_toast,
+                                                postsToScan.size,
+                                                parallel
+                                            ),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                     }
                                 }
+                            },
+                            onStopArchive = {
+                                app.commentArchiveManager.stopArchive(cleanUserLower)
+                            },
+                            onDismissArchiveBanner = {
+                                app.commentArchiveManager.dismissJob(cleanUserLower)
+                            },
+                            onClearProfileComments = {
+                                showConfirmClearComments = true
                             },
                             onCheckTrackersNow = {
                                 if (!commentsState.isCheckingTrackers) {
@@ -2022,6 +2035,80 @@ fun ProfileDetailScreen(
         PostCommentsBottomSheet(
             post = sheetPost,
             onDismiss = { selectedPostForCommentsSheet = null }
+        )
+    }
+
+    if (showCommentArchiveLauncher) {
+        CommentArchiveLauncherSheet(
+            username = cleanUserLower,
+            posts = posts,
+            allComments = allComments,
+            onStartArchive = { selectedPosts, concurrency, maxPerPost ->
+                val started = app.commentArchiveManager.startArchive(
+                    username = cleanUserLower,
+                    posts = selectedPosts,
+                    concurrency = concurrency,
+                    maxCommentsPerPost = maxPerPost
+                )
+                if (started) {
+                    Toast.makeText(
+                        context,
+                        context.getString(
+                            R.string.comment_archive_started_toast,
+                            selectedPosts.size,
+                            concurrency
+                        ),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            onDismiss = { showCommentArchiveLauncher = false }
+        )
+    }
+
+    if (showConfirmClearComments) {
+        AlertDialog(
+            onDismissRequest = { showConfirmClearComments = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = stringResource(R.string.comments_clear_profile_confirm_title, "@$cleanUserLower"),
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(
+                        R.string.comments_clear_profile_confirm_desc,
+                        "@$cleanUserLower",
+                        allComments.size
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showConfirmClearComments = false
+                        scope.launch {
+                            val deletedCount = app.commentArchiveManager.clearCommentsForUser(cleanUserLower)
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.comments_clear_profile_done_toast, deletedCount),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusRed)
+                ) {
+                    Text(stringResource(R.string.dialog_delete), color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmClearComments = false }) {
+                    Text(stringResource(R.string.dialog_cancel))
+                }
+            }
         )
     }
 
