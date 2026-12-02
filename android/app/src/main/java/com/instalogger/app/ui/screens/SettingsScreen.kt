@@ -133,6 +133,7 @@ fun SettingsScreen(
     val ytDlpQualityPreset by app.settingsManager.ytDlpQualityPreset.collectAsStateWithLifecycle()
     val ytDlpUpdateChannel by app.settingsManager.ytDlpUpdateChannel.collectAsStateWithLifecycle()
     val archiverSpeedPreset by app.settingsManager.archiverSpeedPreset.collectAsStateWithLifecycle()
+    val commentArchiveConcurrency by app.settingsManager.commentArchiveConcurrency.collectAsStateWithLifecycle()
     val keepAwakeEnabled by app.settingsManager.keepAwakeEnabled.collectAsStateWithLifecycle()
     val autoArchivePendingEnabled by app.settingsManager.autoArchivePendingEnabled.collectAsStateWithLifecycle()
     val maxPostsSyncLimit by app.settingsManager.maxPostsSyncLimit.collectAsStateWithLifecycle()
@@ -1146,6 +1147,26 @@ fun SettingsScreen(
                                     selectedIndex = speedPresets.indexOf(archiverSpeedPreset).coerceAtLeast(0),
                                     onSelected = { idx -> app.settingsManager.setArchiverSpeedPreset(speedPresets[idx]) },
                                     height = 46.dp
+                                )
+
+                                Text(
+                                    text = stringResource(R.string.comment_archive_parallel_label),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                val commentWorkerValues = remember { listOf(1, 2, 3, 4, 5) }
+                                val commentWorkerOptions = remember {
+                                    commentWorkerValues.map { SegmentedOption("${it}x") }
+                                }
+                                AnimatedSegmentedSelector(
+                                    options = commentWorkerOptions,
+                                    selectedIndex = commentWorkerValues.indexOf(commentArchiveConcurrency).coerceAtLeast(0),
+                                    onSelected = { idx ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        app.settingsManager.setCommentArchiveConcurrency(commentWorkerValues[idx])
+                                    },
+                                    height = 38.dp
                                 )
 
                                 Text(

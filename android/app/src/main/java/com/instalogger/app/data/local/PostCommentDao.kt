@@ -23,19 +23,54 @@ interface PostCommentDao {
     @Query("SELECT COUNT(*) FROM post_comments WHERE postId = :postId")
     suspend fun getCommentsCountForPost(postId: String): Int
 
-    @Query("SELECT * FROM post_comments WHERE LOWER(username) = LOWER(:username) ORDER BY createdAt DESC")
+    @Query(
+        """
+        SELECT * FROM post_comments
+        WHERE LOWER(username) = LOWER(:username)
+          AND postId IN (SELECT id FROM posts WHERE LOWER(username) = LOWER(:username))
+        ORDER BY createdAt DESC
+        """
+    )
     fun getCommentsForTargetFlow(username: String): Flow<List<PostCommentEntity>>
 
-    @Query("SELECT * FROM post_comments WHERE LOWER(username) = LOWER(:username) ORDER BY createdAt DESC")
+    @Query(
+        """
+        SELECT * FROM post_comments
+        WHERE LOWER(username) = LOWER(:username)
+          AND postId IN (SELECT id FROM posts WHERE LOWER(username) = LOWER(:username))
+        ORDER BY createdAt DESC
+        """
+    )
     suspend fun getCommentsForTarget(username: String): List<PostCommentEntity>
 
-    @Query("SELECT * FROM post_comments WHERE LOWER(username) = LOWER(:username) AND isDeleted = 1 ORDER BY deletedAt DESC, createdAt DESC")
+    @Query(
+        """
+        SELECT * FROM post_comments
+        WHERE LOWER(username) = LOWER(:username)
+          AND isDeleted = 1
+          AND postId IN (SELECT id FROM posts WHERE LOWER(username) = LOWER(:username))
+        ORDER BY deletedAt DESC, createdAt DESC
+        """
+    )
     fun getDeletedCommentsForTargetFlow(username: String): Flow<List<PostCommentEntity>>
 
-    @Query("SELECT COUNT(*) FROM post_comments WHERE LOWER(username) = LOWER(:username)")
+    @Query(
+        """
+        SELECT COUNT(*) FROM post_comments
+        WHERE LOWER(username) = LOWER(:username)
+          AND postId IN (SELECT id FROM posts WHERE LOWER(username) = LOWER(:username))
+        """
+    )
     fun getTotalCommentsCountForTargetFlow(username: String): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM post_comments WHERE LOWER(username) = LOWER(:username) AND isDeleted = 1")
+    @Query(
+        """
+        SELECT COUNT(*) FROM post_comments
+        WHERE LOWER(username) = LOWER(:username)
+          AND isDeleted = 1
+          AND postId IN (SELECT id FROM posts WHERE LOWER(username) = LOWER(:username))
+        """
+    )
     fun getDeletedCommentsCountForTargetFlow(username: String): Flow<Int>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -52,4 +87,16 @@ interface PostCommentDao {
 
     @Query("DELETE FROM post_comments WHERE LOWER(username) = LOWER(:username)")
     suspend fun deleteCommentsForUser(username: String)
+
+    @Query(
+        """
+        DELETE FROM post_comments
+        WHERE LOWER(username) = '__repost_cache__'
+           OR (
+               postId IN (SELECT originalShortcode FROM target_reposts)
+               AND postId NOT IN (SELECT id FROM posts WHERE LOWER(posts.username) = LOWER(post_comments.username))
+           )
+        """
+    )
+    suspend fun deleteOrphanedRepostComments(): Int
 }

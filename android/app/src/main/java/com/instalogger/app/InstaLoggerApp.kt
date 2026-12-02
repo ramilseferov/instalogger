@@ -25,6 +25,8 @@ import com.instalogger.app.engine.media.YtDlpEmbeddedProvider
 import com.instalogger.app.settings.AppSettingsManager
 import com.instalogger.app.settings.NotificationCategory
 import com.instalogger.app.update.AppUpdateManager
+import com.instalogger.app.engine.comments.CommentArchiveManager
+import com.instalogger.app.util.AdaptiveNotificationSync
 import com.instalogger.app.util.AppLockManager
 import com.instalogger.app.util.AppLogger
 import com.instalogger.app.util.ArchiveDirectoryManager
@@ -93,6 +95,12 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
         private set
 
     lateinit var repostCacheManager: RepostCacheManager
+        private set
+
+    lateinit var commentArchiveManager: CommentArchiveManager
+        private set
+
+    lateinit var adaptiveNotificationSync: AdaptiveNotificationSync
         private set
 
     override fun newImageLoader(): ImageLoader {
@@ -193,6 +201,28 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
             instagramEngine = instagramEngine
         )
 
+        commentArchiveManager = CommentArchiveManager(
+            context = this,
+            database = database,
+            profileInspector = profileInspector,
+            settingsManager = settingsManager
+        )
+
+        adaptiveNotificationSync = AdaptiveNotificationSync(
+            context = this,
+            database = database
+        )
+        mediaDownloadOrchestrator.onArchiveStageChanged = { refId, user, kind, stage, thumbPath, pct ->
+            adaptiveNotificationSync.onMediaArchiveStageChanged(
+                refId = refId,
+                username = user,
+                kind = kind,
+                stage = stage,
+                localThumbPath = thumbPath,
+                progressPct = pct
+            )
+        }
+
         refreshNotificationChannels()
 
         runStartupPipeline()
@@ -235,6 +265,10 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
                     sessionManager.hasSession()
                     ArchiveDirectoryManager.migrateAndPurgePlaintextMedia(this@InstaLoggerApp)
                     repostCacheManager.enforceLimits()
+                    val purgedRepostComments = database.postCommentDao().deleteOrphanedRepostComments()
+                    if (purgedRepostComments > 0) {
+                        AppLogger.i("Startup", "Purged $purgedRepostComments cached repost comments from profile comment store")
+                    }
                 }
 
                 // Stage 4: Finalize UI readiness cleanly without flicker

@@ -459,15 +459,25 @@ object LanguageManager {
                         else -> res.getString(R.string.notif_media_type_photo)
                     }
                     val title = res.getString(R.string.notif_post_added_title, user, typeLabel)
-                    val sub = notification.subtitleMeta?.trim().orEmpty()
+                    val stage = AdaptiveNotificationSync.extractStage(notification.subtitleMeta)
+                    val sub = AdaptiveNotificationSync.stripStage(notification.subtitleMeta)
                     val code = notification.refId?.takeIf { it.isNotBlank() }
                         ?: shortcodeRegex.find(rawMsg)?.groupValues?.get(1)
-                    val msg = when {
-                        sub.isNotBlank() && !sub.startsWith("/p/") ->
-                            res.getString(R.string.notif_post_added_desc_caption, typeLabel, sub)
-                        !code.isNullOrBlank() ->
-                            res.getString(R.string.notif_post_added_desc_short, typeLabel, code)
-                        else -> rawMsg
+                    val label = if (sub.isNotBlank() && !sub.startsWith("/p/")) sub else (code ?: "")
+                    val msg = when (stage) {
+                        AdaptiveNotificationSync.STAGE_ARCHIVED ->
+                            res.getString(R.string.notif_post_added_archived_desc, typeLabel, label)
+                        AdaptiveNotificationSync.STAGE_DOWNLOADING ->
+                            res.getString(R.string.notif_archive_stage_downloading, typeLabel, label)
+                        AdaptiveNotificationSync.STAGE_FAILED ->
+                            res.getString(R.string.notif_archive_stage_failed, typeLabel, label)
+                        else -> when {
+                            sub.isNotBlank() && !sub.startsWith("/p/") ->
+                                res.getString(R.string.notif_post_added_desc_caption, typeLabel, sub)
+                            !code.isNullOrBlank() ->
+                                res.getString(R.string.notif_post_added_desc_short, typeLabel, code)
+                            else -> rawMsg
+                        }
                     }
                     title to msg
                 }
@@ -476,7 +486,7 @@ object LanguageManager {
                         ?: shortcodeRegex.find(rawMsg)?.groupValues?.get(1)
                     val title = res.getString(R.string.notif_post_vanished_title, user)
                     val msg = if (code != null) {
-                        val sub = notification.subtitleMeta?.trim().orEmpty()
+                        val sub = AdaptiveNotificationSync.stripStage(notification.subtitleMeta)
                         val suffix = when {
                             sub.isNotBlank() && !sub.startsWith("/p/") -> "— $sub"
                             else -> rawMsg.substringAfter("/p/$code", "").trim()
@@ -486,8 +496,8 @@ object LanguageManager {
                     title to msg
                 }
                 "repost_added" -> {
-                    val author = notification.subtitleMeta?.substringBefore("·")?.trim()
-                        ?.takeIf { it.startsWith("@") }
+                    val author = AdaptiveNotificationSync.stripStage(notification.subtitleMeta).substringBefore("·").trim()
+                        .takeIf { it.startsWith("@") }
                         ?: Regex("""@([A-Za-z0-9._]+)""").find(rawMsg)?.value
                         ?: notification.refId?.takeIf { it.isNotBlank() }?.let { "/p/$it" }
                     val title = res.getString(R.string.notif_repost_added_title, user)
@@ -497,8 +507,8 @@ object LanguageManager {
                     title to msg
                 }
                 "repost_vanished" -> {
-                    val author = notification.subtitleMeta?.substringBefore("·")?.trim()
-                        ?.takeIf { it.startsWith("@") }
+                    val author = AdaptiveNotificationSync.stripStage(notification.subtitleMeta).substringBefore("·").trim()
+                        .takeIf { it.startsWith("@") }
                         ?: Regex("""@([A-Za-z0-9._]+)""").find(rawMsg)?.value
                         ?: notification.refId?.takeIf { it.isNotBlank() }?.let { "/p/$it" }
                     val title = res.getString(R.string.notif_repost_vanished_title, user)
@@ -512,15 +522,25 @@ object LanguageManager {
                         res.getString(R.string.notif_story_posted_desc)
                 }
                 "story_added" -> {
-                    val subTime = notification.subtitleMeta?.trim().orEmpty()
+                    val stage = AdaptiveNotificationSync.extractStage(notification.subtitleMeta)
+                    val subTime = AdaptiveNotificationSync.stripStage(notification.subtitleMeta)
                     if (subTime.isNotBlank()) {
                         val typeLabel = if (notification.mediaType == "story_video") {
                             res.getString(R.string.notif_media_type_video)
                         } else {
                             res.getString(R.string.notif_media_type_photo)
                         }
-                        res.getString(R.string.notif_story_added_single_title, user, typeLabel) to
-                            res.getString(R.string.notif_story_added_single_desc, typeLabel, subTime)
+                        val desc = when (stage) {
+                            AdaptiveNotificationSync.STAGE_ARCHIVED ->
+                                res.getString(R.string.notif_story_added_archived_desc, typeLabel, subTime)
+                            AdaptiveNotificationSync.STAGE_DOWNLOADING ->
+                                res.getString(R.string.notif_archive_stage_downloading, typeLabel, subTime)
+                            AdaptiveNotificationSync.STAGE_FAILED ->
+                                res.getString(R.string.notif_archive_stage_failed, typeLabel, subTime)
+                            else ->
+                                res.getString(R.string.notif_story_added_single_desc, typeLabel, subTime)
+                        }
+                        res.getString(R.string.notif_story_added_single_title, user, typeLabel) to desc
                     } else {
                         val count = intNumbersRegex.find(rawMsg)?.value?.toIntOrNull() ?: 1
                         res.getString(R.string.notif_story_added_title, user) to
@@ -528,21 +548,29 @@ object LanguageManager {
                     }
                 }
                 "story_vanished" -> {
-                    val timePart = notification.subtitleMeta?.takeIf { it.isNotBlank() }
+                    val timePart = AdaptiveNotificationSync.stripStage(notification.subtitleMeta).takeIf { it.isNotBlank() }
                         ?: rawMsg.substringAfter("(", "").substringBefore(")", "")
                     res.getString(R.string.notif_story_vanished_title, user) to
                         if (timePart.isNotBlank()) res.getString(R.string.notif_story_vanished_desc, timePart) else rawMsg
                 }
                 "highlight_added" -> {
-                    val hlTitle = notification.subtitleMeta?.takeIf { it.isNotBlank() }
+                    val stage = AdaptiveNotificationSync.extractStage(notification.subtitleMeta)
+                    val hlTitle = AdaptiveNotificationSync.stripStage(notification.subtitleMeta).takeIf { it.isNotBlank() }
                         ?: quotedTitleRegex.find(rawMsg)?.groupValues?.get(1) ?: "Highlight"
                     val nums = intNumbersRegex.findAll(rawMsg).mapNotNull { it.value.toIntOrNull() }.toList()
                     val count = nums.lastOrNull() ?: 1
-                    res.getString(R.string.notif_highlight_added_title, user) to
-                        res.getString(R.string.notif_highlight_added_desc, hlTitle, count)
+                    val desc = when (stage) {
+                        AdaptiveNotificationSync.STAGE_ARCHIVED ->
+                            res.getString(R.string.notif_highlight_added_archived_desc, hlTitle)
+                        AdaptiveNotificationSync.STAGE_FAILED ->
+                            res.getString(R.string.notif_archive_stage_failed, "Highlight", hlTitle)
+                        else ->
+                            res.getString(R.string.notif_highlight_added_desc, hlTitle, count)
+                    }
+                    res.getString(R.string.notif_highlight_added_title, user) to desc
                 }
                 "highlight_updated" -> {
-                    val hlTitle = notification.subtitleMeta?.takeIf { it.isNotBlank() }
+                    val hlTitle = AdaptiveNotificationSync.stripStage(notification.subtitleMeta).takeIf { it.isNotBlank() }
                         ?: quotedTitleRegex.find(rawMsg)?.groupValues?.get(1) ?: "Highlight"
                     val nums = intNumbersRegex.findAll(rawMsg).mapNotNull { it.value.toIntOrNull() }.toList()
                     val count = nums.lastOrNull() ?: 1
@@ -550,7 +578,7 @@ object LanguageManager {
                         res.getString(R.string.notif_highlight_updated_desc, hlTitle, count)
                 }
                 "highlight_vanished" -> {
-                    val hlTitle = notification.subtitleMeta?.takeIf { it.isNotBlank() }
+                    val hlTitle = AdaptiveNotificationSync.stripStage(notification.subtitleMeta).takeIf { it.isNotBlank() }
                         ?: quotedTitleRegex.find(rawMsg)?.groupValues?.get(1) ?: "Highlight"
                     res.getString(R.string.notif_highlight_vanished_title, user) to
                         res.getString(R.string.notif_highlight_vanished_desc, hlTitle)

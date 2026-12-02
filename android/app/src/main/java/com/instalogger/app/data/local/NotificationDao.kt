@@ -32,6 +32,25 @@ interface NotificationDao {
     @Query("DELETE FROM notifications WHERE username = :username OR targetId = :username")
     suspend fun deleteNotificationsForTarget(username: String)
 
+    @Query("SELECT * FROM notifications WHERE refId = :refId ORDER BY timestamp DESC LIMIT 1")
+    suspend fun findLatestByRefId(refId: String): NotificationEntity?
+
+    @Query(
+        """
+        UPDATE notifications
+        SET message = :message,
+            subtitleMeta = COALESCE(:subtitleMeta, subtitleMeta),
+            mediaThumbnailPath = COALESCE(:mediaThumbnailPath, mediaThumbnailPath)
+        WHERE refId = :refId
+        """
+    )
+    suspend fun updateAdaptiveStatusByRefId(
+        refId: String,
+        message: String,
+        subtitleMeta: String?,
+        mediaThumbnailPath: String?
+    ): Int
+
     @Query("DELETE FROM notifications")
     suspend fun clearAll()
 }

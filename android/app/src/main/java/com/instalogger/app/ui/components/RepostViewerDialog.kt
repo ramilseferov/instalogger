@@ -515,10 +515,11 @@ private fun RepostViewerDialogContent(
     }
 
     if (showCommentsSheet) {
-        val syntheticPost = remember(liveRepost) {
+        val isExternalRepost = !liveRepost.isOwnPost
+        val syntheticPost = remember(liveRepost, isExternalRepost) {
             PostEntity(
                 id = liveRepost.originalShortcode,
-                username = liveRepost.originalAuthorUsername.ifBlank { liveRepost.targetUsername },
+                username = if (isExternalRepost) "__repost_cache__" else liveRepost.targetUsername,
                 caption = liveRepost.caption,
                 displayUrl = liveRepost.thumbnailUrl,
                 localPath = liveRepost.cacheLocalPath,
@@ -534,6 +535,8 @@ private fun RepostViewerDialogContent(
         }
         PostCommentsBottomSheet(
             post = syntheticPost,
+            displayUsernameOverride = liveRepost.originalAuthorUsername.takeIf { it.isNotBlank() },
+            isRepostContext = isExternalRepost,
             onDismiss = { showCommentsSheet = false }
         )
     }

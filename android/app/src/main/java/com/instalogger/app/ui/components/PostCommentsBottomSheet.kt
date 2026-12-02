@@ -77,11 +77,14 @@ import java.util.Locale
 @Composable
 fun PostCommentsBottomSheet(
     post: PostEntity,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    displayUsernameOverride: String? = null,
+    isRepostContext: Boolean = false
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as InstaLoggerApp
     val scope = rememberCoroutineScope()
+    val shownUsername = displayUsernameOverride?.takeIf { it.isNotBlank() } ?: post.username
 
     val allComments by app.database.postCommentDao()
         .getCommentsForPostFlow(post.id)
@@ -89,8 +92,9 @@ fun PostCommentsBottomSheet(
     val targetTrackers by app.database.commentTrackerDao()
         .getTrackersForTargetFlow(post.username)
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val postTracker = remember(targetTrackers, post.id) {
-        targetTrackers.firstOrNull {
+    val postTracker = remember(targetTrackers, post.id, isRepostContext) {
+        if (isRepostContext) null
+        else targetTrackers.firstOrNull {
             it.ruleType == CommentTrackerEntity.TYPE_POST && it.postShortcode == post.id
         }
     }
@@ -148,7 +152,12 @@ fun PostCommentsBottomSheet(
         if (isSyncing) return
         lastSyncNotice = null
         scope.launch {
-            val res = app.profileInspector.syncPostComments(post, maxComments = 600)
+            val maxLimit = app.settingsManager.commentArchiveMaxPerPost.value
+            val res = app.profileInspector.syncPostComments(
+                post = post,
+                maxComments = if (maxLimit <= 0) 10_000 else maxLimit,
+                isRepostContext = isRepostContext
+            )
             lastSyncNotice = when {
                 res.rateLimited -> context.getString(R.string.comments_notice_rate_limited, res.comments.size)
                 res.comments.isEmpty() && !res.errorMessage.isNullOrBlank() -> res.errorMessage
@@ -215,7 +224,7 @@ fun PostCommentsBottomSheet(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "@${post.username} · ${post.id}",
+                        text = "@$shownUsername · ${post.id}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

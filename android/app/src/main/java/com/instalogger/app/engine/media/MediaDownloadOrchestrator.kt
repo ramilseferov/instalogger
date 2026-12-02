@@ -79,6 +79,19 @@ class MediaDownloadOrchestrator(
     private val _queuedDownloadCount = MutableStateFlow(0)
     val queuedDownloadCount: StateFlow<Int> = _queuedDownloadCount.asStateFlow()
 
+    /**
+     * Real-time callback fired when an archived item transitions stage (downloading, archived, failed)
+     * so adaptive notifications and Room DB rows update immediately in-place.
+     */
+    var onArchiveStageChanged: ((
+        refId: String,
+        username: String,
+        kind: String,
+        stage: String,
+        localThumbPath: String?,
+        progressPct: Int?
+    ) -> Unit)? = null
+
     init {
         scope.launch {
             restorePersistedPausedPosts()
@@ -503,6 +516,14 @@ class MediaDownloadOrchestrator(
                     if (downloadedBytes <= 0L) {
                         database.highlightDao().updateDownloadStatusIfIncomplete(itemId, "failed")
                         updateState(itemId, PostDownloadState.Failed("Media download returned empty response"), expectedGen = myGen)
+                        onArchiveStageChanged?.invoke(
+                            itemId,
+                            cleanUser,
+                            if (isStory) "story" else "highlight",
+                            com.instalogger.app.util.AdaptiveNotificationSync.STAGE_FAILED,
+                            null,
+                            null
+                        )
                         return@withDynamicSlot
                     }
 
@@ -511,6 +532,14 @@ class MediaDownloadOrchestrator(
                     if (valid == null) {
                         database.highlightDao().updateDownloadStatusIfIncomplete(itemId, "failed")
                         updateState(itemId, PostDownloadState.Failed("Media integrity validation failed"), expectedGen = myGen)
+                        onArchiveStageChanged?.invoke(
+                            itemId,
+                            cleanUser,
+                            if (isStory) "story" else "highlight",
+                            com.instalogger.app.util.AdaptiveNotificationSync.STAGE_FAILED,
+                            null,
+                            null
+                        )
                         return@withDynamicSlot
                     }
 
@@ -539,6 +568,24 @@ class MediaDownloadOrchestrator(
                         PostDownloadState.Completed(if (isStory) "StoryVault" else "HighlightVault"),
                         expectedGen = myGen
                     )
+                    onArchiveStageChanged?.invoke(
+                        itemId,
+                        cleanUser,
+                        if (isStory) "story" else "highlight",
+                        com.instalogger.app.util.AdaptiveNotificationSync.STAGE_ARCHIVED,
+                        encFile.absolutePath,
+                        100
+                    )
+                    if (!isStory) {
+                        onArchiveStageChanged?.invoke(
+                            item.highlightId,
+                            cleanUser,
+                            "highlight",
+                            com.instalogger.app.util.AdaptiveNotificationSync.STAGE_ARCHIVED,
+                            encFile.absolutePath,
+                            100
+                        )
+                    }
                 }
             } catch (_: PausedSignalException) {
                 updateState(itemId, PostDownloadState.Paused, expectedGen = myGen)
@@ -558,6 +605,14 @@ class MediaDownloadOrchestrator(
                     val safeMsg = LogSanitizer.redact(e.message ?: e::class.java.simpleName)
                     database.highlightDao().updateDownloadStatusIfIncomplete(itemId, "failed")
                     updateState(itemId, PostDownloadState.Failed(safeMsg), expectedGen = myGen)
+                    onArchiveStageChanged?.invoke(
+                        itemId,
+                        cleanUser,
+                        if (isStory) "story" else "highlight",
+                        com.instalogger.app.util.AdaptiveNotificationSync.STAGE_FAILED,
+                        null,
+                        null
+                    )
                 }
             } finally {
                 activeJobs.remove(itemId, coroutineContext[Job])
@@ -959,6 +1014,14 @@ class MediaDownloadOrchestrator(
                 database.postDao().insertPost(current.copy(downloadStatus = "failed"))
             }
             updateState(post.id, PostDownloadState.Failed(lastError), expectedGen = expectedGen)
+            onArchiveStageChanged?.invoke(
+                post.id,
+                post.username,
+                "post",
+                com.instalogger.app.util.AdaptiveNotificationSync.STAGE_FAILED,
+                null,
+                null
+            )
             return
         }
 
@@ -968,11 +1031,30 @@ class MediaDownloadOrchestrator(
         if (!isCurrentGeneration(post.id, expectedGen)) return
         if (ingested) {
             updateState(post.id, PostDownloadState.Completed(finalSuccess.providerId), expectedGen = expectedGen)
+            val savedPost = database.postDao().getPostById(post.id)
+            val thumbPath = savedPost?.localThumbPath?.takeIf { it.isNotBlank() }
+                ?: savedPost?.localPath?.takeIf { it.isNotBlank() }
+            onArchiveStageChanged?.invoke(
+                post.id,
+                post.username,
+                "post",
+                com.instalogger.app.util.AdaptiveNotificationSync.STAGE_ARCHIVED,
+                thumbPath,
+                100
+            )
         } else {
             database.postDao().getPostById(post.id)?.let { current ->
                 database.postDao().insertPost(current.copy(downloadStatus = "failed"))
             }
             updateState(post.id, PostDownloadState.Failed("Downloaded media failed integrity validation"), expectedGen = expectedGen)
+            onArchiveStageChanged?.invoke(
+                post.id,
+                post.username,
+                "post",
+                com.instalogger.app.util.AdaptiveNotificationSync.STAGE_FAILED,
+                null,
+                null
+            )
         }
     }
 

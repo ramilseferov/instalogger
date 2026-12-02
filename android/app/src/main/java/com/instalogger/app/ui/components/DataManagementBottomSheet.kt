@@ -125,6 +125,8 @@ import com.instalogger.app.util.StorageCacheManager
 import com.instalogger.app.util.StorageCategoryMetric
 import com.instalogger.app.util.StorageCategoryType
 import com.instalogger.app.util.TargetStorageMetric
+import com.instalogger.app.util.TargetSubCategory
+import com.instalogger.app.util.TargetSubCategoryMetric
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -195,6 +197,8 @@ fun DataManagementContent(
     var showConfirmClearSelected by remember { mutableStateOf(false) }
     var showConfirmClearCookies by remember { mutableStateOf(false) }
     var targetPendingClear by remember { mutableStateOf<TargetStorageMetric?>(null) }
+    var subCategoryPendingClear by remember { mutableStateOf<Pair<String, TargetSubCategoryMetric>?>(null) }
+    var clearingSubCategoryKey by remember { mutableStateOf<String?>(null) }
 
     // Selection map
     val selectedMap = remember {
@@ -207,6 +211,10 @@ fun DataManagementContent(
 
     val expandedDetailsMap = remember {
         mutableStateMapOf<StorageCategoryType, Boolean>()
+    }
+
+    val expandedTargetsMap = remember {
+        mutableStateMapOf<String, Boolean>()
     }
 
     var activeWarningToast by remember { mutableStateOf<ProtectedWarningToastData?>(null) }
@@ -820,18 +828,35 @@ fun DataManagementContent(
                                 )
                             }
 
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = stringResource(R.string.storage_per_target_tap_hint),
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
                             Spacer(modifier = Modifier.height(8.dp))
 
                             val maxTargetBytes = targets.maxOfOrNull { it.totalBytes }?.coerceAtLeast(1L) ?: 1L
                             targets.forEachIndexed { idx, tMetric ->
+                                val isTargetExpanded = expandedTargetsMap[tMetric.username] == true
                                 TargetStorageBreakdownRow(
                                     metric = tMetric,
                                     maxBytes = maxTargetBytes,
                                     isClearing = clearingTargetUsername == tMetric.username,
+                                    clearingSubCategoryKey = clearingSubCategoryKey,
+                                    isExpanded = isTargetExpanded,
                                     isDark = isDark,
+                                    onToggleExpand = {
+                                        expandedTargetsMap[tMetric.username] = !isTargetExpanded
+                                    },
                                     onClearClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         targetPendingClear = tMetric
+                                    },
+                                    onClearSubCategoryClick = { subMetric ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        subCategoryPendingClear = tMetric.username to subMetric
                                     },
                                 )
                                 if (idx < targets.lastIndex) {
@@ -1037,6 +1062,74 @@ fun DataManagementContent(
             },
             dismissButton = {
                 TextButton(onClick = { targetPendingClear = null }) {
+                    Text(stringResource(R.string.dialog_cancel))
+                }
+            },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        )
+    }
+
+    // Confirmation Dialog: Clear Single Sub-Category for a Specific Target Profile
+    val pendingSub = subCategoryPendingClear
+    if (pendingSub != null) {
+        val (targetUser, subMetric) = pendingSub
+        val subCatTitle = getTargetSubCategoryTitle(subMetric.category)
+        AlertDialog(
+            onDismissRequest = { subCategoryPendingClear = null },
+            title = {
+                Text(
+                    text = stringResource(
+                        R.string.storage_confirm_subcat_title,
+                        "@$targetUser",
+                        subCatTitle,
+                    ),
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(
+                        R.string.storage_confirm_subcat_desc,
+                        "@$targetUser",
+                        subCatTitle,
+                        StorageCacheManager.formatBytes(subMetric.sizeBytes),
+                        subMetric.itemCount,
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        subCategoryPendingClear = null
+                        val opKey = "${targetUser}_${subMetric.category.id}"
+                        coroutineScope.launch {
+                            clearingSubCategoryKey = opKey
+                            val (freed, newSnapshot) = StorageCacheManager.clearTargetSubCategory(
+                                context = context,
+                                username = targetUser,
+                                subCategory = subMetric.category,
+                            )
+                            snapshot = newSnapshot
+                            onStorageChanged(newSnapshot)
+                            clearingSubCategoryKey = null
+                            clearedBannerText = context.getString(
+                                R.string.storage_subcat_cleared_format,
+                                "@$targetUser",
+                                subCatTitle,
+                                StorageCacheManager.formatBytes(freed),
+                            )
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusRed),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text(stringResource(R.string.action_delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { subCategoryPendingClear = null }) {
                     Text(stringResource(R.string.dialog_cancel))
                 }
             },
@@ -1631,117 +1724,330 @@ private fun TargetStorageBreakdownRow(
     metric: TargetStorageMetric,
     maxBytes: Long,
     isClearing: Boolean,
+    clearingSubCategoryKey: String?,
+    isExpanded: Boolean,
     isDark: Boolean,
+    onToggleExpand: () -> Unit,
     onClearClick: () -> Unit,
+    onClearSubCategoryClick: (TargetSubCategoryMetric) -> Unit,
 ) {
     val barFraction by animateFloatAsState(
         targetValue = (metric.totalBytes.toFloat() / maxBytes.toFloat()).coerceIn(0.06f, 1f),
         animationSpec = tween(420, easing = FastOutSlowInEasing),
         label = "target_bar_${metric.username}",
     )
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isExpanded) 180f else 0f,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "target_chevron_${metric.username}",
+    )
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .testTag("storage_target_row_${metric.username}")
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(AccentBlue.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center,
+                .fillMaxWidth()
+                .clickable(onClick = onToggleExpand)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(
-                imageVector = Icons.Default.Person,
-                contentDescription = null,
-                tint = AccentBlue,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "@${metric.username}",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = StorageCacheManager.formatBytes(metric.totalBytes),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (isDark) Color(0xFF5AC8FA) else AccentBlue,
-                    maxLines = 1,
-                )
-            }
-
-            Spacer(modifier = Modifier.height(5.dp))
-
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(5.dp)
+                    .size(34.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.outline.copy(alpha = if (isDark) 0.22f else 0.15f))
+                    .background(AccentBlue.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(barFraction)
-                        .height(5.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(Color(0xFF9B59B6), Color(0xFF32ADE6))
-                            )
-                        )
-                )
-            }
-
-            Spacer(modifier = Modifier.height(3.dp))
-
-            Text(
-                text = stringResource(R.string.storage_target_files_format, metric.totalFiles),
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(StatusRed.copy(alpha = 0.12f))
-                .bouncyClickable(pressScale = 0.90f, enabled = !isClearing, onClick = onClearClick),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (isClearing) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    color = StatusRed,
-                    strokeWidth = 2.dp,
-                )
-            } else {
                 Icon(
-                    imageVector = Icons.Default.DeleteOutline,
-                    contentDescription = stringResource(R.string.action_delete),
-                    tint = StatusRed,
+                    imageVector = Icons.Default.Person,
+                    contentDescription = null,
+                    tint = AccentBlue,
                     modifier = Modifier.size(18.dp),
                 )
             }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "@${metric.username}",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = StorageCacheManager.formatBytes(metric.totalBytes),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isDark) Color(0xFF5AC8FA) else AccentBlue,
+                        maxLines = 1,
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // Multi-colored stacked proportional storage bar per profile
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.outline.copy(alpha = if (isDark) 0.22f else 0.14f))
+                ) {
+                    val subs = metric.subCategories.filter { it.sizeBytes > 0L }
+                    val subSum = subs.sumOf { it.sizeBytes }.coerceAtLeast(1L)
+                    if (subs.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth(barFraction)
+                                .height(6.dp)
+                                .clip(CircleShape),
+                            horizontalArrangement = Arrangement.spacedBy(1.5.dp),
+                        ) {
+                            subs.forEach { sub ->
+                                val w = (sub.sizeBytes.toFloat() / subSum.toFloat()).coerceAtLeast(0.04f)
+                                Box(
+                                    modifier = Modifier
+                                        .weight(w)
+                                        .height(6.dp)
+                                        .background(Color(sub.category.colorHex))
+                                )
+                            }
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(barFraction)
+                                .height(6.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(Color(0xFF9B59B6), Color(0xFF32ADE6))
+                                    )
+                                )
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Text(
+                    text = if (metric.subCategories.isNotEmpty()) {
+                        stringResource(
+                            R.string.storage_target_summary_format,
+                            metric.subCategories.size,
+                            metric.totalItemsCount,
+                        )
+                    } else {
+                        stringResource(R.string.storage_target_files_format, metric.totalFiles)
+                    },
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Icon(
+                imageVector = Icons.Default.ExpandMore,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .size(20.dp)
+                    .graphicsLayer { rotationZ = chevronRotation },
+            )
+
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StatusRed.copy(alpha = 0.12f))
+                    .bouncyClickable(pressScale = 0.90f, enabled = !isClearing, onClick = onClearClick),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isClearing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = StatusRed,
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = stringResource(R.string.action_delete),
+                        tint = StatusRed,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+
+        // Expandable Per-Profile Sub-Category Inspector
+        AnimatedVisibility(
+            visible = isExpanded && metric.subCategories.isNotEmpty(),
+            enter = expandVertically(tween(240, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(190, easing = FastOutSlowInEasing)) + fadeOut(tween(140)),
+        ) {
+            val targetTotalBytes = metric.totalBytes.coerceAtLeast(1L)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .border(
+                        width = 0.75.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                    .padding(vertical = 6.dp),
+            ) {
+                metric.subCategories.forEachIndexed { subIdx, sub ->
+                    val subColor = Color(sub.category.colorHex)
+                    val sharePct = ((sub.sizeBytes.toDouble() / targetTotalBytes.toDouble()) * 100.0)
+                        .toInt()
+                        .coerceIn(if (sub.sizeBytes > 0L) 1 else 0, 100)
+                    val opKey = "${metric.username}_${sub.category.id}"
+                    val isSubClearing = clearingSubCategoryKey == opKey
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .testTag("storage_target_subcat_${metric.username}_${sub.category.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(subColor)
+                        )
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = getTargetSubCategoryTitle(sub.category),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = StorageCacheManager.formatBytes(sub.sizeBytes),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = subColor,
+                                    maxLines = 1,
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(3.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(3.5.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth((sub.sizeBytes.toFloat() / targetTotalBytes.toFloat()).coerceIn(0.04f, 1f))
+                                            .height(3.5.dp)
+                                            .clip(CircleShape)
+                                            .background(subColor)
+                                    )
+                                }
+                                Text(
+                                    text = stringResource(
+                                        R.string.storage_subcat_meta_format,
+                                        sub.itemCount,
+                                        sharePct,
+                                    ),
+                                    fontSize = 10.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(StatusRed.copy(alpha = 0.10f))
+                                .bouncyClickable(
+                                    pressScale = 0.90f,
+                                    enabled = !isSubClearing && !isClearing,
+                                    onClick = { onClearSubCategoryClick(sub) },
+                                )
+                                .testTag("storage_target_subcat_delete_${metric.username}_${sub.category.id}"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isSubClearing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    color = StatusRed,
+                                    strokeWidth = 1.8.dp,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = stringResource(R.string.action_delete),
+                                    tint = StatusRed,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    if (subIdx < metric.subCategories.lastIndex) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            thickness = 0.6.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        )
+                    }
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun getTargetSubCategoryTitle(category: TargetSubCategory): String = when (category) {
+    TargetSubCategory.POSTS_MEDIA -> stringResource(R.string.storage_subcat_posts)
+    TargetSubCategory.STORIES_HIGHLIGHTS -> stringResource(R.string.storage_subcat_stories)
+    TargetSubCategory.AVATARS -> stringResource(R.string.storage_subcat_avatars)
+    TargetSubCategory.COMMENTS -> stringResource(R.string.storage_subcat_comments)
+    TargetSubCategory.COMMENT_TRACKERS -> stringResource(R.string.storage_subcat_trackers)
+    TargetSubCategory.REPOSTS -> stringResource(R.string.storage_subcat_reposts)
+    TargetSubCategory.FOLLOWER_ANALYTICS -> stringResource(R.string.storage_subcat_followers)
+    TargetSubCategory.LOGS_AND_ALERTS -> stringResource(R.string.storage_subcat_logs)
+    TargetSubCategory.EXPORT_FILES -> stringResource(R.string.storage_subcat_exports)
 }
 
 @Composable

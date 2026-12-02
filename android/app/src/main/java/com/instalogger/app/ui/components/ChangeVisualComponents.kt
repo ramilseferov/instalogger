@@ -950,7 +950,8 @@ fun RichEventMediaPreviewCard(
         else -> Icons.Rounded.Photo
     }
 
-    val cleanSub = subtitleMeta?.cleanDisplayText()?.trim().orEmpty()
+    val archiveStage = com.instalogger.app.util.AdaptiveNotificationSync.extractStage(subtitleMeta)
+    val cleanSub = com.instalogger.app.util.AdaptiveNotificationSync.stripStage(subtitleMeta).cleanDisplayText().trim()
     val cleanDetail = detailMessage?.cleanDisplayText()?.trim().orEmpty()
     val primaryContext = when {
         isRepost && cleanSub.startsWith("@") -> {
@@ -1114,7 +1115,7 @@ fun RichEventMediaPreviewCard(
                         }
                     }
 
-                    // Status Chip (Archived locally or Removed)
+                    // Status Chip (Vanished / Archived / Downloading / Failed / Queued)
                     if (isVanished) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
@@ -1130,7 +1131,7 @@ fun RichEventMediaPreviewCard(
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
-                    } else if (hasLocalVaultFile) {
+                    } else if (hasLocalVaultFile || archiveStage == com.instalogger.app.util.AdaptiveNotificationSync.STAGE_ARCHIVED) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
                             color = StatusGreen.copy(alpha = 0.14f)
@@ -1155,6 +1156,51 @@ fun RichEventMediaPreviewCard(
                                     maxLines = 1
                                 )
                             }
+                        }
+                    } else if (archiveStage == com.instalogger.app.util.AdaptiveNotificationSync.STAGE_DOWNLOADING) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = AccentBlue.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.notif_status_downloading_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = AccentBlue,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else if (archiveStage == com.instalogger.app.util.AdaptiveNotificationSync.STAGE_FAILED) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = StatusRed.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.notif_status_failed_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = StatusRed,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else if (archiveStage == com.instalogger.app.util.AdaptiveNotificationSync.STAGE_QUEUED) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = StatusAmber.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.notif_status_queued_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = StatusAmber,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
                         }
                     }
                 }

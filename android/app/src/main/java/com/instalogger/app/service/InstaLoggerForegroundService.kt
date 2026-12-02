@@ -330,7 +330,8 @@ class InstaLoggerForegroundService : Service() {
         message: String,
         eventType: String? = null,
         targetUsername: String? = null,
-        mediaThumbnailPath: String? = null
+        mediaThumbnailPath: String? = null,
+        refId: String? = null
     ) {
         val app = application as InstaLoggerApp
         val settings = app.settingsManager
@@ -342,12 +343,19 @@ class InstaLoggerForegroundService : Service() {
 
         val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
+        val cleanRef = refId?.trim()?.takeIf { it.isNotBlank() }
+        val notifIntId = if (cleanRef != null) {
+            (cleanRef.hashCode() and 0x7FFFFFFF).coerceAtLeast(100)
+        } else {
+            (id and 0x7FFFFFFFL).toInt()
+        }
+
         val contentIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val pendingContent = PendingIntent.getActivity(
             this,
-            id.toInt(),
+            notifIntId,
             contentIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
@@ -376,10 +384,10 @@ class InstaLoggerForegroundService : Service() {
         }
         val accentColor = if (stealthActive) 0xFF64748B.toInt() else 0xFFD62976.toInt()
 
-        val notifTag = if (stealthActive) {
-            "stealth_alert_$id"
-        } else {
-            "${eventType ?: "alert"}_$title"
+        val notifTag = when {
+            cleanRef != null -> "adaptive_$cleanRef"
+            stealthActive -> "stealth_alert_$id"
+            else -> "${eventType ?: "alert"}_$title"
         }
         val markReadIntent = Intent(this, NotificationActionReceiver::class.java).apply {
             action = NotificationActionReceiver.ACTION_MARK_READ
@@ -388,7 +396,7 @@ class InstaLoggerForegroundService : Service() {
         }
         val pendingMarkRead = PendingIntent.getBroadcast(
             this,
-            id.toInt(),
+            notifIntId,
             markReadIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
@@ -406,6 +414,7 @@ class InstaLoggerForegroundService : Service() {
             .setContentText(resolvedMessage)
             .setStyle(NotificationCompat.BigTextStyle().bigText(resolvedMessage))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .setContentIntent(pendingContent)
 
@@ -430,7 +439,112 @@ class InstaLoggerForegroundService : Service() {
             builder.setVibrate(longArrayOf(0L))
         }
 
-        notificationManager.notify(notifTag, (id and 0x7FFFFFFFL).toInt(), builder.build())
+        notificationManager.notify(notifTag, notifIntId, builder.build())
+    }
+
+    /**
+     * Updates an existing adaptive notification in-place (same deterministic tag & ID derived from [refKey])
+     * without re-ringing or spawning duplicate alerts.
+     */
+    fun showAdaptiveStatusNotification(
+        refKey: String,
+        title: String,
+        message: String,
+        eventType: String? = null,
+        targetUsername: String? = null,
+        mediaThumbnailPath: String? = null,
+        ongoing: Boolean = false,
+        progressCurrent: Int = 0,
+        progressMax: Int = 0,
+        onlyAlertOnce: Boolean = true
+    ) {
+        val cleanRef = refKey.trim()
+        if (cleanRef.isBlank()) return
+
+        val app = application as InstaLoggerApp
+        val settings = app.settingsManager
+        val isProgressEvent = eventType == "comment_archive_progress" || eventType == "comment_archive_done"
+        if (!isProgressEvent && !settings.isNotificationAllowed(eventType, targetUsername)) return
+        if (isProgressEvent && !settings.statusBarNotifications.value) return
+
+        val cat = if (isProgressEvent) NotificationCategory.ACTIVITY_UPDATES else NotificationCategory.fromEventType(eventType)
+        val channelId = if (ongoing && isProgressEvent) InstaLoggerApp.CHANNEL_FOREGROUND_ID else cat.channelId
+        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        val notifTag = "adaptive_$cleanRef"
+        val notifIntId = (cleanRef.hashCode() and 0x7FFFFFFF).coerceAtLeast(100)
+
+        val contentIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingContent = PendingIntent.getActivity(
+            this,
+            notifIntId,
+            contentIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val resCtx = LanguageManager.getLocalizedAppContext(this)
+        val stealthActive = settings.stealthNotificationsEnabled.value
+
+        val resolvedTitle = if (stealthActive) {
+            settings.stealthNotifTitle.value.trim().ifBlank {
+                resCtx.getString(R.string.stealth_notif_default_title)
+            }
+        } else title
+
+        val resolvedMessage = if (stealthActive) {
+            settings.stealthNotifBody.value.trim().ifBlank {
+                resCtx.getString(R.string.stealth_notif_default_body)
+            }
+        } else message
+
+        val smallIconRes = if (stealthActive) {
+            settings.stealthNotifIconStyle.value.iconRes
+        } else {
+            R.drawable.ic_notification
+        }
+        val accentColor = if (stealthActive) 0xFF64748B.toInt() else 0xFFD62976.toInt()
+
+        val largeIcon = if (stealthActive && settings.stealthNotifHideMedia.value) {
+            null
+        } else {
+            decodeLocalThumbnailBitmap(mediaThumbnailPath) ?: if (stealthActive) null else getAppLogoBitmap()
+        }
+
+        val builder = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(smallIconRes)
+            .setColor(accentColor)
+            .setContentTitle(resolvedTitle)
+            .setContentText(resolvedMessage)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(resolvedMessage))
+            .setPriority(if (ongoing) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_DEFAULT)
+            .setOnlyAlertOnce(onlyAlertOnce)
+            .setOngoing(ongoing)
+            .setAutoCancel(!ongoing)
+            .setContentIntent(pendingContent)
+
+        if (onlyAlertOnce) {
+            builder.setSilent(true)
+        } else {
+            if (!settings.soundEnabled.value) builder.setSilent(true)
+            if (!settings.vibrationEnabled.value) builder.setVibrate(longArrayOf(0L))
+        }
+
+        if (progressMax > 0) {
+            builder.setProgress(progressMax, progressCurrent.coerceIn(0, progressMax), false)
+        } else {
+            builder.setProgress(0, 0, false)
+        }
+
+        if (largeIcon != null) {
+            builder.setLargeIcon(largeIcon)
+        }
+        if (stealthActive) {
+            builder.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+        }
+
+        notificationManager.notify(notifTag, notifIntId, builder.build())
     }
 
     fun showUpdateNotification(

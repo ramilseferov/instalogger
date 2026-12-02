@@ -62,6 +62,7 @@ import com.instalogger.app.data.local.CommentTrackerEntity
 import com.instalogger.app.data.local.PostCommentEntity
 import com.instalogger.app.data.local.PostEntity
 import com.instalogger.app.engine.comments.CommentAnalyticsSummary
+import com.instalogger.app.engine.comments.CommentArchiveJobState
 import com.instalogger.app.engine.comments.CommentAuthorInsight
 import com.instalogger.app.engine.comments.CommentChainMeta
 import com.instalogger.app.engine.comments.CommentExportFormat
@@ -132,10 +133,15 @@ fun LazyListScope.commentsAnalyzerTabItems(
     allComments: List<PostCommentEntity>,
     trackers: List<CommentTrackerEntity>,
     state: CommentsAnalyzerState,
+    archiveJob: CommentArchiveJobState?,
     analytics: CommentAnalyticsSummary,
     chainMeta: Map<String, CommentChainMeta>,
     displayedNodes: List<CommentThreadNode>,
+    onOpenArchiveLauncher: () -> Unit,
     onScanPosts: (List<PostEntity>) -> Unit,
+    onStopArchive: () -> Unit,
+    onDismissArchiveBanner: () -> Unit,
+    onClearProfileComments: () -> Unit,
     onCheckTrackersNow: () -> Unit,
     onQuickTrackUser: (String) -> Unit,
     onToggleTrackerEnabled: (CommentTrackerEntity, Boolean) -> Unit,
@@ -149,6 +155,7 @@ fun LazyListScope.commentsAnalyzerTabItems(
 ) {
     val activePosts = posts.filter { !it.isVanished }
     val postsById = posts.associateBy { it.id }
+    val isArchiveRunning = archiveJob?.isRunning == true
 
     // 1. Overview & Sub-mode Selector Card
     item(key = "comments_analyzer_header") {
@@ -158,10 +165,11 @@ fun LazyListScope.commentsAnalyzerTabItems(
             activePosts = activePosts,
             trackersCount = trackers.count { it.isEnabled },
             state = state,
-            onScanRecent = {
-                val toScan = activePosts.sortedByDescending { it.postedAt }.take(10)
-                if (toScan.isNotEmpty()) onScanPosts(toScan)
-            }
+            archiveJob = archiveJob,
+            onOpenArchiveLauncher = onOpenArchiveLauncher,
+            onStopArchive = onStopArchive,
+            onDismissArchiveBanner = onDismissArchiveBanner,
+            onClearProfileComments = onClearProfileComments
         )
     }
 
@@ -191,13 +199,10 @@ fun LazyListScope.commentsAnalyzerTabItems(
                         description = stringResource(
                             if (hasFilter) R.string.comments_empty_search_desc else R.string.comments_empty_desc
                         ),
-                        actionLabel = if (!hasFilter && activePosts.isNotEmpty() && !state.isScanningBatch) {
-                            stringResource(R.string.comments_btn_scan_posts)
+                        actionLabel = if (!hasFilter && activePosts.isNotEmpty() && !isArchiveRunning) {
+                            stringResource(R.string.comments_btn_archive_bg)
                         } else null,
-                        onAction = {
-                            val toScan = activePosts.sortedByDescending { it.postedAt }.take(10)
-                            if (toScan.isNotEmpty()) onScanPosts(toScan)
-                        }
+                        onAction = onOpenArchiveLauncher
                     )
                 }
             } else {
@@ -238,13 +243,10 @@ fun LazyListScope.commentsAnalyzerTabItems(
                         icon = Icons.Default.Analytics,
                         title = stringResource(R.string.comments_empty_title),
                         description = stringResource(R.string.comments_empty_desc),
-                        actionLabel = if (activePosts.isNotEmpty() && !state.isScanningBatch) {
-                            stringResource(R.string.comments_btn_scan_posts)
+                        actionLabel = if (activePosts.isNotEmpty() && !isArchiveRunning) {
+                            stringResource(R.string.comments_btn_archive_bg)
                         } else null,
-                        onAction = {
-                            val toScan = activePosts.sortedByDescending { it.postedAt }.take(10)
-                            if (toScan.isNotEmpty()) onScanPosts(toScan)
-                        }
+                        onAction = onOpenArchiveLauncher
                     )
                 }
             } else {
@@ -368,7 +370,9 @@ fun LazyListScope.commentsAnalyzerTabItems(
                     posts = posts,
                     allComments = allComments,
                     state = state,
+                    isArchiveRunning = isArchiveRunning,
                     onScanSelected = { selectedPosts -> onScanPosts(selectedPosts) },
+                    onStopArchive = onStopArchive,
                     onSaveOnly = { onExportBatch(false) },
                     onShareFile = { onExportBatch(true) },
                     onCopyClipboard = onCopyBatchClipboard,
@@ -386,8 +390,13 @@ private fun CommentsAnalyzerHeaderCard(
     activePosts: List<PostEntity>,
     trackersCount: Int,
     state: CommentsAnalyzerState,
-    onScanRecent: () -> Unit
+    archiveJob: CommentArchiveJobState?,
+    onOpenArchiveLauncher: () -> Unit,
+    onStopArchive: () -> Unit,
+    onDismissArchiveBanner: () -> Unit,
+    onClearProfileComments: () -> Unit
 ) {
+    val isRunning = archiveJob?.isRunning == true
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -430,72 +439,180 @@ private fun CommentsAnalyzerHeaderCard(
                     )
                 }
 
-                if (activePosts.isNotEmpty()) {
-                    FilledTonalButton(
-                        onClick = onScanRecent,
-                        enabled = !state.isScanningBatch,
-                        shape = ShapeTokens.PillShape,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .height(34.dp)
-                            .testTag("comments_scan_posts_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Sync,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = stringResource(R.string.comments_btn_scan_posts),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (analytics.totalComments > 0 && !isRunning) {
+                        IconButton(
+                            onClick = onClearProfileComments,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .testTag("comments_clear_profile_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = stringResource(R.string.comments_clear_profile_action),
+                                tint = StatusRed,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    if (isRunning) {
+                        Button(
+                            onClick = onStopArchive,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = StatusRed,
+                                contentColor = Color.White
+                            ),
+                            shape = ShapeTokens.PillShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .height(34.dp)
+                                .testTag("comments_stop_archive_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Stop,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(R.string.comment_archive_btn_stop),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    } else if (activePosts.isNotEmpty()) {
+                        FilledTonalButton(
+                            onClick = onOpenArchiveLauncher,
+                            shape = ShapeTokens.PillShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .height(34.dp)
+                                .testTag("comments_scan_posts_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CloudDownload,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = stringResource(R.string.comments_btn_archive_bg),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
 
-            // Single clean progress bar when scanning posts (never double spinners)
+            // Persistent background archive status card (live progress + stop button OR finished summary + dismiss)
             AnimatedVisibility(
-                visible = state.isScanningBatch,
+                visible = archiveJob != null,
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut()
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = stringResource(
-                            R.string.comments_scanning_progress,
-                            state.scanDone,
-                            maxOf(state.scanTotal, 1),
-                            state.scanCurrentShortcode
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AccentBlue,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val progress = if (state.scanTotal > 0) {
-                        (state.scanDone.toFloat() / state.scanTotal.toFloat()).coerceIn(0f, 1f)
-                    } else 0f
-                    if (progress > 0f && progress < 1f) {
-                        LinearProgressIndicator(
-                            progress = { progress },
+                if (archiveJob != null) {
+                    val accentColor = when {
+                        archiveJob.isRunning -> AccentBlue
+                        archiveJob.wasCancelled -> StatusAmber
+                        archiveJob.rateLimited -> StatusAmber
+                        else -> StatusGreen
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = accentColor.copy(alpha = 0.09f),
+                        border = BorderStroke(0.75.dp, accentColor.copy(alpha = 0.30f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(CircleShape),
-                            color = AccentBlue
-                        )
-                    } else {
-                        LinearProgressIndicator(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(CircleShape),
-                            color = AccentBlue
-                        )
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = when {
+                                        archiveJob.isCancelling -> stringResource(R.string.comment_archive_status_stopping)
+                                        archiveJob.isRunning -> stringResource(
+                                            R.string.comment_archive_status_running,
+                                            archiveJob.completedPosts,
+                                            maxOf(archiveJob.totalPosts, 1),
+                                            archiveJob.commentsFound,
+                                            archiveJob.concurrency
+                                        )
+                                        archiveJob.wasCancelled -> stringResource(
+                                            R.string.comment_archive_status_stopped,
+                                            archiveJob.completedPosts,
+                                            archiveJob.totalPosts,
+                                            archiveJob.commentsFound
+                                        )
+                                        archiveJob.rateLimited -> stringResource(
+                                            R.string.comment_archive_status_ratelimited,
+                                            archiveJob.completedPosts,
+                                            archiveJob.totalPosts,
+                                            archiveJob.commentsFound
+                                        )
+                                        else -> stringResource(
+                                            R.string.comment_archive_status_done,
+                                            archiveJob.completedPosts,
+                                            archiveJob.commentsFound
+                                        )
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = accentColor,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (!archiveJob.isRunning) {
+                                    IconButton(
+                                        onClick = onDismissArchiveBanner,
+                                        modifier = Modifier.size(26.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = stringResource(R.string.action_close),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (archiveJob.isRunning) {
+                                val progress = archiveJob.progressFraction
+                                if (progress > 0f && progress < 1f) {
+                                    LinearProgressIndicator(
+                                        progress = { progress },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp)
+                                            .clip(CircleShape),
+                                        color = AccentBlue
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp)
+                                            .clip(CircleShape),
+                                        color = AccentBlue
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1825,7 +1942,9 @@ private fun LosslessExportStudioCard(
     posts: List<PostEntity>,
     allComments: List<PostCommentEntity>,
     state: CommentsAnalyzerState,
+    isArchiveRunning: Boolean,
     onScanSelected: (List<PostEntity>) -> Unit,
+    onStopArchive: () -> Unit,
     onSaveOnly: () -> Unit,
     onShareFile: () -> Unit,
     onCopyClipboard: () -> Unit,
@@ -1993,15 +2112,28 @@ private fun LosslessExportStudioCard(
                 }
             }
 
-            // Scan selected posts if user wants fresh comments
-            if (selectedPosts.isNotEmpty()) {
-                OutlinedButton(
-                    onClick = { onScanSelected(selectedPosts) },
-                    enabled = !state.isScanningBatch,
+            // Scan selected posts in background OR stop active archive
+            if (isArchiveRunning) {
+                Button(
+                    onClick = onStopArchive,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StatusRed,
+                        contentColor = Color.White
+                    ),
                     shape = ShapeTokens.MediumShape,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.comment_archive_btn_stop))
+                }
+            } else if (selectedPosts.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = { onScanSelected(selectedPosts) },
+                    shape = ShapeTokens.MediumShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(stringResource(R.string.comments_export_scan_selected, selectedPosts.size))
                 }

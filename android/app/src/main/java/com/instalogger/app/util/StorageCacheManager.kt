@@ -78,6 +78,27 @@ data class StorageCategoryMetric(
     val itemCount: Int,
 )
 
+enum class TargetSubCategory(
+    val id: String,
+    val colorHex: Long,
+) {
+    POSTS_MEDIA("posts_media", 0xFF9B59B6),
+    STORIES_HIGHLIGHTS("stories_highlights", 0xFF32ADE6),
+    AVATARS("avatars", 0xFFF43F5E),
+    COMMENTS("comments", 0xFFEF4444),
+    COMMENT_TRACKERS("comment_trackers", 0xFFF97316),
+    REPOSTS("reposts", 0xFF14B8A6),
+    FOLLOWER_ANALYTICS("follower_analytics", 0xFF3B82F6),
+    LOGS_AND_ALERTS("logs_and_alerts", 0xFFEAB308),
+    EXPORT_FILES("export_files", 0xFF10B981),
+}
+
+data class TargetSubCategoryMetric(
+    val category: TargetSubCategory,
+    val sizeBytes: Long,
+    val itemCount: Int,
+)
+
 data class TargetStorageMetric(
     val username: String,
     val postsBytes: Long,
@@ -85,9 +106,21 @@ data class TargetStorageMetric(
     val avatarsBytes: Long,
     val archivesBytes: Long,
     val totalFiles: Int,
+    val subCategories: List<TargetSubCategoryMetric> = emptyList(),
 ) {
     val totalBytes: Long
-        get() = postsBytes + storiesHighlightsBytes + avatarsBytes + archivesBytes
+        get() = if (subCategories.isNotEmpty()) {
+            subCategories.sumOf { it.sizeBytes }
+        } else {
+            postsBytes + storiesHighlightsBytes + avatarsBytes + archivesBytes
+        }
+
+    val totalItemsCount: Int
+        get() = if (subCategories.isNotEmpty()) {
+            subCategories.sumOf { it.itemCount }
+        } else {
+            totalFiles
+        }
 }
 
 data class DeviceStorageSnapshot(
@@ -269,12 +302,21 @@ object StorageCacheManager {
             ),
         )
 
+        val enrichedPerTarget = buildEnrichedPerTargetMetrics(
+            db = db,
+            diskPerTarget = scanResult.perTarget,
+            vaultRoot = vaultRoot,
+            legacyAvatarsDir = legacyAvatarsDir,
+            internalArchivesDir = internalArchivesDir,
+            externalArchivesDir = externalArchivesDir
+        )
+
         DeviceStorageSnapshot(
             totalDeviceBytes = totalDevice,
             freeDeviceBytes = freeDevice,
             usedDeviceBytes = (totalDevice - freeDevice).coerceAtLeast(0L),
             categories = metrics,
-            targetBreakdown = scanResult.perTarget,
+            targetBreakdown = enrichedPerTarget,
             webViewCookiesActive = hasCookies || webViewCookiesBytes > 0L,
             webViewCookiesBytes = webViewCookiesBytes,
         )
@@ -458,6 +500,357 @@ object StorageCacheManager {
 
         AppLogger.i("StorageManager", "Cleared local media for @$cleanUser (${formatBytes(freed)} freed)")
         Pair(freed, afterSnapshot)
+    }
+
+    /**
+     * Granular per-profile, per-sub-category deletion: wipes ONLY the chosen category
+     * (e.g., ONLY comments, ONLY stories, ONLY reposts, ONLY follower analytics) for [username].
+     */
+    suspend fun clearTargetSubCategory(
+        context: Context,
+        username: String,
+        subCategory: TargetSubCategory,
+    ): Pair<Long, DeviceStorageSnapshot> = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val cleanUser = username.trim().removePrefix("@").lowercase(Locale.ROOT)
+        val beforeSnapshot = analyzeStorage(appCtx)
+        val beforeBytes = beforeSnapshot.targetBreakdown
+            .firstOrNull { it.username.equals(cleanUser, ignoreCase = true) }
+            ?.subCategories
+            ?.firstOrNull { it.category == subCategory }
+            ?.sizeBytes ?: 0L
+
+        val app = appCtx as? com.instalogger.app.InstaLoggerApp
+        val vaultRoot = File(appCtx.filesDir, "vault")
+        val userVaultDir = findCaseInsensitiveChild(vaultRoot, cleanUser)
+        val internalUserArchive = findCaseInsensitiveChild(File(appCtx.filesDir, "archives"), cleanUser)
+        val extUserArchive = runCatching {
+            val externalDir = ArchiveDirectoryManager.getArchiveDirectory(appCtx)
+            val extChild = findCaseInsensitiveChild(externalDir, cleanUser)
+            if (extChild != null && internalUserArchive != null && extChild.canonicalPath == internalUserArchive.canonicalPath) null
+            else extChild
+        }.getOrNull()
+
+        val writableDb = AppDatabase.getInstance(appCtx).openHelper.writableDatabase
+
+        when (subCategory) {
+            TargetSubCategory.POSTS_MEDIA -> {
+                if (userVaultDir != null) {
+                    deleteDirectoryContents(File(userVaultDir, "posts"), preserveNoMedia = true)
+                }
+                runCatching {
+                    writableDb.execSQL("DELETE FROM media_assets WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
+                    writableDb.execSQL(
+                        "UPDATE posts SET localPath = NULL, localThumbPath = NULL, downloadStatus = 'pending' WHERE LOWER(username) = LOWER(?)",
+                        arrayOf(cleanUser)
+                    )
+                }
+            }
+            TargetSubCategory.STORIES_HIGHLIGHTS -> {
+                if (userVaultDir != null) {
+                    deleteDirectoryContents(File(userVaultDir, "stories"), preserveNoMedia = true)
+                    deleteDirectoryContents(File(userVaultDir, "highlights"), preserveNoMedia = true)
+                }
+                runCatching {
+                    writableDb.execSQL("DELETE FROM highlight_media WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
+                    writableDb.execSQL("UPDATE highlights SET localCoverPath = NULL WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
+                }
+            }
+            TargetSubCategory.AVATARS -> {
+                if (userVaultDir != null) {
+                    deleteDirectoryContents(File(userVaultDir, "profile"), preserveNoMedia = true)
+                }
+                findCaseInsensitiveChild(File(appCtx.filesDir, "avatars"), cleanUser)?.let {
+                    deleteFileOrDirectory(it)
+                }
+                runCatching {
+                    writableDb.execSQL("DELETE FROM avatar_history WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
+                    writableDb.execSQL("UPDATE targets SET localAvatarPath = NULL WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
+                }
+            }
+            TargetSubCategory.COMMENTS -> {
+                // Stop any active comment archiver for this profile first so nothing stays stuck
+                app?.commentArchiveManager?.stopArchive(cleanUser)
+                runCatching {
+                    writableDb.execSQL("DELETE FROM post_comments WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
+                }
+                internalUserArchive?.let { deleteFileOrDirectory(File(it, "comments")) }
+                extUserArchive?.let { deleteFileOrDirectory(File(it, "comments")) }
+            }
+            TargetSubCategory.COMMENT_TRACKERS -> {
+                runCatching {
+                    writableDb.execSQL("DELETE FROM comment_trackers WHERE LOWER(targetUsername) = LOWER(?)", arrayOf(cleanUser))
+                }
+            }
+            TargetSubCategory.REPOSTS -> {
+                runCatching {
+                    writableDb.query(
+                        "SELECT cacheLocalPath, cacheThumbPath FROM target_reposts WHERE LOWER(targetUsername) = LOWER(?)",
+                        arrayOf(cleanUser)
+                    ).use { cursor ->
+                        while (cursor.moveToNext()) {
+                            cursor.getString(0)?.takeIf { it.isNotBlank() }?.let { deleteFileOrDirectory(File(it)) }
+                            cursor.getString(1)?.takeIf { it.isNotBlank() }?.let { deleteFileOrDirectory(File(it)) }
+                        }
+                    }
+                    writableDb.execSQL("DELETE FROM target_reposts WHERE LOWER(targetUsername) = LOWER(?)", arrayOf(cleanUser))
+                }
+            }
+            TargetSubCategory.FOLLOWER_ANALYTICS -> {
+                runCatching {
+                    writableDb.execSQL("DELETE FROM follower_history WHERE LOWER(targetUsername) = LOWER(?)", arrayOf(cleanUser))
+                    writableDb.execSQL("DELETE FROM follower_audits WHERE LOWER(targetUsername) = LOWER(?)", arrayOf(cleanUser))
+                }
+            }
+            TargetSubCategory.LOGS_AND_ALERTS -> {
+                runCatching {
+                    writableDb.execSQL("DELETE FROM change_logs WHERE LOWER(targetUsername) = LOWER(?)", arrayOf(cleanUser))
+                    writableDb.execSQL(
+                        "DELETE FROM notifications WHERE LOWER(username) = LOWER(?) OR LOWER(targetId) = LOWER(?)",
+                        arrayOf(cleanUser, cleanUser)
+                    )
+                }
+            }
+            TargetSubCategory.EXPORT_FILES -> {
+                if (userVaultDir != null) {
+                    deleteDirectoryContents(File(userVaultDir, "archives"), preserveNoMedia = true)
+                }
+                listOfNotNull(internalUserArchive, extUserArchive).forEach { dir ->
+                    dir.listFiles()?.forEach { child ->
+                        if (child.name != ".nomedia" && !child.name.equals("comments", ignoreCase = true)) {
+                            deleteFileOrDirectory(child)
+                        }
+                    }
+                }
+            }
+        }
+
+        compactDatabase(writableDb)
+
+        val afterSnapshot = analyzeStorage(appCtx)
+        val afterBytes = afterSnapshot.targetBreakdown
+            .firstOrNull { it.username.equals(cleanUser, ignoreCase = true) }
+            ?.subCategories
+            ?.firstOrNull { it.category == subCategory }
+            ?.sizeBytes ?: 0L
+        val freed = (beforeBytes - afterBytes).coerceAtLeast(0L)
+
+        AppLogger.i("StorageManager", "Cleared ${subCategory.id} for @$cleanUser (${formatBytes(freed)} freed)")
+        Pair(freed, afterSnapshot)
+    }
+
+    private fun findCaseInsensitiveChild(parent: File?, name: String): File? {
+        if (parent == null || !parent.exists() || !parent.isDirectory) return null
+        val direct = File(parent, name)
+        if (direct.exists()) return direct
+        return parent.listFiles()?.firstOrNull { it.name.equals(name, ignoreCase = true) }
+    }
+
+    private fun buildEnrichedPerTargetMetrics(
+        db: SupportSQLiteDatabase,
+        diskPerTarget: List<TargetStorageMetric>,
+        vaultRoot: File?,
+        legacyAvatarsDir: File?,
+        internalArchivesDir: File?,
+        externalArchivesDir: File?,
+    ): List<TargetStorageMetric> {
+        val allUsers = LinkedHashSet<String>()
+        diskPerTarget.forEach { allUsers.add(it.username.lowercase(Locale.ROOT)) }
+
+        // Gather all tracked/known usernames from DB tables
+        runCatching {
+            db.query("SELECT DISTINCT LOWER(username) FROM targets").use { c ->
+                while (c.moveToNext()) {
+                    c.getString(0)?.takeIf { it.isNotBlank() && it != "__repost_cache__" }?.let { allUsers.add(it) }
+                }
+            }
+        }
+        val extraUserQueries = listOf(
+            "SELECT DISTINCT LOWER(username) FROM post_comments",
+            "SELECT DISTINCT LOWER(targetUsername) FROM target_reposts",
+            "SELECT DISTINCT LOWER(targetUsername) FROM follower_history",
+            "SELECT DISTINCT LOWER(targetUsername) FROM change_logs"
+        )
+        for (q in extraUserQueries) {
+            runCatching {
+                db.query(q).use { c ->
+                    while (c.moveToNext()) {
+                        c.getString(0)?.takeIf { it.isNotBlank() && it != "__repost_cache__" }?.let { allUsers.add(it) }
+                    }
+                }
+            }
+        }
+
+        val mediaAssetsByUser = measureTableGroupedByUser(db, "media_assets", "username", 144L)
+        val highlightMediaByUser = measureTableGroupedByUser(db, "highlight_media", "username", 128L)
+        val avatarHistoryByUser = measureTableGroupedByUser(db, "avatar_history", "username", 112L)
+        val commentsByUser = measureTableGroupedByUser(db, "post_comments", "username", 160L)
+        val trackersByUser = measureTableGroupedByUser(db, "comment_trackers", "targetUsername", 120L)
+        val repostsByUser = measureTableGroupedByUser(db, "target_reposts", "targetUsername", 160L)
+        val followerHistByUser = measureTableGroupedByUser(db, "follower_history", "targetUsername", 96L)
+        val followerAuditByUser = measureTableGroupedByUser(db, "follower_audits", "targetUsername", 128L)
+        val changeLogsByUser = measureTableGroupedByUser(db, "change_logs", "targetUsername", 128L)
+        val notifsByUser = measureTableGroupedByUser(db, "notifications", "username", 128L)
+
+        // Repost cached files bytes per user
+        val repostCacheBytesByUser = mutableMapOf<String, Long>()
+        runCatching {
+            db.query("SELECT LOWER(targetUsername), COALESCE(SUM(cacheSizeBytes), 0) FROM target_reposts GROUP BY LOWER(targetUsername)").use { c ->
+                while (c.moveToNext()) {
+                    val u = c.getString(0)?.lowercase(Locale.ROOT) ?: continue
+                    repostCacheBytesByUser[u] = c.getLong(1)
+                }
+            }
+        }
+
+        val diskMap = diskPerTarget.associateBy { it.username.lowercase(Locale.ROOT) }
+        val result = mutableListOf<TargetStorageMetric>()
+
+        for (user in allUsers) {
+            val disk = diskMap[user]
+            val userVault = findCaseInsensitiveChild(vaultRoot, user)
+            val postsDiskBytes = disk?.postsBytes ?: 0L
+            val postsDiskFiles = userVault?.let { countFilesInDir(File(it, "posts")) } ?: 0
+            val storiesDiskBytes = disk?.storiesHighlightsBytes ?: 0L
+            val storiesDiskFiles = userVault?.let {
+                countFilesInDir(File(it, "stories")) + countFilesInDir(File(it, "highlights"))
+            } ?: 0
+            val avatarsDiskBytes = disk?.avatarsBytes ?: 0L
+            val avatarsDiskFiles = (userVault?.let { countFilesInDir(File(it, "profile")) } ?: 0) +
+                (findCaseInsensitiveChild(legacyAvatarsDir, user)?.let { countFilesInDir(it) } ?: 0)
+
+            // Split archive disk files into comments sidecars vs general exports
+            var commentSidecarBytes = 0L
+            var exportDiskBytes = 0L
+            var exportDiskFiles = 0
+            val intUserArch = findCaseInsensitiveChild(internalArchivesDir, user)
+            val extUserArch = runCatching {
+                val ext = findCaseInsensitiveChild(externalArchivesDir, user)
+                if (ext != null && intUserArch != null && ext.canonicalPath == intUserArch.canonicalPath) null else ext
+            }.getOrNull()
+            listOfNotNull(intUserArch, extUserArch).forEach { dir ->
+                dir.listFiles()?.forEach { child ->
+                    if (child.name == ".nomedia") return@forEach
+                    if (child.name.equals("comments", ignoreCase = true)) {
+                        commentSidecarBytes += calculateDirSize(child)
+                    } else {
+                        exportDiskBytes += calculateDirSize(child)
+                        exportDiskFiles += countFilesInDir(child)
+                    }
+                }
+            }
+            userVault?.let { File(it, "archives") }?.takeIf { it.exists() }?.let { archDir ->
+                exportDiskBytes += calculateDirSize(archDir)
+                exportDiskFiles += countFilesInDir(archDir)
+            }
+
+            val ma = mediaAssetsByUser[user] ?: Pair(0L, 0)
+            val hm = highlightMediaByUser[user] ?: Pair(0L, 0)
+            val ah = avatarHistoryByUser[user] ?: Pair(0L, 0)
+            val cm = commentsByUser[user] ?: Pair(0L, 0)
+            val ct = trackersByUser[user] ?: Pair(0L, 0)
+            val rp = repostsByUser[user] ?: Pair(0L, 0)
+            val fh = followerHistByUser[user] ?: Pair(0L, 0)
+            val fa = followerAuditByUser[user] ?: Pair(0L, 0)
+            val cl = changeLogsByUser[user] ?: Pair(0L, 0)
+            val nf = notifsByUser[user] ?: Pair(0L, 0)
+
+            val subCats = listOf(
+                TargetSubCategoryMetric(
+                    category = TargetSubCategory.POSTS_MEDIA,
+                    sizeBytes = postsDiskBytes + ma.first,
+                    itemCount = maxOf(postsDiskFiles, ma.second)
+                ),
+                TargetSubCategoryMetric(
+                    category = TargetSubCategory.STORIES_HIGHLIGHTS,
+                    sizeBytes = storiesDiskBytes + hm.first,
+                    itemCount = maxOf(storiesDiskFiles, hm.second)
+                ),
+                TargetSubCategoryMetric(
+                    category = TargetSubCategory.AVATARS,
+                    sizeBytes = avatarsDiskBytes + ah.first,
+                    itemCount = maxOf(avatarsDiskFiles, ah.second)
+                ),
+                TargetSubCategoryMetric(
+                    category = TargetSubCategory.COMMENTS,
+                    sizeBytes = cm.first + commentSidecarBytes,
+                    itemCount = cm.second
+                ),
+                TargetSubCategoryMetric(
+                    category = TargetSubCategory.COMMENT_TRACKERS,
+                    sizeBytes = ct.first,
+                    itemCount = ct.second
+                ),
+                TargetSubCategoryMetric(
+                    category = TargetSubCategory.REPOSTS,
+                    sizeBytes = rp.first + (repostCacheBytesByUser[user] ?: 0L),
+                    itemCount = rp.second
+                ),
+                TargetSubCategoryMetric(
+                    category = TargetSubCategory.FOLLOWER_ANALYTICS,
+                    sizeBytes = fh.first + fa.first,
+                    itemCount = fh.second + fa.second
+                ),
+                TargetSubCategoryMetric(
+                    category = TargetSubCategory.LOGS_AND_ALERTS,
+                    sizeBytes = cl.first + nf.first,
+                    itemCount = cl.second + nf.second
+                ),
+                TargetSubCategoryMetric(
+                    category = TargetSubCategory.EXPORT_FILES,
+                    sizeBytes = exportDiskBytes,
+                    itemCount = exportDiskFiles
+                )
+            ).filter { it.sizeBytes > 0L || it.itemCount > 0 }
+                .sortedByDescending { it.sizeBytes }
+
+            if (subCats.isNotEmpty()) {
+                result.add(
+                    TargetStorageMetric(
+                        username = user,
+                        postsBytes = postsDiskBytes + ma.first,
+                        storiesHighlightsBytes = storiesDiskBytes + hm.first,
+                        avatarsBytes = avatarsDiskBytes + ah.first,
+                        archivesBytes = exportDiskBytes + commentSidecarBytes + cm.first,
+                        totalFiles = (disk?.totalFiles ?: 0).coerceAtLeast(subCats.sumOf { it.itemCount }),
+                        subCategories = subCats
+                    )
+                )
+            }
+        }
+        return result.sortedByDescending { it.totalBytes }
+    }
+
+    private fun measureTableGroupedByUser(
+        db: SupportSQLiteDatabase,
+        tableName: String,
+        userColumn: String,
+        perRowOverheadBytes: Long,
+    ): Map<String, Pair<Long, Int>> {
+        val out = mutableMapOf<String, Pair<Long, Int>>()
+        runCatching {
+            val cols = mutableListOf<String>()
+            db.query("PRAGMA table_info($tableName)").use { cursor ->
+                val nameIdx = cursor.getColumnIndex("name")
+                while (cursor.moveToNext()) {
+                    if (nameIdx >= 0) cols.add(cursor.getString(nameIdx))
+                }
+            }
+            if (cols.isEmpty() || cols.none { it.equals(userColumn, ignoreCase = true) }) return out
+            val sumExpr = cols.joinToString(" + ") { "COALESCE(LENGTH(CAST(\"$it\" AS BLOB)), 0)" }
+            val sql = "SELECT LOWER(\"$userColumn\"), COUNT(*), COALESCE(SUM($sumExpr), 0) FROM $tableName GROUP BY LOWER(\"$userColumn\")"
+            db.query(sql).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val user = cursor.getString(0)?.trim()?.lowercase(Locale.ROOT) ?: continue
+                    if (user.isBlank() || user == "__repost_cache__") continue
+                    val count = cursor.getInt(1)
+                    val payloadBytes = cursor.getLong(2)
+                    val total = if (count > 0) payloadBytes + (count * perRowOverheadBytes) else 0L
+                    out[user] = Pair(total, count)
+                }
+            }
+        }
+        return out
     }
 
     // Dedicated 1-tap WebView Cookies & DOM Storage purge.

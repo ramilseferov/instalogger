@@ -410,6 +410,17 @@ class AppSettingsManager(private val context: Context) {
     // 0 = Unlimited (sync all posts on profile, e.g., 300, 1000+)
     private val _maxPostsSyncLimit = MutableStateFlow(prefs.getInt(KEY_MAX_POSTS_SYNC_LIMIT, 0).coerceAtLeast(0))
 
+    // Comment Archiver Parallelism (1..5 workers, default 3) & max comments per post (0 = unlimited)
+    private val _commentArchiveConcurrency = MutableStateFlow(
+        prefs.getInt(KEY_COMMENT_ARCHIVE_CONCURRENCY, 3).coerceIn(1, 5)
+    )
+    val commentArchiveConcurrency: StateFlow<Int> = _commentArchiveConcurrency.asStateFlow()
+
+    private val _commentArchiveMaxPerPost = MutableStateFlow(
+        prefs.getInt(KEY_COMMENT_ARCHIVE_MAX_PER_POST, 600).coerceAtLeast(0)
+    )
+    val commentArchiveMaxPerPost: StateFlow<Int> = _commentArchiveMaxPerPost.asStateFlow()
+
     // In-App GitHub Update Settings
     private val _autoCheckUpdates = MutableStateFlow(loadBoolean(KEY_AUTO_CHECK_UPDATES, true))
     val autoCheckUpdates: StateFlow<Boolean> = _autoCheckUpdates.asStateFlow()
@@ -881,6 +892,18 @@ class AppSettingsManager(private val context: Context) {
         prefs.edit().putInt(KEY_MAX_POSTS_SYNC_LIMIT, safe).apply()
     }
 
+    fun setCommentArchiveConcurrency(workers: Int) {
+        val safe = workers.coerceIn(1, 5)
+        _commentArchiveConcurrency.value = safe
+        prefs.edit().putInt(KEY_COMMENT_ARCHIVE_CONCURRENCY, safe).apply()
+    }
+
+    fun setCommentArchiveMaxPerPost(limit: Int) {
+        val safe = limit.coerceAtLeast(0)
+        _commentArchiveMaxPerPost.value = safe
+        prefs.edit().putInt(KEY_COMMENT_ARCHIVE_MAX_PER_POST, safe).apply()
+    }
+
     fun resolvePoolPolicy(target: TargetEntity?, isFollowing: Boolean = false): FollowerPoolPolicy {
         val override = TargetPoolOverride.fromKey(target?.poolOverrideMode)
         val applyToFollowing = when (target?.poolApplyToFollowing ?: -1) {
@@ -987,6 +1010,8 @@ class AppSettingsManager(private val context: Context) {
         const val KEY_AUTO_ARCHIVE_PENDING = "pref_auto_archive_pending"
         const val KEY_SESSION_WEBVIEW_AUTO_PREVIEW = "pref_session_webview_auto_preview"
         const val KEY_MAX_POSTS_SYNC_LIMIT = "pref_max_posts_sync_limit"
+        const val KEY_COMMENT_ARCHIVE_CONCURRENCY = "pref_comment_archive_concurrency"
+        const val KEY_COMMENT_ARCHIVE_MAX_PER_POST = "pref_comment_archive_max_per_post"
         const val KEY_AUTO_CHECK_UPDATES = "pref_auto_check_updates"
         const val KEY_UPDATE_WIFI_ONLY = "pref_update_wifi_only"
         const val KEY_UPDATE_AUTO_DOWNLOAD_WIFI = "pref_update_auto_download_wifi"
