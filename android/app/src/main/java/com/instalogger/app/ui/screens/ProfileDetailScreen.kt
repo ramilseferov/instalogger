@@ -14,12 +14,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.CollectionsBookmark
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
@@ -60,6 +65,7 @@ import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
 import com.instalogger.app.data.local.AvatarHistoryEntity
 import com.instalogger.app.data.local.ChangeLogEntity
+import com.instalogger.app.data.local.CommentTrackerEntity
 import com.instalogger.app.data.local.HighlightEntity
 import com.instalogger.app.data.local.HighlightMediaEntity
 import com.instalogger.app.data.local.PostEntity
@@ -67,6 +73,8 @@ import com.instalogger.app.data.local.RepostEntity
 import com.instalogger.app.data.local.TargetEntity
 import com.instalogger.app.util.RepostQuickBadgeInfo
 import com.instalogger.app.engine.PostSyncStatus
+import com.instalogger.app.engine.comments.CommentQueryOptions
+import com.instalogger.app.engine.comments.CommentTreeEngine
 import com.instalogger.app.engine.media.PostDownloadState
 import com.instalogger.app.engine.pool.FollowerPoolEngine
 import com.instalogger.app.engine.pool.FollowerPoolMode
@@ -107,6 +115,8 @@ fun ProfileDetailScreen(
     val repostsFlow = remember(app, username) { app.database.repostDao().getRepostsForUser(username.trim().trimStart('@').lowercase()).distinctUntilChanged() }
     val historyFlow = remember(app, username) { app.database.followerHistoryDao().getHistoryForTarget(username).distinctUntilChanged() }
     val auditsFlow = remember(app, username) { app.database.followerAuditDao().getAuditsForTarget(username).distinctUntilChanged() }
+    val allCommentsFlow = remember(app, username) { app.database.postCommentDao().getCommentsForTargetFlow(username).distinctUntilChanged() }
+    val commentTrackersFlow = remember(app, username) { app.database.commentTrackerDao().getTrackersForTargetFlow(username).distinctUntilChanged() }
 
     val target by targetFlow.collectAsStateWithLifecycle(initialValue = null)
     val logs by logsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -118,6 +128,8 @@ fun ProfileDetailScreen(
     val reposts by repostsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val history by historyFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val audits by auditsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val allComments by allCommentsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val commentTrackers by commentTrackersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val syncStateMap by app.profileInspector.postSyncState.collectAsStateWithLifecycle()
     val repostSyncStateMap by app.profileInspector.repostSyncState.collectAsStateWithLifecycle()
     val repostIndexingProgressMap by app.profileInspector.repostIndexingProgress.collectAsStateWithLifecycle()
@@ -133,12 +145,41 @@ fun ProfileDetailScreen(
     val hasSession = remember { app.sessionManager.hasSession() }
 
     var isRefreshing by remember { mutableStateOf(false) }
+    var refreshViaPull by remember { mutableStateOf(false) }
     var isFetchingPosts by remember { mutableStateOf(posts.isEmpty()) }
-    var selectedTab by remember(username, initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 4)) }
+    var selectedTab by remember(username, initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 5)) }
+    val commentsState = rememberCommentsAnalyzerState(username)
+    var selectedPostForCommentsSheet by remember { mutableStateOf<PostEntity?>(null) }
+    val commentAnalytics = remember(allComments, posts) {
+        CommentTreeEngine.computeAnalytics(allComments, posts)
+    }
+    val commentChainMeta = remember(allComments) {
+        CommentTreeEngine.resolveChainMeta(allComments)
+    }
+    val displayedCommentNodes = remember(
+        allComments,
+        commentsState.searchQuery,
+        commentsState.sortOrder,
+        commentsState.filterMode,
+        commentsState.authorFilter,
+        commentsState.postIdFilter
+    ) {
+        CommentTreeEngine.queryTree(
+            comments = allComments,
+            options = CommentQueryOptions(
+                searchQuery = commentsState.searchQuery,
+                sortOrder = commentsState.sortOrder,
+                filterMode = commentsState.filterMode,
+                authorFilter = commentsState.authorFilter,
+                postIdFilter = commentsState.postIdFilter
+            )
+        )
+    }
     var repostFilterMode by remember { mutableStateOf(RepostFilterMode.ALL) }
     var selectedRepostForViewer by remember { mutableStateOf<RepostEntity?>(null) }
     var repostBadgeMap by remember { mutableStateOf<Map<String, RepostQuickBadgeInfo>>(emptyMap()) }
     var previewImagePath by remember { mutableStateOf<String?>(null) }
+    var previewIsCurrentProfileAvatar by remember { mutableStateOf(false) }
     var selectedPostForViewer by remember { mutableStateOf<PostEntity?>(null) }
     var activeHighlight by remember { mutableStateOf<HighlightEntity?>(null) }
     var activeHighlightMedia by remember { mutableStateOf<List<HighlightMediaEntity>>(emptyList()) }
@@ -277,14 +318,15 @@ fun ProfileDetailScreen(
 
     // Lazy background metadata-only sync when opening the Reposts tab for the first time
     LaunchedEffect(selectedTab, username, repostsEnabled) {
-        if (selectedTab == 2 && repostsEnabled && reposts.isEmpty() && targetRepostSyncStatus == PostSyncStatus.IDLE) {
+        if (selectedTab == 3 && repostsEnabled && reposts.isEmpty() && targetRepostSyncStatus == PostSyncStatus.IDLE) {
             app.profileInspector.triggerBackgroundRepostSync(username, force = false)
         }
     }
 
-    fun refreshTargetData() {
+    fun refreshTargetData(fromPull: Boolean = false) {
         if (isRefreshing) return
         scope.launch {
+            refreshViaPull = fromPull
             isRefreshing = true
             if (posts.isEmpty()) isFetchingPosts = true
             val result = app.profileInspector.inspectTarget(username)
@@ -297,6 +339,7 @@ fun ProfileDetailScreen(
                 PostSyncStatus.FAILED
             }
             isRefreshing = false
+            refreshViaPull = false
             isFetchingPosts = false
             if (result.isSuccess) {
                 val feedback = when (syncStatus) {
@@ -331,8 +374,8 @@ fun ProfileDetailScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         RotatingRefreshButton(
-                            isRefreshing = isRefreshing,
-                            onClick = { refreshTargetData() }
+                            isRefreshing = isRefreshing && !refreshViaPull,
+                            onClick = { refreshTargetData(fromPull = false) }
                         )
                     }
 
@@ -377,8 +420,8 @@ fun ProfileDetailScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
         PullToRefreshBox(
-            isRefreshing = isRefreshing,
-            onRefresh = { refreshTargetData() },
+            isRefreshing = isRefreshing && refreshViaPull,
+            onRefresh = { refreshTargetData(fromPull = true) },
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
@@ -428,11 +471,8 @@ fun ProfileDetailScreen(
                             effectivePoolMode = resolvedPoolPolicy.mode,
                             effectivePoolThreshold = effectivePoolThreshold,
                             onAvatarClick = { avatarPath ->
-                                if (currentTarget.hasActiveStory) {
-                                    openActiveStory()
-                                } else {
-                                    previewImagePath = avatarPath
-                                }
+                                previewIsCurrentProfileAvatar = true
+                                previewImagePath = avatarPath
                             },
                             onStoryBadgeClick = openActiveStory,
                             onPoolBadgeClick = { showPoolSheet = true },
@@ -498,6 +538,10 @@ fun ProfileDetailScreen(
                             TabItem(
                                 title = stringResource(R.string.tab_posts_short, totalPostsCount),
                                 icon = Icons.Default.GridOn
+                            ),
+                            TabItem(
+                                title = stringResource(R.string.tab_comments_short, allComments.size),
+                                icon = Icons.Default.Forum
                             ),
                             TabItem(
                                 title = stringResource(R.string.tab_reposts_short, reposts.size),
@@ -1019,6 +1063,153 @@ fun ProfileDetailScreen(
                         }
                     }
                     2 -> {
+                        commentsAnalyzerTabItems(
+                            username = username,
+                            posts = posts,
+                            allComments = allComments,
+                            trackers = commentTrackers,
+                            state = commentsState,
+                            analytics = commentAnalytics,
+                            chainMeta = commentChainMeta,
+                            displayedNodes = displayedCommentNodes,
+                            onScanPosts = { postsToScan ->
+                                if (!commentsState.isScanningBatch && postsToScan.isNotEmpty()) {
+                                    commentsState.isScanningBatch = true
+                                    commentsState.scanDone = 0
+                                    commentsState.scanTotal = postsToScan.size
+                                    commentsState.scanCurrentShortcode = postsToScan.first().id
+                                    scope.launch {
+                                        try {
+                                            val (scanned, found) = app.profileInspector.syncCommentsForPostsBatch(
+                                                posts = postsToScan,
+                                                maxPerPost = 500
+                                            ) { done, total, code ->
+                                                commentsState.scanDone = done
+                                                commentsState.scanTotal = total
+                                                commentsState.scanCurrentShortcode = code
+                                            }
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.comments_scan_done_toast, scanned, found),
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        } finally {
+                                            commentsState.isScanningBatch = false
+                                        }
+                                    }
+                                }
+                            },
+                            onCheckTrackersNow = {
+                                if (!commentsState.isCheckingTrackers) {
+                                    commentsState.isCheckingTrackers = true
+                                    scope.launch {
+                                        try {
+                                            app.profileInspector.runScheduledCommentTrackers(username)
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.comments_trackers_checked_toast),
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        } finally {
+                                            commentsState.isCheckingTrackers = false
+                                        }
+                                    }
+                                }
+                            },
+                            onQuickTrackUser = { author ->
+                                scope.launch(Dispatchers.IO) {
+                                    val cleanAuthor = author.trim().trimStart('@').lowercase(Locale.ROOT)
+                                    val exists = commentTrackers.any {
+                                        it.ruleType == CommentTrackerEntity.TYPE_USER &&
+                                            it.watchedUsername.equals(cleanAuthor, ignoreCase = true)
+                                    }
+                                    if (exists) {
+                                        withContext(Dispatchers.Main) {
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.comments_tracker_already_exists, "@$cleanAuthor"),
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    } else {
+                                        app.database.commentTrackerDao().upsertTracker(
+                                            CommentTrackerEntity(
+                                                targetUsername = cleanUserLower,
+                                                ruleType = CommentTrackerEntity.TYPE_USER,
+                                                watchedUsername = cleanAuthor,
+                                                notifyOnNew = true,
+                                                notifyOnDelete = true
+                                            )
+                                        )
+                                        withContext(Dispatchers.Main) {
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.comments_tracker_added_toast, "@$cleanAuthor"),
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                }
+                            },
+                            onToggleTrackerEnabled = { tracker, enabled ->
+                                scope.launch(Dispatchers.IO) {
+                                    app.database.commentTrackerDao().setTrackerEnabled(tracker.id, enabled)
+                                }
+                            },
+                            onToggleTrackerEvent = { tracker, onNew, onDel ->
+                                scope.launch(Dispatchers.IO) {
+                                    app.database.commentTrackerDao().updateTrackerEvents(tracker.id, onNew, onDel)
+                                }
+                            },
+                            onDeleteTracker = { tracker ->
+                                scope.launch(Dispatchers.IO) {
+                                    app.database.commentTrackerDao().deleteTrackerById(tracker.id)
+                                    withContext(Dispatchers.Main) {
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(R.string.comments_tracker_removed_toast),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            },
+                            onOpenAddTracker = { type, initial ->
+                                commentsState.prefillTrackerType = type
+                                commentsState.prefillTrackerValue = initial
+                                commentsState.showAddTrackerSheet = true
+                            },
+                            onOpenPostComments = { clickedPost ->
+                                selectedPostForCommentsSheet = clickedPost
+                            },
+                            onExportBatch = { openShare ->
+                                launchBatchCommentExport(
+                                    context = context,
+                                    scope = scope,
+                                    targetUsername = username,
+                                    posts = posts,
+                                    allComments = allComments,
+                                    state = commentsState,
+                                    openShareSheet = openShare
+                                )
+                            },
+                            onCopyBatchClipboard = {
+                                launchBatchCommentCopyClipboard(
+                                    context = context,
+                                    scope = scope,
+                                    targetUsername = username,
+                                    posts = posts,
+                                    allComments = allComments,
+                                    state = commentsState
+                                )
+                            },
+                            onCopyCommentText = { c ->
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("Comment", "@${c.authorUsername}: ${c.text}"))
+                                Toast.makeText(context, context.getString(R.string.comments_copied_toast), Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    }
+                    3 -> {
                         repostsTabItems(
                             reposts = reposts,
                             badgeMap = repostBadgeMap,
@@ -1038,7 +1229,7 @@ fun ProfileDetailScreen(
                             onNavigateToSession = onNavigateToSession
                         )
                     }
-                    3 -> {
+                    4 -> {
                         // Story & Highlight Archive Tab (History + Deleted Badges + Exact Storage + Delete)
                         val nowMs = System.currentTimeMillis()
                         val activeStoryCutoff = nowMs - (24L * 60L * 60L * 1000L)
@@ -1705,7 +1896,7 @@ fun ProfileDetailScreen(
                             }
                         }
                     }
-                    4 -> {
+                    5 -> {
                         if (avatars.isEmpty()) {
                             item(key = "empty_avatars") {
                                 Box(
@@ -1726,7 +1917,10 @@ fun ProfileDetailScreen(
                                 Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                                     AvatarHistoryCard(
                                         avatar = avatar,
-                                        onAvatarClick = { previewImagePath = it },
+                                        onAvatarClick = { path ->
+                                            previewIsCurrentProfileAvatar = false
+                                            previewImagePath = path
+                                        },
                                         onDeleteClick = { avatarToDelete = it }
                                     )
                                 }
@@ -1764,9 +1958,70 @@ fun ProfileDetailScreen(
     }
 
     previewImagePath?.let { path ->
+        val curTarget = target
         ImagePreviewDialog(
             imagePath = path,
+            username = curTarget?.username ?: username,
+            remoteHdUrl = if (previewIsCurrentProfileAvatar) curTarget?.avatarUrl else null,
+            userId = if (previewIsCurrentProfileAvatar) curTarget?.instagramId else null,
+            hasActiveStory = previewIsCurrentProfileAvatar && (curTarget?.hasActiveStory == true),
+            onOpenActiveStory = if (previewIsCurrentProfileAvatar && curTarget != null && curTarget.hasActiveStory) {
+                {
+                    previewImagePath = null
+                    val virtualHl = HighlightEntity(
+                        id = "active_story:${curTarget.username.lowercase()}",
+                        username = curTarget.username.lowercase(),
+                        title = context.getString(R.string.story_viewer_active_title, curTarget.username),
+                        coverUrl = curTarget.avatarUrl.orEmpty(),
+                        localCoverPath = curTarget.localAvatarPath,
+                        mediaCount = 0,
+                        archivedAt = curTarget.latestStoryAt
+                    )
+                    activeHighlight = virtualHl
+                    activeHighlightMedia = emptyList()
+                    isLoadingHighlightMedia = true
+                    scope.launch {
+                        activeHighlightMedia = app.profileInspector.fetchActiveStoriesOnDemand(curTarget)
+                        isLoadingHighlightMedia = false
+                    }
+                }
+            } else null,
             onDismiss = { previewImagePath = null }
+        )
+    }
+
+    if (commentsState.showAddTrackerSheet) {
+        AddCommentTrackerBottomSheet(
+            targetUsername = username,
+            posts = posts,
+            suggestedAuthors = commentAnalytics.topAuthors,
+            initialType = commentsState.prefillTrackerType,
+            initialValue = commentsState.prefillTrackerValue,
+            onDismiss = { commentsState.showAddTrackerSheet = false },
+            onSave = { entity ->
+                scope.launch(Dispatchers.IO) {
+                    app.database.commentTrackerDao().upsertTracker(entity)
+                    val label = when (entity.ruleType) {
+                        CommentTrackerEntity.TYPE_POST -> entity.postShortcode.orEmpty().take(11)
+                        CommentTrackerEntity.TYPE_KEYWORD -> "\"${entity.keyword.orEmpty()}\""
+                        else -> "@${entity.watchedUsername.orEmpty()}"
+                    }
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.comments_tracker_added_toast, label),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+        )
+    }
+
+    selectedPostForCommentsSheet?.let { sheetPost ->
+        PostCommentsBottomSheet(
+            post = sheetPost,
+            onDismiss = { selectedPostForCommentsSheet = null }
         )
     }
 
@@ -2167,7 +2422,7 @@ private fun ProfileHeroSection(
             .border(ShapeTokens.BorderSubtle, MaterialTheme.colorScheme.outlineVariant, heroShape),
         shape = heroShape,
         color = MaterialTheme.colorScheme.surfaceContainer,
-        tonalElevation = 2.dp
+        tonalElevation = 0.dp
     ) {
         Column(
             modifier = Modifier

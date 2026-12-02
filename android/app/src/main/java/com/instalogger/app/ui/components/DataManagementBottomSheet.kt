@@ -151,7 +151,7 @@ fun DataManagementBottomSheet(
     AppModalBottomSheet(
         onDismissRequest = onDismissRequest,
         shape = UniformSheetShape,
-        containerColor = if (isDark) Color(0xFF10151C) else MaterialTheme.colorScheme.surface
+        containerColor = MaterialTheme.colorScheme.surface
     ) { dismissSheet ->
         com.instalogger.app.util.LanguageManager.ProvideLocalizedContext {
             DataManagementContent(
@@ -554,11 +554,7 @@ fun DataManagementContent(
                         .testTag("storage_categories_card"),
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = if (isDark) {
-                            Color(0xFF18222D).copy(alpha = 0.92f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainer
-                        }
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer
                     ),
                     border = BorderStroke(
                         width = 1.dp,
@@ -791,11 +787,7 @@ fun DataManagementContent(
                             .testTag("storage_targets_breakdown_card"),
                         shape = RoundedCornerShape(22.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = if (isDark) {
-                                Color(0xFF18222D).copy(alpha = 0.92f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainer
-                            }
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer
                         ),
                         border = BorderStroke(
                             width = 1.dp,
@@ -1164,7 +1156,7 @@ private fun StorageSegmentedDonutChart(
         (labelPaint.descent() + labelPaint.ascent()) / 2f
     }
 
-    val innerHoleBg = if (isDark) Color(0xFF10151C) else MaterialTheme.colorScheme.surface
+    val innerHoleBg = MaterialTheme.colorScheme.surface
     val emptyRingBrush = remember {
         Brush.sweepGradient(
             listOf(

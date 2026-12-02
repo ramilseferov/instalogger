@@ -185,8 +185,9 @@ fun AppModalBottomSheet(
                     ),
                 shape = shape,
                 color = containerColor,
-                tonalElevation = 2.dp,
-                shadowElevation = 12.dp
+                tonalElevation = 0.dp,
+                shadowElevation = 16.dp,
+                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.48f))
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     SheetDragHandle(

@@ -9,7 +9,9 @@ import androidx.room.PrimaryKey
     indices = [
         Index(value = ["postId"]),
         Index(value = ["username"]),
-        Index(value = ["postId", "parentCommentId"])
+        Index(value = ["postId", "parentCommentId"]),
+        Index(value = ["username", "isDeleted"]),
+        Index(value = ["authorUsername"])
     ]
 )
 data class PostCommentEntity(
@@ -30,5 +32,13 @@ data class PostCommentEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val archivedAt: Long = System.currentTimeMillis(),
     val collectionStatus: String = "complete", // "complete" or "partial"
-    val hasGifOrMedia: Boolean = false
+    val hasGifOrMedia: Boolean = false,
+    val isDeleted: Boolean = false,
+    val deletedAt: Long? = null,
+    val firstSeenAt: Long = createdAt,
+    val lastSeenAt: Long = archivedAt,
+    val isPinned: Boolean = false,
+    val replyToUsername: String? = null,
+    val threadDepth: Int = 0,
+    val rawMetadataJson: String? = null
 )

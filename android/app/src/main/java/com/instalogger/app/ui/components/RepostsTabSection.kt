@@ -112,20 +112,12 @@ fun LazyListScope.repostsTabItems(
                     enabled = !isSyncing,
                     modifier = Modifier.testTag("reposts_sync_button")
                 ) {
-                    if (isSyncing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = AccentBlue
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = stringResource(R.string.reposts_sync_action),
-                            tint = AccentBlue,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = stringResource(R.string.reposts_sync_action),
+                        tint = if (isSyncing) AccentBlue.copy(alpha = 0.35f) else AccentBlue,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
 

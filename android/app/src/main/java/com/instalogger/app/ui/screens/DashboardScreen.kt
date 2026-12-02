@@ -80,6 +80,7 @@ fun DashboardScreen(
     }
     var checkingTargetUsername by remember { mutableStateOf<String?>(null) }
     var isGlobalRefreshing by remember { mutableStateOf(false) }
+    var refreshViaPull by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
     var showDownloadQueueSheet by remember { mutableStateOf(false) }
     var targetToDelete by remember { mutableStateOf<TargetEntity?>(null) }
@@ -115,9 +116,10 @@ fun DashboardScreen(
         }
     }
 
-    fun refreshAllTargets() {
+    fun refreshAllTargets(fromPull: Boolean = false) {
         if (isGlobalRefreshing) return
         scope.launch {
+            refreshViaPull = fromPull
             isGlobalRefreshing = true
             var okCount = 0
             var failCount = 0
@@ -148,6 +150,7 @@ fun DashboardScreen(
                 failCount = results.count { !it }
             }
             isGlobalRefreshing = false
+            refreshViaPull = false
             val summaryMsg = when {
                 failCount == 0 && okCount > 0 -> allCheckedMsg
                 okCount > 0 && failCount > 0 -> context.getString(R.string.msg_refresh_partial, okCount, failCount)
@@ -180,10 +183,10 @@ fun DashboardScreen(
                     )
                     HeaderActionButton(
                         enabled = !isGlobalRefreshing,
-                        onClick = { refreshAllTargets() }
+                        onClick = { refreshAllTargets(fromPull = false) }
                     ) {
                         RotatingRefreshIcon(
-                            isRefreshing = isGlobalRefreshing,
+                            isRefreshing = isGlobalRefreshing && !refreshViaPull,
                             iconSize = 20.dp
                         )
                     }
@@ -215,8 +218,8 @@ fun DashboardScreen(
         }
     ) { padding ->
         PullToRefreshBox(
-            isRefreshing = isGlobalRefreshing,
-            onRefresh = { refreshAllTargets() },
+            isRefreshing = isGlobalRefreshing && refreshViaPull,
+            onRefresh = { refreshAllTargets(fromPull = true) },
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)

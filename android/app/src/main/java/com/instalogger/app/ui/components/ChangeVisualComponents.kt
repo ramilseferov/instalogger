@@ -107,10 +107,11 @@ private fun detectDeltaDirection(
 fun resolveProfileTabForEvent(eventType: String): Int {
     return when (eventType.lowercase(Locale.ROOT)) {
         "post_added", "post_vanished", "post_count_change" -> 1
-        "repost_added", "repost_vanished" -> 2
+        "comment_tracker_new", "comment_tracker_deleted", "comment_deleted" -> 2
+        "repost_added", "repost_vanished" -> 3
         "story_posted", "story_added", "story_vanished",
-        "highlight_added", "highlight_updated", "highlight_vanished", "highlight_item_vanished" -> 3
-        "avatar_change" -> 4
+        "highlight_added", "highlight_updated", "highlight_vanished", "highlight_item_vanished" -> 4
+        "avatar_change" -> 5
         else -> 0
     }
 }
@@ -296,6 +297,22 @@ fun resolveEventVisualSpec(
             accentColor = StatusRed,
             secondaryColor = Color(0xFFE11D48),
             badgeLabelRes = R.string.notif_badge_repost
+        )
+        "comment_tracker_new" -> EventVisualSpec(
+            icon = Icons.Rounded.Forum,
+            accentColor = AccentBlue,
+            secondaryColor = Color(0xFF0EA5E9),
+            badgeLabelRes = R.string.notif_badge_comment,
+            cornerPipIcon = Icons.Rounded.NotificationsActive,
+            cornerPipColor = AccentBlue
+        )
+        "comment_tracker_deleted", "comment_deleted" -> EventVisualSpec(
+            icon = Icons.Rounded.CommentsDisabled,
+            accentColor = StatusRed,
+            secondaryColor = Color(0xFFE11D48),
+            badgeLabelRes = R.string.notif_badge_comment_deleted,
+            cornerPipIcon = Icons.Rounded.DeleteOutline,
+            cornerPipColor = StatusRed
         )
         "story_posted", "story_added" -> EventVisualSpec(
             icon = Icons.Rounded.PlayCircle,

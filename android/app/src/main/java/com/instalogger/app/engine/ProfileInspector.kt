@@ -3306,10 +3306,11 @@ class ProfileInspector(
         _postSyncState.value[cleanUser] ?: PostSyncStatus.FAILED
     }
 
-    // Fetches and archives Post/Reel comments + threaded replies into Room DB and sidecar JSON.
+    // Fetches and archives Post/Reel comments + threaded replies into Room DB, detects deleted/new comments,
+    // evaluates Comment Trackers (USER / POST / KEYWORD), and persists lossless sidecar JSON.
     suspend fun syncPostComments(
         post: PostEntity,
-        maxComments: Int = 500
+        maxComments: Int = 600
     ): CommentFetchResult {
         val cleanCode = post.id.trim()
         val cleanUser = post.username.trim().trimStart('@').lowercase()
@@ -3318,7 +3319,7 @@ class ProfileInspector(
             if (!mutex.tryLock()) {
                 val existing = database.postCommentDao().getCommentsForPost(cleanCode)
                 return@async CommentFetchResult(
-                    comments = existing.map {
+                    comments = existing.filter { !it.isDeleted }.map {
                         InstagramCommentItem(
                             id = it.id,
                             parentCommentId = it.parentCommentId,
@@ -3331,7 +3332,10 @@ class ProfileInspector(
                             likeCount = it.likeCount,
                             replyCount = it.replyCount,
                             createdAt = it.createdAt,
-                            hasGifOrMedia = it.hasGifOrMedia
+                            hasGifOrMedia = it.hasGifOrMedia,
+                            isPinned = it.isPinned,
+                            replyToUsername = it.replyToUsername,
+                            rawMetadataJson = it.rawMetadataJson
                         )
                     },
                     mediaId = existing.firstOrNull()?.mediaId,
@@ -3341,6 +3345,10 @@ class ProfileInspector(
             }
             try {
                 _commentSyncProgress.value = _commentSyncProgress.value + (cleanCode to 0)
+                val previousStored = database.postCommentDao().getCommentsForPost(cleanCode)
+                val previousById = previousStored.associateBy { it.id }
+                val previousActiveById = previousStored.filter { !it.isDeleted }.associateBy { it.id }
+
                 val cookie = sessionManager.getCookieString().takeIf { it.isNotBlank() }
                 val mediaId = com.instalogger.app.engine.comments.CommentTreeEngine.shortcodeToMediaId(cleanCode)
                 val pageDelay = getSettingsManager().archiverSpeedPreset.value.pageDelayMs
@@ -3354,24 +3362,33 @@ class ProfileInspector(
                 ) { batch, discoveredTotal ->
                     val now = System.currentTimeMillis()
                     val entities = batch.map { item ->
+                        val prev = previousById[item.id]
                         PostCommentEntity(
                             id = item.id,
                             postId = cleanCode,
                             mediaId = mediaId,
                             username = cleanUser,
-                            parentCommentId = item.parentCommentId,
+                            parentCommentId = item.parentCommentId ?: prev?.parentCommentId,
                             authorUsername = item.authorUsername,
-                            authorId = item.authorId,
-                            authorFullName = item.authorFullName,
-                            authorAvatarUrl = item.authorAvatarUrl,
-                            isAuthorVerified = item.isAuthorVerified,
+                            authorId = item.authorId ?: prev?.authorId,
+                            authorFullName = item.authorFullName.ifBlank { prev?.authorFullName.orEmpty() },
+                            authorAvatarUrl = item.authorAvatarUrl ?: prev?.authorAvatarUrl,
+                            isAuthorVerified = item.isAuthorVerified || (prev?.isAuthorVerified == true),
                             text = item.text,
                             likeCount = item.likeCount,
-                            replyCount = item.replyCount,
+                            replyCount = maxOf(item.replyCount, prev?.replyCount ?: 0),
                             createdAt = item.createdAt,
                             archivedAt = now,
                             collectionStatus = "partial",
-                            hasGifOrMedia = item.hasGifOrMedia
+                            hasGifOrMedia = item.hasGifOrMedia,
+                            isDeleted = false,
+                            deletedAt = null,
+                            firstSeenAt = prev?.firstSeenAt?.takeIf { it > 0L } ?: now,
+                            lastSeenAt = now,
+                            isPinned = item.isPinned,
+                            replyToUsername = item.replyToUsername ?: prev?.replyToUsername,
+                            threadDepth = if (!item.parentCommentId.isNullOrBlank()) 1 else 0,
+                            rawMetadataJson = item.rawMetadataJson ?: prev?.rawMetadataJson
                         )
                     }
                     if (entities.isNotEmpty()) {
@@ -3380,36 +3397,97 @@ class ProfileInspector(
                     _commentSyncProgress.value = _commentSyncProgress.value + (cleanCode to discoveredTotal)
                 }
 
-                // Final pass with finalized collectionStatus + sidecar _comments.json archive
+                val now = System.currentTimeMillis()
+                val liveIds = result.comments.map { it.id }.toSet()
+
+                // 1. Upsert live comments with finalized threadDepth & preserved firstSeenAt
                 if (result.comments.isNotEmpty()) {
-                    val now = System.currentTimeMillis()
-                    val finalEntities = result.comments.map { item ->
+                    val tempEntities = result.comments.map { item ->
+                        val prev = previousById[item.id]
                         PostCommentEntity(
                             id = item.id,
                             postId = cleanCode,
-                            mediaId = result.mediaId ?: mediaId,
+                            mediaId = result.mediaId ?: mediaId ?: prev?.mediaId,
                             username = cleanUser,
-                            parentCommentId = item.parentCommentId,
+                            parentCommentId = item.parentCommentId ?: prev?.parentCommentId,
                             authorUsername = item.authorUsername,
-                            authorId = item.authorId,
-                            authorFullName = item.authorFullName,
-                            authorAvatarUrl = item.authorAvatarUrl,
-                            isAuthorVerified = item.isAuthorVerified,
+                            authorId = item.authorId ?: prev?.authorId,
+                            authorFullName = item.authorFullName.ifBlank { prev?.authorFullName.orEmpty() },
+                            authorAvatarUrl = item.authorAvatarUrl ?: prev?.authorAvatarUrl,
+                            isAuthorVerified = item.isAuthorVerified || (prev?.isAuthorVerified == true),
                             text = item.text,
                             likeCount = item.likeCount,
                             replyCount = item.replyCount,
                             createdAt = item.createdAt,
                             archivedAt = now,
                             collectionStatus = result.collectionStatus,
-                            hasGifOrMedia = item.hasGifOrMedia
+                            hasGifOrMedia = item.hasGifOrMedia,
+                            isDeleted = false,
+                            deletedAt = null,
+                            firstSeenAt = prev?.firstSeenAt?.takeIf { it > 0L } ?: now,
+                            lastSeenAt = now,
+                            isPinned = item.isPinned,
+                            replyToUsername = item.replyToUsername ?: prev?.replyToUsername,
+                            threadDepth = if (!item.parentCommentId.isNullOrBlank()) 1 else 0,
+                            rawMetadataJson = item.rawMetadataJson ?: prev?.rawMetadataJson
+                        )
+                    }
+                    val chainMap = com.instalogger.app.engine.comments.CommentTreeEngine.resolveChainMeta(tempEntities)
+                    val finalEntities = tempEntities.map { e ->
+                        val meta = chainMap[e.id]
+                        e.copy(
+                            threadDepth = meta?.threadDepth ?: e.threadDepth,
+                            replyToUsername = e.replyToUsername ?: meta?.replyToUsername
                         )
                     }
                     database.postCommentDao().insertComments(finalEntities)
+                }
 
-                    val allStored = database.postCommentDao().getCommentsForPost(cleanCode)
-                    if (allStored.size > post.commentCount) {
-                        database.postDao().insertPosts(listOf(post.copy(commentCount = allStored.size)))
+                // 2. Deleted/Removed Comment Diff Detection (only when collection completed cleanly without rate-limit)
+                val newlyDeleted = mutableListOf<PostCommentEntity>()
+                val canDetectDeletions = !result.rateLimited &&
+                    result.errorMessage.isNullOrBlank() &&
+                    result.collectionStatus == "complete" &&
+                    previousActiveById.isNotEmpty() &&
+                    (result.comments.isNotEmpty() || post.commentCount == 0 || result.source == "rest_v1")
+
+                if (canDetectDeletions) {
+                    val vanished = previousActiveById.values.filter { it.id !in liveIds }
+                    if (vanished.isNotEmpty()) {
+                        database.postCommentDao().markCommentsDeleted(vanished.map { it.id }, now)
+                        newlyDeleted.addAll(vanished.map { it.copy(isDeleted = true, deletedAt = now) })
+                        AppLogger.i("ProfileInspector", "Detected ${vanished.size} deleted comments on @$cleanUser/$cleanCode")
                     }
+                }
+
+                // 3. Identify newly added comments (compared against prior snapshot)
+                val allStored = database.postCommentDao().getCommentsForPost(cleanCode)
+                val allStoredById = allStored.associateBy { it.id }
+                val newlyAdded = if (previousById.isNotEmpty()) {
+                    result.comments.mapNotNull { item ->
+                        if (item.id !in previousById) allStoredById[item.id] else null
+                    }
+                } else {
+                    emptyList()
+                }
+
+                // 4. Evaluate Comment Trackers (USER / POST / KEYWORD) for both newly added and deleted comments
+                if (newlyAdded.isNotEmpty() || newlyDeleted.isNotEmpty()) {
+                    evaluateCommentTrackers(
+                        cleanUser = cleanUser,
+                        post = post,
+                        newlyAdded = newlyAdded,
+                        newlyDeleted = newlyDeleted,
+                        timestamp = now
+                    )
+                }
+
+                // 5. Update post commentCount & lossless sidecar JSON archive
+                val activeCount = allStored.count { !it.isDeleted }
+                if (activeCount > post.commentCount) {
+                    database.postDao().insertPosts(listOf(post.copy(commentCount = activeCount)))
+                }
+                if (allStored.isNotEmpty()) {
                     try {
                         val tree = com.instalogger.app.engine.comments.CommentTreeEngine.buildCommentTree(allStored)
                         val stats = com.instalogger.app.engine.comments.CommentTreeEngine.computeStats(allStored, post.commentCount)
@@ -3418,7 +3496,8 @@ class ProfileInspector(
                             mediaId = result.mediaId ?: mediaId,
                             targetUsername = cleanUser,
                             nodes = tree,
-                            stats = stats
+                            stats = stats,
+                            post = post
                         )
                         ArchiveDirectoryManager.saveUserArchiveJson(context, cleanUser, "comments/${cleanCode}_comments.json", json)
                     } catch (e: Exception) {
@@ -3435,6 +3514,196 @@ class ProfileInspector(
             }
         }
         return job.await()
+    }
+
+    private suspend fun evaluateCommentTrackers(
+        cleanUser: String,
+        post: PostEntity,
+        newlyAdded: List<PostCommentEntity>,
+        newlyDeleted: List<PostCommentEntity>,
+        timestamp: Long
+    ) {
+        val trackers = database.commentTrackerDao().getEnabledTrackersForTarget(cleanUser)
+        if (trackers.isEmpty()) return
+
+        val resCtx = LanguageManager.getLocalizedAppContext(context)
+        val postThumb = post.localThumbPath?.takeIf { it.isNotBlank() }
+            ?: post.localPath?.takeIf { it.isNotBlank() }
+            ?: post.displayUrl
+
+        fun matchesTracker(tracker: com.instalogger.app.data.local.CommentTrackerEntity, comment: PostCommentEntity): Boolean {
+            return when (tracker.ruleType) {
+                com.instalogger.app.data.local.CommentTrackerEntity.TYPE_USER -> {
+                    val watched = tracker.watchedUsername?.trim()?.trimStart('@').orEmpty()
+                    watched.isNotBlank() && comment.authorUsername.equals(watched, ignoreCase = true)
+                }
+                com.instalogger.app.data.local.CommentTrackerEntity.TYPE_POST -> {
+                    val sc = tracker.postShortcode?.trim().orEmpty()
+                    sc.isNotBlank() && comment.postId.equals(sc, ignoreCase = true)
+                }
+                com.instalogger.app.data.local.CommentTrackerEntity.TYPE_KEYWORD -> {
+                    val kw = tracker.keyword?.trim().orEmpty()
+                    kw.isNotBlank() && comment.text.contains(kw, ignoreCase = true)
+                }
+                else -> false
+            }
+        }
+
+        for (tracker in trackers) {
+            var hits = 0
+            if (tracker.notifyOnNew && newlyAdded.isNotEmpty()) {
+                val matched = newlyAdded.filter { matchesTracker(tracker, it) }
+                if (matched.isNotEmpty()) {
+                    hits += matched.size
+                    val sample = matched.first()
+                    val snippet = sample.text.replace("\n", " ").trim().take(100)
+                    val title = when (tracker.ruleType) {
+                        com.instalogger.app.data.local.CommentTrackerEntity.TYPE_USER ->
+                            resCtx.getString(R.string.comment_tracker_alert_user_new_title, sample.authorUsername, cleanUser)
+                        com.instalogger.app.data.local.CommentTrackerEntity.TYPE_POST ->
+                            resCtx.getString(R.string.comment_tracker_alert_post_new_title, cleanUser, matched.size)
+                        else ->
+                            resCtx.getString(R.string.comment_tracker_alert_keyword_new_title, tracker.keyword.orEmpty(), cleanUser)
+                    }
+                    val message = if (matched.size == 1) {
+                        "@${sample.authorUsername}: \"$snippet\""
+                    } else {
+                        resCtx.getString(R.string.comment_tracker_alert_multi_new_body, matched.size, sample.authorUsername, snippet)
+                    }
+                    dispatchAlert(
+                        targetUsername = cleanUser,
+                        eventType = "comment_tracker_new",
+                        title = title,
+                        message = message,
+                        timestamp = timestamp,
+                        mediaThumbnailPath = postThumb,
+                        mediaType = post.mediaType,
+                        refId = "comment:${post.id}:${sample.id}",
+                        subtitleMeta = "@${sample.authorUsername} · ${post.id}"
+                    )
+                    database.changeLogDao().insertLog(
+                        ChangeLogEntity(
+                            targetUsername = cleanUser,
+                            eventType = "comment_tracker_new",
+                            title = title,
+                            oldValue = post.id,
+                            newValue = "@${sample.authorUsername}: $snippet",
+                            timestamp = timestamp,
+                            mediaThumbnailPath = postThumb,
+                            mediaType = post.mediaType,
+                            refId = post.id,
+                            subtitleMeta = "@${sample.authorUsername} · ${post.id}"
+                        )
+                    )
+                }
+            }
+
+            if (tracker.notifyOnDelete && newlyDeleted.isNotEmpty()) {
+                val matchedDel = newlyDeleted.filter { matchesTracker(tracker, it) }
+                if (matchedDel.isNotEmpty()) {
+                    hits += matchedDel.size
+                    val sample = matchedDel.first()
+                    val snippet = sample.text.replace("\n", " ").trim().take(100)
+                    val title = resCtx.getString(R.string.comment_tracker_alert_deleted_title, sample.authorUsername, cleanUser)
+                    val message = if (matchedDel.size == 1) {
+                        "\"$snippet\""
+                    } else {
+                        resCtx.getString(R.string.comment_tracker_alert_multi_deleted_body, matchedDel.size, sample.authorUsername, snippet)
+                    }
+                    dispatchAlert(
+                        targetUsername = cleanUser,
+                        eventType = "comment_tracker_deleted",
+                        title = title,
+                        message = message,
+                        timestamp = timestamp,
+                        mediaThumbnailPath = postThumb,
+                        mediaType = post.mediaType,
+                        refId = "comment_del:${post.id}:${sample.id}",
+                        subtitleMeta = "@${sample.authorUsername} · ${post.id}"
+                    )
+                    database.changeLogDao().insertLog(
+                        ChangeLogEntity(
+                            targetUsername = cleanUser,
+                            eventType = "comment_tracker_deleted",
+                            title = title,
+                            oldValue = "@${sample.authorUsername}: $snippet",
+                            newValue = post.id,
+                            timestamp = timestamp,
+                            mediaThumbnailPath = postThumb,
+                            mediaType = post.mediaType,
+                            refId = post.id,
+                            subtitleMeta = "@${sample.authorUsername} · ${post.id}"
+                        )
+                    )
+                }
+            }
+
+            if (hits > 0) {
+                database.commentTrackerDao().recordTrigger(tracker.id, timestamp, hits)
+            }
+        }
+    }
+
+    suspend fun syncCommentsForPostsBatch(
+        posts: List<PostEntity>,
+        maxPerPost: Int = 500,
+        onProgress: (done: Int, total: Int, currentShortcode: String) -> Unit = { _, _, _ -> }
+    ): Pair<Int, Int> {
+        var scannedPosts = 0
+        var totalCommentsFound = 0
+        val total = posts.size
+        for ((index, post) in posts.withIndex()) {
+            onProgress(index, total, post.id)
+            val res = syncPostComments(post, maxComments = maxPerPost)
+            scannedPosts++
+            totalCommentsFound += res.comments.size
+            if (res.rateLimited) {
+                AppLogger.w("ProfileInspector", "Batch comment sync paused early due to rate limit at $scannedPosts/$total")
+                break
+            }
+            if (index < posts.lastIndex) {
+                kotlinx.coroutines.delay(550L)
+            }
+        }
+        onProgress(scannedPosts, total, "")
+        return scannedPosts to totalCommentsFound
+    }
+
+    /**
+     * Evaluates active Comment Trackers for [username] in background monitoring cycles.
+     * Scans explicitly tracked posts plus up to 3 most recent active posts when USER/KEYWORD rules exist.
+     */
+    suspend fun runScheduledCommentTrackers(username: String) {
+        val cleanUser = username.trim().trimStart('@').lowercase()
+        val trackers = database.commentTrackerDao().getEnabledTrackersForTarget(cleanUser)
+        if (trackers.isEmpty()) return
+
+        val activePosts = database.postDao().getActivePostsListForUser(cleanUser)
+        if (activePosts.isEmpty()) return
+
+        val postsToScan = LinkedHashMap<String, PostEntity>()
+        val postById = activePosts.associateBy { it.id }
+
+        trackers.filter { it.ruleType == com.instalogger.app.data.local.CommentTrackerEntity.TYPE_POST }
+            .forEach { t ->
+                t.postShortcode?.let { sc -> postById[sc]?.let { postsToScan[sc] = it } }
+            }
+
+        val hasGlobalRule = trackers.any {
+            it.ruleType == com.instalogger.app.data.local.CommentTrackerEntity.TYPE_USER ||
+                it.ruleType == com.instalogger.app.data.local.CommentTrackerEntity.TYPE_KEYWORD
+        }
+        if (hasGlobalRule) {
+            activePosts.sortedByDescending { it.postedAt }.take(3).forEach { p ->
+                postsToScan.putIfAbsent(p.id, p)
+            }
+        }
+
+        for (post in postsToScan.values.take(6)) {
+            val res = syncPostComments(post, maxComments = 400)
+            if (res.rateLimited) break
+            kotlinx.coroutines.delay(650L)
+        }
     }
 
     private suspend fun verifyAndHandleMissingPosts(
