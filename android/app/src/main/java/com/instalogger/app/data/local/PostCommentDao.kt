@@ -14,6 +14,9 @@ interface PostCommentDao {
     @Query("SELECT * FROM post_comments WHERE postId = :postId ORDER BY createdAt ASC")
     suspend fun getCommentsForPost(postId: String): List<PostCommentEntity>
 
+    @Query("SELECT * FROM post_comments WHERE postId IN (:postIds) ORDER BY createdAt ASC")
+    suspend fun getCommentsForPosts(postIds: List<String>): List<PostCommentEntity>
+
     @Query("SELECT COUNT(*) FROM post_comments WHERE postId = :postId")
     fun getCommentsCountForPostFlow(postId: String): Flow<Int>
 
@@ -23,8 +26,26 @@ interface PostCommentDao {
     @Query("SELECT * FROM post_comments WHERE LOWER(username) = LOWER(:username) ORDER BY createdAt DESC")
     fun getCommentsForTargetFlow(username: String): Flow<List<PostCommentEntity>>
 
+    @Query("SELECT * FROM post_comments WHERE LOWER(username) = LOWER(:username) ORDER BY createdAt DESC")
+    suspend fun getCommentsForTarget(username: String): List<PostCommentEntity>
+
+    @Query("SELECT * FROM post_comments WHERE LOWER(username) = LOWER(:username) AND isDeleted = 1 ORDER BY deletedAt DESC, createdAt DESC")
+    fun getDeletedCommentsForTargetFlow(username: String): Flow<List<PostCommentEntity>>
+
+    @Query("SELECT COUNT(*) FROM post_comments WHERE LOWER(username) = LOWER(:username)")
+    fun getTotalCommentsCountForTargetFlow(username: String): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM post_comments WHERE LOWER(username) = LOWER(:username) AND isDeleted = 1")
+    fun getDeletedCommentsCountForTargetFlow(username: String): Flow<Int>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertComments(comments: List<PostCommentEntity>)
+
+    @Query("UPDATE post_comments SET isDeleted = 1, deletedAt = :deletedAt WHERE id IN (:ids) AND isDeleted = 0")
+    suspend fun markCommentsDeleted(ids: List<String>, deletedAt: Long)
+
+    @Query("UPDATE post_comments SET isDeleted = 0, deletedAt = NULL, lastSeenAt = :lastSeenAt WHERE id IN (:ids)")
+    suspend fun markCommentsActive(ids: List<String>, lastSeenAt: Long)
 
     @Query("DELETE FROM post_comments WHERE postId = :postId")
     suspend fun deleteCommentsForPost(postId: String)

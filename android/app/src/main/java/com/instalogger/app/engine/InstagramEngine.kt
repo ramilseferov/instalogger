@@ -107,7 +107,10 @@ data class InstagramCommentItem(
     val likeCount: Int = 0,
     val replyCount: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
-    val hasGifOrMedia: Boolean = false
+    val hasGifOrMedia: Boolean = false,
+    val isPinned: Boolean = false,
+    val replyToUsername: String? = null,
+    val rawMetadataJson: String? = null
 )
 
 data class CommentFetchResult(
@@ -398,8 +401,7 @@ class InstagramEngine(private val context: Context? = null) {
             val followers = user.get("follower_count")?.takeIf { !it.isJsonNull }?.asLong ?: 0L
             val following = user.get("following_count")?.takeIf { !it.isJsonNull }?.asLong ?: 0L
             val mediaCount = user.get("media_count")?.takeIf { !it.isJsonNull }?.asLong ?: 0L
-            val picUrl = user.getAsJsonObject("hd_profile_pic_url_info")?.get("url")?.takeIf { !it.isJsonNull }?.asString
-                ?: user.get("profile_pic_url")?.takeIf { !it.isJsonNull }?.asString
+            val picUrl = extractBestProfilePicUrl(user)
             val latestReelSec = user.get("latest_reel_media")?.takeIf { !it.isJsonNull }?.asLong ?: 0L
             return InstagramProfileSnapshot(
                 username = username,
@@ -488,9 +490,7 @@ class InstagramEngine(private val context: Context? = null) {
         val mediaCount = user.get("media_count")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asLong
             ?: user.getAsJsonObject("edge_owner_to_timeline_media")?.get("count")?.takeIf { !it.isJsonNull }?.asLong
             ?: 0L
-        val picUrl = user.getAsJsonObject("hd_profile_pic_url_info")?.get("url")?.takeIf { !it.isJsonNull }?.asString
-            ?: user.get("profile_pic_url_hd")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString
-            ?: user.get("profile_pic_url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString
+        val picUrl = extractBestProfilePicUrl(user)
         val latestReelSec = user.get("latest_reel_media")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asLong ?: 0L
 
         return InstagramProfileSnapshot(
@@ -737,8 +737,7 @@ class InstagramEngine(private val context: Context? = null) {
             val followers = user.getAsJsonObject("edge_followed_by")?.get("count")?.takeIf { !it.isJsonNull }?.asLong ?: 0L
             val following = user.getAsJsonObject("edge_follow")?.get("count")?.takeIf { !it.isJsonNull }?.asLong ?: 0L
             val mediaCount = user.getAsJsonObject("edge_owner_to_timeline_media")?.get("count")?.takeIf { !it.isJsonNull }?.asLong ?: 0L
-            val picUrl = user.get("profile_pic_url_hd")?.takeIf { !it.isJsonNull }?.asString
-                ?: user.get("profile_pic_url")?.takeIf { !it.isJsonNull }?.asString
+            val picUrl = extractBestProfilePicUrl(user)
             val latestReelSec = user.get("latest_reel_media")?.takeIf { !it.isJsonNull }?.asLong ?: 0L
             val latestStoryAt = if (latestReelSec > 0L) latestReelSec * 1000L else 0L
 
@@ -792,7 +791,7 @@ class InstagramEngine(private val context: Context? = null) {
                 val followers = user.getAsJsonObject("edge_followed_by")?.get("count")?.asLong ?: 0L
                 val following = user.getAsJsonObject("edge_follow")?.get("count")?.asLong ?: 0L
                 val mediaCount = user.getAsJsonObject("edge_owner_to_timeline_media")?.get("count")?.asLong ?: 0L
-                val picUrl = user.get("profile_pic_url_hd")?.asString ?: user.get("profile_pic_url")?.asString
+                val picUrl = extractBestProfilePicUrl(user)
 
                 InstagramProfileSnapshot(
                     username = username,
@@ -4022,6 +4021,38 @@ class InstagramEngine(private val context: Context? = null) {
             else -> System.currentTimeMillis()
         }
         val hasGif = obj.has("giphy_media_info") && !obj.get("giphy_media_info").isJsonNull
+        val isPinned = obj.get("is_pinned")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asBoolean
+            ?: obj.get("pinned")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asBoolean
+            ?: false
+        val explicitReplyToUser = obj.getAsJsonObject("replied_to_user")?.get("username")?.takeIf { !it.isJsonNull }?.asString?.trim()
+            ?.removePrefix("@")?.takeIf { it.isNotBlank() }
+        val leadingMentionReplyTo = if (!parentId.isNullOrBlank()) {
+            Regex("^@([A-Za-z0-9._]{1,30})\\b").find(text.trim())?.groupValues?.getOrNull(1)
+        } else null
+        val replyToUsername = explicitReplyToUser ?: leadingMentionReplyTo
+
+        val extraMeta = JsonObject()
+        listOf(
+            "status",
+            "content_type",
+            "type",
+            "bit_flags",
+            "did_report_as_spam",
+            "share_enabled",
+            "has_liked_comment",
+            "is_ranked_comment",
+            "private_reply_status",
+            "replied_to_comment_id",
+            "is_covered",
+            "inline_composer_display_condition",
+            "has_translation"
+        ).forEach { key ->
+            val v = obj.get(key)
+            if (v != null && !v.isJsonNull) {
+                extraMeta.add(key, v)
+            }
+        }
+        val rawMetadataJson = if (extraMeta.size() > 0) extraMeta.toString() else null
 
         return InstagramCommentItem(
             id = id,
@@ -4035,7 +4066,10 @@ class InstagramEngine(private val context: Context? = null) {
             likeCount = likes,
             replyCount = replyCount,
             createdAt = createdAtMs,
-            hasGifOrMedia = hasGif
+            hasGifOrMedia = hasGif,
+            isPinned = isPinned,
+            replyToUsername = replyToUsername,
+            rawMetadataJson = rawMetadataJson
         )
     }
 
@@ -4236,6 +4270,123 @@ class InstagramEngine(private val context: Context? = null) {
             commentCount = commentCnt.coerceAtLeast(0),
             repostedAt = repostedAtMs
         )
+    }
+
+    /**
+     * Picks the highest-resolution 1:1 profile picture URL available in an Instagram user JSON object.
+     * Prefers hd_profile_pic_url_info (often 1080x1080) and the largest hd_profile_pic_versions candidate
+     * before falling back to profile_pic_url_hd (usually 320x320) or profile_pic_url (150x150).
+     */
+    private fun extractBestProfilePicUrl(user: JsonObject): String? {
+        var bestUrl: String? = null
+        var bestScore = -1L
+
+        fun consider(url: String?, width: Int = 0, height: Int = 0, bonus: Long = 0L) {
+            val clean = url?.trim()?.takeIf { it.startsWith("http") } ?: return
+            val dimScore = if (width > 0 && height > 0) width.toLong() * height.toLong() else 0L
+            // Heuristic bonus when CDN URL does not carry tiny 150x150 / s150x150 / s320x320 crop flags
+            val urlQualityBonus = when {
+                clean.contains("s150x150") || clean.contains("p150x150") -> 150L * 150L
+                clean.contains("s320x320") || clean.contains("p320x320") -> 320L * 320L
+                clean.contains("s640x640") || clean.contains("p640x640") -> 640L * 640L
+                else -> 1080L * 1080L
+            }
+            val score = (if (dimScore > 0L) dimScore else urlQualityBonus) + bonus
+            if (score > bestScore) {
+                bestScore = score
+                bestUrl = clean
+            }
+        }
+
+        user.getAsJsonObject("hd_profile_pic_url_info")?.let { info ->
+            val u = info.get("url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString
+            val w = info.get("width")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asInt ?: 0
+            val h = info.get("height")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asInt ?: 0
+            consider(u, w, h, bonus = 10_000L)
+        }
+
+        user.getAsJsonArray("hd_profile_pic_versions")?.forEach { el ->
+            val obj = el.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+            val u = obj.get("url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString
+            val w = obj.get("width")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asInt ?: 0
+            val h = obj.get("height")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asInt ?: 0
+            consider(u, w, h, bonus = 5_000L)
+        }
+
+        consider(
+            user.get("profile_pic_url_hd")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString,
+            bonus = 1_000L
+        )
+        consider(
+            user.get("profile_pic_url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString,
+            bonus = 0L
+        )
+        return bestUrl
+    }
+
+    /**
+     * Fetches the highest-resolution HD profile picture URL (up to 1080x1080) on demand
+     * for the full-screen profile photo viewer.
+     */
+    suspend fun fetchBestHdAvatarUrl(
+        username: String,
+        userId: String?,
+        cookieString: String?
+    ): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val cleanUser = username.trim().trimStart('@')
+        val cleanId = userId?.trim()?.takeIf { it.all(Char::isDigit) && it.isNotBlank() }
+
+        // 1. Mobile /api/v1/users/{id}/info/ returns true 1080x1080 hd_profile_pic_url_info
+        if (cleanId != null && !cookieString.isNullOrBlank()) {
+            try {
+                val req = applyAuthenticatedApiHeaders(
+                    builder = Request.Builder().url("https://i.instagram.com/api/v1/users/$cleanId/info/"),
+                    cookieString = cookieString,
+                    referer = "https://www.instagram.com/$cleanUser/"
+                ).header("User-Agent", IG_ANDROID_APP_UA)
+                clientWithRedirects.newCall(req.build()).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string()?.trimStart().orEmpty()
+                        if (body.startsWith("{")) {
+                            val user = gson.fromJson(body, JsonObject::class.java)?.getAsJsonObject("user")
+                            val url = user?.let { extractBestProfilePicUrl(it) }
+                            if (!url.isNullOrBlank()) return@withContext url
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        // 2. Web /api/v1/users/web_profile_info/ fallback
+        if (cleanUser.isNotBlank()) {
+            try {
+                val reqBuilder = Request.Builder()
+                    .url("https://www.instagram.com/api/v1/users/web_profile_info/?username=${URLEncoder.encode(cleanUser, "UTF-8")}")
+                    .header("User-Agent", DESKTOP_CHROME_UA)
+                    .header("X-IG-App-ID", APP_ID)
+                    .header("Referer", "https://www.instagram.com/$cleanUser/")
+                    .header("Accept", "*/*")
+                if (!cookieString.isNullOrBlank()) {
+                    applyAuthenticatedApiHeaders(reqBuilder, cookieString, "https://www.instagram.com/$cleanUser/")
+                }
+                clientWithRedirects.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string()?.trimStart().orEmpty()
+                        if (body.startsWith("{")) {
+                            val user = gson.fromJson(body, JsonObject::class.java)
+                                ?.getAsJsonObject("data")
+                                ?.getAsJsonObject("user")
+                            val url = user?.let { extractBestProfilePicUrl(it) }
+                            if (!url.isNullOrBlank()) return@withContext url
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        null
     }
 
     companion object {

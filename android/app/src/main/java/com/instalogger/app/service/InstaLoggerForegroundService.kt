@@ -33,6 +33,7 @@ class InstaLoggerForegroundService : Service() {
     private var isRunning = false
     private var wakeLock: PowerManager.WakeLock? = null
     private val lastBackfillAttemptMs = ConcurrentHashMap<String, Long>()
+    private val lastCommentTrackerCheckMs = ConcurrentHashMap<String, Long>()
     private val consecutiveFailures = ConcurrentHashMap<String, Int>()
     private val failureBackoffUntilMs = ConcurrentHashMap<String, Long>()
     private var lastNotificationStatusText: String? = null
@@ -271,6 +272,19 @@ class InstaLoggerForegroundService : Service() {
                                                 }
                                             }
                                         }
+
+                                        // Background Comment Trackers evaluation (throttled every 5m, only if enabled rules exist)
+                                        if (now >= backoffUntil) {
+                                            val lastTrackerRun = lastCommentTrackerCheckMs[target.username] ?: 0L
+                                            if (now - lastTrackerRun >= COMMENT_TRACKER_COOLDOWN_MS) {
+                                                lastCommentTrackerCheckMs[target.username] = now
+                                                try {
+                                                    profileInspector.runScheduledCommentTrackers(target.username)
+                                                } catch (e: Exception) {
+                                                    AppLogger.w("ForegroundService", "commentTrackers(@${target.username}) error: ${e.message}")
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }.awaitAll()
@@ -494,6 +508,7 @@ class InstaLoggerForegroundService : Service() {
         const val NOTIFICATION_ID = 1001
         private const val WAKELOCK_RENEWAL_MS = 10 * 60 * 1000L
         private const val BACKFILL_COOLDOWN_MS = 3 * 60 * 1000L
+        private const val COMMENT_TRACKER_COOLDOWN_MS = 5 * 60 * 1000L
 
         @Volatile
         var instance: InstaLoggerForegroundService? = null

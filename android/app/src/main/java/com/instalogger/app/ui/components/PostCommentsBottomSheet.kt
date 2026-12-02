@@ -51,6 +51,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
+import com.instalogger.app.data.local.CommentTrackerEntity
 import com.instalogger.app.data.local.PostCommentEntity
 import com.instalogger.app.data.local.PostEntity
 import com.instalogger.app.engine.comments.CommentExportFormat
@@ -85,6 +86,14 @@ fun PostCommentsBottomSheet(
     val allComments by app.database.postCommentDao()
         .getCommentsForPostFlow(post.id)
         .collectAsStateWithLifecycle(initialValue = emptyList())
+    val targetTrackers by app.database.commentTrackerDao()
+        .getTrackersForTargetFlow(post.username)
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val postTracker = remember(targetTrackers, post.id) {
+        targetTrackers.firstOrNull {
+            it.ruleType == CommentTrackerEntity.TYPE_POST && it.postShortcode == post.id
+        }
+    }
     val syncProgressMap by app.profileInspector.commentSyncProgress.collectAsStateWithLifecycle()
     val activeSyncCount = syncProgressMap[post.id]
     val isSyncing = activeSyncCount != null
@@ -116,6 +125,10 @@ fun PostCommentsBottomSheet(
 
     val fullTree = remember(allComments) {
         CommentTreeEngine.buildCommentTree(allComments)
+    }
+
+    val chainMeta = remember(allComments) {
+        CommentTreeEngine.resolveChainMeta(allComments)
     }
 
     val displayedNodes = remember(allComments, queryOptions) {
@@ -214,6 +227,52 @@ fun PostCommentsBottomSheet(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    // One-tap watch/unwatch this post for new & deleted comments
+                    Surface(
+                        shape = CircleShape,
+                        color = if (postTracker?.isEnabled == true) AccentBlue.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                scope.launch(Dispatchers.IO) {
+                                    val dao = app.database.commentTrackerDao()
+                                    val existing = postTracker
+                                    if (existing != null) {
+                                        dao.deleteTrackerById(existing.id)
+                                        withContext(Dispatchers.Main) {
+                                            Toast.makeText(context, context.getString(R.string.comments_tracker_removed_toast), Toast.LENGTH_SHORT).show()
+                                        }
+                                    } else {
+                                        dao.upsertTracker(
+                                            CommentTrackerEntity(
+                                                targetUsername = post.username.trim().trimStart('@').lowercase(Locale.ROOT),
+                                                ruleType = CommentTrackerEntity.TYPE_POST,
+                                                postShortcode = post.id,
+                                                notifyOnNew = true,
+                                                notifyOnDelete = true
+                                            )
+                                        )
+                                        withContext(Dispatchers.Main) {
+                                            Toast.makeText(context, context.getString(R.string.comments_tracker_added_toast, post.id.take(11)), Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (postTracker?.isEnabled == true) Icons.Default.NotificationsActive else Icons.Default.NotificationsNone,
+                                contentDescription = stringResource(
+                                    if (postTracker?.isEnabled == true) R.string.comments_action_untrack_post else R.string.comments_action_track_post
+                                ),
+                                tint = if (postTracker?.isEnabled == true) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+
+                    // Single spinner policy: keep header icon static while syncing banner shows progress
                     Surface(
                         shape = CircleShape,
                         color = AccentBlue.copy(alpha = 0.12f),
@@ -224,8 +283,8 @@ fun PostCommentsBottomSheet(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             RotatingRefreshIcon(
-                                isRefreshing = isSyncing,
-                                tint = AccentBlue,
+                                isRefreshing = false,
+                                tint = if (isSyncing) AccentBlue.copy(alpha = 0.35f) else AccentBlue,
                                 iconSize = 20.dp
                             )
                         }
@@ -269,6 +328,12 @@ fun PostCommentsBottomSheet(
                     label = stringResource(R.string.comments_stat_total, stats.totalCount),
                     color = AccentBlue
                 )
+                if (stats.deletedCount > 0) {
+                    CommentStatPill(
+                        label = stringResource(R.string.comments_filter_deleted, stats.deletedCount),
+                        color = StatusRed
+                    )
+                }
                 CommentStatPill(
                     label = stringResource(R.string.comments_stat_top_level, stats.topLevelCount),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -448,6 +513,11 @@ fun PostCommentsBottomSheet(
                     onClick = { sortOrder = CommentSortOrder.MOST_REPLIES }
                 )
                 SortChipItem(
+                    label = stringResource(R.string.comments_sort_recently_deleted),
+                    selected = sortOrder == CommentSortOrder.RECENTLY_DELETED,
+                    onClick = { sortOrder = CommentSortOrder.RECENTLY_DELETED }
+                )
+                SortChipItem(
                     label = stringResource(R.string.comments_sort_author_az),
                     selected = sortOrder == CommentSortOrder.AUTHOR_AZ,
                     onClick = { sortOrder = CommentSortOrder.AUTHOR_AZ }
@@ -468,6 +538,13 @@ fun PostCommentsBottomSheet(
                     onClick = {
                         filterMode = CommentFilterMode.ALL
                         minLikes = 0
+                    }
+                )
+                FilterChipItem(
+                    label = stringResource(R.string.comments_filter_deleted, stats.deletedCount),
+                    selected = filterMode == CommentFilterMode.DELETED_ONLY,
+                    onClick = {
+                        filterMode = if (filterMode == CommentFilterMode.DELETED_ONLY) CommentFilterMode.ALL else CommentFilterMode.DELETED_ONLY
                     }
                 )
                 FilterChipItem(
@@ -603,6 +680,7 @@ fun PostCommentsBottomSheet(
                             ?: (expandAllThreads || node.matchedReplyCount > 0)
                         CommentThreadCard(
                             node = node,
+                            chainMeta = chainMeta,
                             searchQuery = searchQuery,
                             isExpanded = isExpanded,
                             onToggleExpand = {
@@ -610,6 +688,33 @@ fun PostCommentsBottomSheet(
                             },
                             onAuthorClick = { uname ->
                                 authorFilter = if (authorFilter.equals(uname, ignoreCase = true)) null else uname
+                            },
+                            onTrackAuthor = { uname ->
+                                scope.launch(Dispatchers.IO) {
+                                    val cleanAuthor = uname.trim().trimStart('@').lowercase(Locale.ROOT)
+                                    val exists = targetTrackers.any {
+                                        it.ruleType == CommentTrackerEntity.TYPE_USER &&
+                                            it.watchedUsername.equals(cleanAuthor, ignoreCase = true)
+                                    }
+                                    if (exists) {
+                                        withContext(Dispatchers.Main) {
+                                            Toast.makeText(context, context.getString(R.string.comments_tracker_already_exists, "@$cleanAuthor"), Toast.LENGTH_SHORT).show()
+                                        }
+                                    } else {
+                                        app.database.commentTrackerDao().upsertTracker(
+                                            CommentTrackerEntity(
+                                                targetUsername = post.username.trim().trimStart('@').lowercase(Locale.ROOT),
+                                                ruleType = CommentTrackerEntity.TYPE_USER,
+                                                watchedUsername = cleanAuthor,
+                                                notifyOnNew = true,
+                                                notifyOnDelete = true
+                                            )
+                                        )
+                                        withContext(Dispatchers.Main) {
+                                            Toast.makeText(context, context.getString(R.string.comments_tracker_added_toast, "@$cleanAuthor"), Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
                             },
                             onCopyText = { c ->
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -645,7 +750,9 @@ fun PostCommentsBottomSheet(
                                 targetUsername = post.username,
                                 nodes = targetNodes,
                                 stats = exportStats,
-                                format = format
+                                format = format,
+                                post = post,
+                                includeRawMetadata = true
                             )
                         }
                         Toast.makeText(
@@ -678,7 +785,9 @@ fun PostCommentsBottomSheet(
                             targetUsername = post.username,
                             nodes = targetNodes,
                             stats = exportStats,
-                            format = format
+                            format = format,
+                            post = post,
+                            includeRawMetadata = true
                         )
                     }
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -693,26 +802,34 @@ fun PostCommentsBottomSheet(
 @Composable
 private fun CommentThreadCard(
     node: CommentThreadNode,
+    chainMeta: Map<String, com.instalogger.app.engine.comments.CommentChainMeta>,
     searchQuery: String,
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,
     onAuthorClick: (String) -> Unit,
+    onTrackAuthor: (String) -> Unit,
     onCopyText: (PostCommentEntity) -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 1.dp,
+        tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+            .border(
+                if (node.comment.isDeleted) 1.dp else 0.75.dp,
+                if (node.comment.isDeleted) StatusRed.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                RoundedCornerShape(14.dp)
+            )
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             CommentRowContent(
                 comment = node.comment,
+                replyToUsername = chainMeta[node.comment.id]?.replyToUsername ?: node.comment.replyToUsername,
                 searchQuery = searchQuery,
                 isReply = false,
                 onAuthorClick = onAuthorClick,
+                onTrackAuthor = onTrackAuthor,
                 onCopyText = onCopyText
             )
 
@@ -784,14 +901,19 @@ private fun CommentThreadCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f))
+                                .background(
+                                    if (reply.isDeleted) StatusRed.copy(alpha = 0.08f)
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh
+                                )
                                 .padding(10.dp)
                         ) {
                             CommentRowContent(
                                 comment = reply,
+                                replyToUsername = chainMeta[reply.id]?.replyToUsername ?: reply.replyToUsername,
                                 searchQuery = searchQuery,
                                 isReply = true,
                                 onAuthorClick = onAuthorClick,
+                                onTrackAuthor = onTrackAuthor,
                                 onCopyText = onCopyText
                             )
                         }
@@ -805,12 +927,15 @@ private fun CommentThreadCard(
 @Composable
 private fun CommentRowContent(
     comment: PostCommentEntity,
+    replyToUsername: String?,
     searchQuery: String,
     isReply: Boolean,
     onAuthorClick: (String) -> Unit,
+    onTrackAuthor: (String) -> Unit,
     onCopyText: (PostCommentEntity) -> Unit
 ) {
     val dateFormat = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()) }
+    val shortFormat = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
     val timeText = remember(comment.createdAt) { dateFormat.format(Date(comment.createdAt)) }
     val avatarSize = if (isReply) 26.dp else 32.dp
 
@@ -875,11 +1000,21 @@ private fun CommentRowContent(
                             modifier = Modifier.size(13.dp)
                         )
                     }
+                    if (isReply && !replyToUsername.isNullOrBlank()) {
+                        Text(
+                            text = stringResource(R.string.comments_reply_to_label, replyToUsername),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = AccentBlue,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     if (comment.likeCount > 0) {
                         Row(
@@ -901,6 +1036,14 @@ private fun CommentRowContent(
                         }
                     }
                     Icon(
+                        imageVector = Icons.Default.NotificationsNone,
+                        contentDescription = stringResource(R.string.comments_action_track_user, comment.authorUsername),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .size(15.dp)
+                            .clickable { onTrackAuthor(comment.authorUsername) }
+                    )
+                    Icon(
                         imageVector = Icons.Default.ContentCopy,
                         contentDescription = "Copy",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
@@ -908,6 +1051,47 @@ private fun CommentRowContent(
                             .size(14.dp)
                             .clickable { onCopyText(comment) }
                     )
+                }
+            }
+
+            if (comment.isDeleted || comment.isPinned) {
+                Row(
+                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (comment.isDeleted) {
+                        val delLabel = comment.deletedAt?.takeIf { it > 0L }?.let { ts ->
+                            stringResource(R.string.comments_badge_deleted_at, shortFormat.format(Date(ts)))
+                        } ?: stringResource(R.string.comments_badge_deleted)
+                        Surface(
+                            shape = ShapeTokens.PillShape,
+                            color = StatusRed.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = delLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = StatusRed,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    if (comment.isPinned) {
+                        Surface(
+                            shape = ShapeTokens.PillShape,
+                            color = StatusAmber.copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.comments_badge_pinned),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = StatusAmber,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                 }
             }
 

@@ -121,7 +121,10 @@ enum class NotificationCategory(
                 "highlight_vanished",
                 "highlight_item_vanished",
                 "repost_added",
-                "repost_vanished" -> ACTIVITY_UPDATES
+                "repost_vanished",
+                "comment_tracker_new",
+                "comment_tracker_deleted",
+                "comment_deleted" -> ACTIVITY_UPDATES
                 else -> SYSTEM_ALERTS
             }
         }

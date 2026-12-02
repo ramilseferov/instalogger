@@ -21,9 +21,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MediaAssetEntity::class,
         ProviderHealthEntity::class,
         PostCommentEntity::class,
-        RepostEntity::class
+        RepostEntity::class,
+        CommentTrackerEntity::class
     ],
-    version = 15,
+    version = 16,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -39,6 +40,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun providerHealthDao(): ProviderHealthDao
     abstract fun postCommentDao(): PostCommentDao
     abstract fun repostDao(): RepostDao
+    abstract fun commentTrackerDao(): CommentTrackerDao
 
     companion object {
         @Volatile
@@ -253,6 +255,52 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE post_comments ADD COLUMN isDeleted INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE post_comments ADD COLUMN deletedAt INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE post_comments ADD COLUMN firstSeenAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE post_comments ADD COLUMN lastSeenAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE post_comments ADD COLUMN isPinned INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE post_comments ADD COLUMN replyToUsername TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE post_comments ADD COLUMN threadDepth INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE post_comments ADD COLUMN rawMetadataJson TEXT DEFAULT NULL")
+
+                db.execSQL(
+                    """
+                    UPDATE post_comments
+                    SET firstSeenAt = CASE WHEN createdAt > 0 THEN createdAt ELSE archivedAt END,
+                        lastSeenAt = archivedAt,
+                        threadDepth = CASE WHEN parentCommentId IS NOT NULL AND parentCommentId != '' THEN 1 ELSE 0 END
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_post_comments_username_isDeleted ON post_comments (username, isDeleted)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_post_comments_authorUsername ON post_comments (authorUsername)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS comment_trackers (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        targetUsername TEXT NOT NULL,
+                        ruleType TEXT NOT NULL,
+                        watchedUsername TEXT,
+                        postShortcode TEXT,
+                        keyword TEXT,
+                        notifyOnNew INTEGER NOT NULL DEFAULT 1,
+                        notifyOnDelete INTEGER NOT NULL DEFAULT 1,
+                        isEnabled INTEGER NOT NULL DEFAULT 1,
+                        createdAt INTEGER NOT NULL,
+                        lastTriggeredAt INTEGER,
+                        triggerCount INTEGER NOT NULL DEFAULT 0,
+                        note TEXT NOT NULL DEFAULT ''
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_comment_trackers_targetUsername ON comment_trackers (targetUsername)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_comment_trackers_targetUsername_isEnabled ON comment_trackers (targetUsername, isEnabled)")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -260,7 +308,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "instalogger_standalone.db"
                 )
-                    .addMigrations(MIGRATION_3_4, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .fallbackToDestructiveMigration()
                     .build()

@@ -376,14 +376,52 @@ private fun UserListTabContent(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        if (isLoading) {
-            Box(
+        if (isLoading && users.isEmpty()) {
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                contentAlignment = Alignment.Center
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                userScrollEnabled = false
             ) {
-                CircularProgressIndicator(color = AccentBlue)
+                items(6) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(ShapeTokens.MediumShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainer)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.45f)
+                                    .height(12.dp)
+                                    .clip(ShapeTokens.PillShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.28f)
+                                    .height(10.dp)
+                                    .clip(ShapeTokens.PillShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f))
+                            )
+                        }
+                    }
+                }
             }
         } else if (users.isEmpty()) {
             UnifiedEmptyState(
