@@ -389,7 +389,8 @@ def action_archive_blitz(target: str, output_dir: str, session_path: Optional[st
     if not profile.get("is_private") or profile.get("followed_by_viewer"):
         try:
             active_stories = client.fetch_active_user_stories(profile["id"], profile["username"])
-            stories_authoritative = bool(getattr(client, "last_stories_authoritative", False)) or bool(active_stories)
+            # Never treat partial Desktop SSR or unverified fetches as authoritative for vanish detection
+            stories_authoritative = bool(getattr(client, "last_stories_authoritative", False))
             for story in active_stories:
                 story_id = sanitize_identifier(story.get("id") or str(int(time.time())))
                 ext = "mp4" if story.get("media_type") == "video" else "jpg"
@@ -764,6 +765,13 @@ def action_fetch_comments(
                 "reply_count": int(r.reply_count),
                 "created_at": r.created_at,
                 "collection_status": r.collection_status,
+                "media_key": r.media_key,
+                "media_type": r.media_type,
+                "media_url": r.media_url,
+                "media_preview_url": r.media_preview_url,
+                "media_width": int(r.media_width or 0),
+                "media_height": int(r.media_height or 0),
+                "media_title": r.media_title,
             }
             for r in records
         ]
@@ -931,8 +939,13 @@ def action_fetch_reposts(target: str, session_path: Optional[str], limit: int = 
             cookies = {}
 
     cookie_header = "; ".join(f"{k}={v}" for k, v in cookies.items() if k and v)
+    ua = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        if not cookie_header
+        else "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    )
     headers = {
-        "User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+        "User-Agent": ua,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
         "X-IG-App-ID": "936619743392459",

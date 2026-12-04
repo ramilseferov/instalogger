@@ -1160,4 +1160,15 @@
     <string name="storage_subcat_followers">粉丝分析</string>
     <string name="storage_subcat_logs">日志与通知</string>
     <string name="storage_subcat_exports">导出文件</string>
+
+    <!-- Comment GIF Cloud Viewer & On-Demand Save -->
+    <string name="comment_gif_badge">GIF</string>
+    <string name="comment_gif_viewer_title">评论 GIF</string>
+    <string name="comment_gif_tap_to_view">点击查看 GIF</string>
+    <string name="comment_gif_download">下载</string>
+    <string name="comment_gif_downloading">正在下载…</string>
+    <string name="comment_gif_saved">已保存到下载文件夹</string>
+    <string name="comment_gif_save_failed">无法加载或保存 GIF</string>
+    <string name="comment_gif_share">分享</string>
+    <string name="comment_gif_cloud_hint">默认通过云端去重共享缓存加载，仅在点击下载时保存到设备。</string>
 </resources>

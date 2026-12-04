@@ -147,6 +147,7 @@ fun PostCommentsBottomSheet(
         filterMode != CommentFilterMode.ALL ||
         minLikes > 0 ||
         !authorFilter.isNullOrBlank()
+    var activeGifComment by remember { mutableStateOf<PostCommentEntity?>(null) }
 
     fun triggerSync() {
         if (isSyncing) return
@@ -729,13 +730,21 @@ fun PostCommentsBottomSheet(
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 clipboard.setPrimaryClip(ClipData.newPlainText("Comment", "@${c.authorUsername}: ${c.text}"))
                                 Toast.makeText(context, context.getString(R.string.comments_copied_toast), Toast.LENGTH_SHORT).show()
-                            }
+                            },
+                            onOpenGif = { c -> activeGifComment = c }
                         )
                     }
                 }
             }
         }
         }
+    }
+
+    activeGifComment?.let { gifComment ->
+        CommentGifViewerDialog(
+            comment = gifComment,
+            onDismiss = { activeGifComment = null }
+        )
     }
 
     if (showExportDialog) {
@@ -817,7 +826,8 @@ private fun CommentThreadCard(
     onToggleExpand: () -> Unit,
     onAuthorClick: (String) -> Unit,
     onTrackAuthor: (String) -> Unit,
-    onCopyText: (PostCommentEntity) -> Unit
+    onCopyText: (PostCommentEntity) -> Unit,
+    onOpenGif: (PostCommentEntity) -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -839,7 +849,8 @@ private fun CommentThreadCard(
                 isReply = false,
                 onAuthorClick = onAuthorClick,
                 onTrackAuthor = onTrackAuthor,
-                onCopyText = onCopyText
+                onCopyText = onCopyText,
+                onOpenGif = onOpenGif
             )
 
             // Expand/Collapse Replies Tree Control
@@ -923,7 +934,8 @@ private fun CommentThreadCard(
                                 isReply = true,
                                 onAuthorClick = onAuthorClick,
                                 onTrackAuthor = onTrackAuthor,
-                                onCopyText = onCopyText
+                                onCopyText = onCopyText,
+                                onOpenGif = onOpenGif
                             )
                         }
                     }
@@ -941,7 +953,8 @@ private fun CommentRowContent(
     isReply: Boolean,
     onAuthorClick: (String) -> Unit,
     onTrackAuthor: (String) -> Unit,
-    onCopyText: (PostCommentEntity) -> Unit
+    onCopyText: (PostCommentEntity) -> Unit,
+    onOpenGif: (PostCommentEntity) -> Unit
 ) {
     val dateFormat = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()) }
     val shortFormat = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
@@ -1109,12 +1122,22 @@ private fun CommentRowContent(
             val highlightedText = remember(comment.text, searchQuery) {
                 buildHighlightedCommentText(comment.text, searchQuery, AccentBlue)
             }
-            Text(
-                text = highlightedText,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                lineHeight = 18.sp
-            )
+            if (comment.text.isNotBlank()) {
+                Text(
+                    text = highlightedText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    lineHeight = 18.sp
+                )
+            }
+
+            if (!comment.mediaAttachmentUrl.isNullOrBlank() || !comment.mediaPreviewUrl.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                CommentInlineGifCard(
+                    comment = comment,
+                    onOpenGif = onOpenGif
+                )
+            }
 
             Spacer(modifier = Modifier.height(4.dp))
             Row(
@@ -1127,9 +1150,9 @@ private fun CommentRowContent(
                     fontSize = 10.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
                 )
-                if (comment.hasGifOrMedia) {
+                if (comment.hasGifOrMedia && comment.mediaAttachmentUrl.isNullOrBlank() && comment.mediaPreviewUrl.isNullOrBlank()) {
                     Text(
-                        text = "GIF",
+                        text = stringResource(R.string.comment_gif_badge),
                         style = MaterialTheme.typography.labelSmall,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,

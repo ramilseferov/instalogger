@@ -122,6 +122,34 @@ pub struct PostComment {
     pub reply_count: i64,
     pub created_at: String,
     pub collection_status: String,
+    #[serde(default)]
+    pub media_key: Option<String>,
+    #[serde(default)]
+    pub media_type: Option<String>,
+    #[serde(default)]
+    pub media_url: Option<String>,
+    #[serde(default)]
+    pub media_preview_url: Option<String>,
+    #[serde(default)]
+    pub media_width: i64,
+    #[serde(default)]
+    pub media_height: i64,
+    #[serde(default)]
+    pub media_title: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommentMediaAsset {
+    pub dedup_key: String,
+    pub media_type: String,
+    pub remote_url: String,
+    pub preview_url: Option<String>,
+    pub title: Option<String>,
+    pub width: i64,
+    pub height: i64,
+    pub cache_relative_path: Option<String>,
+    pub cache_size_bytes: i64,
+    pub last_accessed_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

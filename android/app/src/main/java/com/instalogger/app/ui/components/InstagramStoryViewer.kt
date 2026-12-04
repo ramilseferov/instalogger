@@ -401,7 +401,7 @@ private fun StoryMediaStage(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        if (currentMedia.isVanished || highlight.isVanished) {
+                        if (currentMedia.isVanished || (!highlight.id.startsWith("active_story:") && highlight.isVanished)) {
                             Surface(
                                 color = Color(0xFFE11D48),
                                 shape = RoundedCornerShape(6.dp)

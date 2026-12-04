@@ -193,6 +193,13 @@ export interface PostComment {
   reply_count: number;
   created_at: string;
   collection_status: string;
+  media_key?: string | null;
+  media_type?: string | null;
+  media_url?: string | null;
+  media_preview_url?: string | null;
+  media_width?: number;
+  media_height?: number;
+  media_title?: string | null;
 }
 
 export interface ProviderHealth {

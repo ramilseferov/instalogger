@@ -22,9 +22,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ProviderHealthEntity::class,
         PostCommentEntity::class,
         RepostEntity::class,
-        CommentTrackerEntity::class
+        CommentTrackerEntity::class,
+        CommentMediaAssetEntity::class
     ],
-    version = 16,
+    version = 17,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -41,6 +42,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun postCommentDao(): PostCommentDao
     abstract fun repostDao(): RepostDao
     abstract fun commentTrackerDao(): CommentTrackerDao
+    abstract fun commentMediaAssetDao(): CommentMediaAssetDao
 
     companion object {
         @Volatile
@@ -301,6 +303,37 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE post_comments ADD COLUMN mediaAttachmentKey TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE post_comments ADD COLUMN mediaAttachmentType TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE post_comments ADD COLUMN mediaAttachmentUrl TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE post_comments ADD COLUMN mediaPreviewUrl TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE post_comments ADD COLUMN mediaWidth INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE post_comments ADD COLUMN mediaHeight INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE post_comments ADD COLUMN mediaTitle TEXT DEFAULT NULL")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_post_comments_mediaAttachmentKey ON post_comments (mediaAttachmentKey)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS comment_media_assets (
+                        dedupKey TEXT NOT NULL PRIMARY KEY,
+                        mediaType TEXT NOT NULL DEFAULT 'gif',
+                        remoteUrl TEXT NOT NULL,
+                        previewUrl TEXT,
+                        title TEXT,
+                        width INTEGER NOT NULL DEFAULT 0,
+                        height INTEGER NOT NULL DEFAULT 0,
+                        referenceCount INTEGER NOT NULL DEFAULT 1,
+                        firstSeenAt INTEGER NOT NULL,
+                        lastSeenAt INTEGER NOT NULL,
+                        localSavedPath TEXT
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -308,7 +341,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "instalogger_standalone.db"
                 )
-                    .addMigrations(MIGRATION_3_4, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .fallbackToDestructiveMigration()
                     .build()

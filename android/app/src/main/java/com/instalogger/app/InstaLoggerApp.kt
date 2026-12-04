@@ -103,6 +103,9 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
     lateinit var adaptiveNotificationSync: AdaptiveNotificationSync
         private set
 
+    lateinit var commentMediaCacheManager: com.instalogger.app.util.CommentMediaCacheManager
+        private set
+
     override fun newImageLoader(): ImageLoader {
         val coilClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -143,6 +146,11 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
             .allowHardware(true)
             .components {
                 add(VaultMediaFetcher.Factory(this@InstaLoggerApp))
+                if (android.os.Build.VERSION.SDK_INT >= 28) {
+                    add(coil.decode.ImageDecoderDecoder.Factory())
+                } else {
+                    add(coil.decode.GifDecoder.Factory())
+                }
             }
             .crossfade(120)
             .build()
@@ -206,6 +214,11 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
             database = database,
             profileInspector = profileInspector,
             settingsManager = settingsManager
+        )
+
+        commentMediaCacheManager = com.instalogger.app.util.CommentMediaCacheManager(
+            context = this,
+            database = database
         )
 
         adaptiveNotificationSync = AdaptiveNotificationSync(

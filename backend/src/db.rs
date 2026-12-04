@@ -224,6 +224,19 @@ impl Database {
                 FOREIGN KEY (target_id) REFERENCES targets(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS comment_media_assets (
+                dedup_key TEXT PRIMARY KEY,
+                media_type TEXT NOT NULL DEFAULT 'gif',
+                remote_url TEXT NOT NULL,
+                preview_url TEXT,
+                title TEXT,
+                width INTEGER NOT NULL DEFAULT 0,
+                height INTEGER NOT NULL DEFAULT 0,
+                cache_relative_path TEXT,
+                cache_size_bytes INTEGER NOT NULL DEFAULT 0,
+                last_accessed_at INTEGER
+            );
+
             CREATE INDEX IF NOT EXISTS idx_change_logs_target ON change_logs(target_id, timestamp DESC);
             CREATE INDEX IF NOT EXISTS idx_archived_media_target ON archived_media(target_id, posted_at DESC);
             CREATE INDEX IF NOT EXISTS idx_archived_media_type ON archived_media(target_id, media_type);
@@ -236,13 +249,21 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_notifications_ts ON notifications(id DESC);
             CREATE INDEX IF NOT EXISTS idx_target_reposts_target ON target_reposts(target_id, is_vanished, reposted_at DESC);
             CREATE INDEX IF NOT EXISTS idx_target_reposts_shortcode ON target_reposts(original_shortcode);
-            CREATE INDEX IF NOT EXISTS idx_target_reposts_cache_lru ON target_reposts(last_accessed_at ASC);",
+            CREATE INDEX IF NOT EXISTS idx_target_reposts_cache_lru ON target_reposts(last_accessed_at ASC);
+            CREATE INDEX IF NOT EXISTS idx_comment_media_lru ON comment_media_assets(last_accessed_at ASC);",
         )?;
         let _ = conn.execute("ALTER TABLE targets ADD COLUMN avatar_hash TEXT", []);
         let _ = conn.execute("ALTER TABLE targets ADD COLUMN profile_hash TEXT", []);
         let _ = conn.execute("ALTER TABLE targets ADD COLUMN followers_count INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE targets ADD COLUMN following_count INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE targets ADD COLUMN latest_story_at INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE post_comments ADD COLUMN media_key TEXT", []);
+        let _ = conn.execute("ALTER TABLE post_comments ADD COLUMN media_type TEXT", []);
+        let _ = conn.execute("ALTER TABLE post_comments ADD COLUMN media_url TEXT", []);
+        let _ = conn.execute("ALTER TABLE post_comments ADD COLUMN media_preview_url TEXT", []);
+        let _ = conn.execute("ALTER TABLE post_comments ADD COLUMN media_width INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE post_comments ADD COLUMN media_height INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE post_comments ADD COLUMN media_title TEXT", []);
         Ok(())
     }
 
@@ -530,7 +551,9 @@ impl Database {
                 relative_file_path = CASE WHEN archived_media.download_status = 'completed' AND archived_media.file_size_bytes > 0 THEN archived_media.relative_file_path ELSE excluded.relative_file_path END,
                 file_size_bytes = CASE WHEN excluded.file_size_bytes > 0 THEN excluded.file_size_bytes ELSE archived_media.file_size_bytes END,
                 download_status = CASE WHEN archived_media.download_status = 'completed' AND archived_media.file_size_bytes > 0 THEN 'completed' ELSE excluded.download_status END,
-                downloaded_at = COALESCE(excluded.downloaded_at, archived_media.downloaded_at)",
+                downloaded_at = COALESCE(excluded.downloaded_at, archived_media.downloaded_at),
+                is_vanished = CASE WHEN excluded.is_vanished = 0 THEN 0 ELSE archived_media.is_vanished END,
+                vanished_at = CASE WHEN excluded.is_vanished = 0 THEN NULL ELSE archived_media.vanished_at END",
             params![
                 media.id,
                 media.target_id,
@@ -976,13 +999,21 @@ impl Database {
             let mut stmt = tx.prepare(
                 "INSERT INTO post_comments (
                     id, post_id, target_id, parent_comment_id, author_username, author_full_name,
-                    is_verified, text, like_count, reply_count, created_at, collection_status
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                    is_verified, text, like_count, reply_count, created_at, collection_status,
+                    media_key, media_type, media_url, media_preview_url, media_width, media_height, media_title
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
                  ON CONFLICT(id) DO UPDATE SET
                    text = excluded.text,
                    like_count = excluded.like_count,
                    reply_count = excluded.reply_count,
-                   collection_status = excluded.collection_status",
+                   collection_status = excluded.collection_status,
+                   media_key = COALESCE(excluded.media_key, post_comments.media_key),
+                   media_type = COALESCE(excluded.media_type, post_comments.media_type),
+                   media_url = COALESCE(excluded.media_url, post_comments.media_url),
+                   media_preview_url = COALESCE(excluded.media_preview_url, post_comments.media_preview_url),
+                   media_width = CASE WHEN excluded.media_width > 0 THEN excluded.media_width ELSE post_comments.media_width END,
+                   media_height = CASE WHEN excluded.media_height > 0 THEN excluded.media_height ELSE post_comments.media_height END,
+                   media_title = COALESCE(excluded.media_title, post_comments.media_title)",
             )?;
             for c in comments {
                 stmt.execute(params![
@@ -998,6 +1029,13 @@ impl Database {
                     c.reply_count,
                     c.created_at,
                     c.collection_status,
+                    c.media_key,
+                    c.media_type,
+                    c.media_url,
+                    c.media_preview_url,
+                    c.media_width,
+                    c.media_height,
+                    c.media_title,
                 ])?;
             }
         }
@@ -1009,7 +1047,9 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT id, post_id, target_id, parent_comment_id, author_username, author_full_name,
-                    is_verified, text, like_count, reply_count, created_at, collection_status
+                    is_verified, text, like_count, reply_count, created_at, collection_status,
+                    media_key, media_type, media_url, media_preview_url,
+                    COALESCE(media_width, 0), COALESCE(media_height, 0), media_title
              FROM post_comments WHERE post_id = ?1 ORDER BY like_count DESC, created_at DESC",
         )?;
         let rows = stmt.query_map(params![post_id], |row| {
@@ -1026,6 +1066,13 @@ impl Database {
                 reply_count: row.get(9)?,
                 created_at: row.get(10)?,
                 collection_status: row.get(11)?,
+                media_key: row.get(12)?,
+                media_type: row.get(13)?,
+                media_url: row.get(14)?,
+                media_preview_url: row.get(15)?,
+                media_width: row.get(16)?,
+                media_height: row.get(17)?,
+                media_title: row.get(18)?,
             })
         })?;
         let mut out = Vec::new();
@@ -1033,6 +1080,140 @@ impl Database {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    /// Silently records deduplicated GIF/sticker metadata from comments without downloading binaries.
+    pub fn upsert_comment_media_assets(&self, comments: &[PostComment]) -> Result<()> {
+        let with_media: Vec<&PostComment> = comments
+            .iter()
+            .filter(|c| {
+                c.media_key.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
+                    && c.media_url.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
+            })
+            .collect();
+        if with_media.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO comment_media_assets (
+                    dedup_key, media_type, remote_url, preview_url, title, width, height
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(dedup_key) DO UPDATE SET
+                   media_type = COALESCE(NULLIF(excluded.media_type, ''), comment_media_assets.media_type),
+                   remote_url = COALESCE(NULLIF(excluded.remote_url, ''), comment_media_assets.remote_url),
+                   preview_url = COALESCE(NULLIF(excluded.preview_url, ''), comment_media_assets.preview_url),
+                   title = COALESCE(NULLIF(excluded.title, ''), comment_media_assets.title),
+                   width = CASE WHEN excluded.width > 0 THEN excluded.width ELSE comment_media_assets.width END,
+                   height = CASE WHEN excluded.height > 0 THEN excluded.height ELSE comment_media_assets.height END",
+            )?;
+            for c in with_media {
+                if let (Some(key), Some(url)) = (c.media_key.as_deref(), c.media_url.as_deref()) {
+                    stmt.execute(params![
+                        key,
+                        c.media_type.as_deref().unwrap_or("gif"),
+                        url,
+                        c.media_preview_url,
+                        c.media_title,
+                        c.media_width,
+                        c.media_height,
+                    ])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn get_comment_media_asset(
+        &self,
+        dedup_key: &str,
+    ) -> Result<Option<crate::models::CommentMediaAsset>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT dedup_key, media_type, remote_url, preview_url, title,
+                    COALESCE(width, 0), COALESCE(height, 0),
+                    cache_relative_path, COALESCE(cache_size_bytes, 0), last_accessed_at
+             FROM comment_media_assets WHERE dedup_key = ?1 LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map(params![dedup_key], |row| {
+            Ok(crate::models::CommentMediaAsset {
+                dedup_key: row.get(0)?,
+                media_type: row.get(1)?,
+                remote_url: row.get(2)?,
+                preview_url: row.get(3)?,
+                title: row.get(4)?,
+                width: row.get(5)?,
+                height: row.get(6)?,
+                cache_relative_path: row.get(7)?,
+                cache_size_bytes: row.get(8)?,
+                last_accessed_at: row.get(9)?,
+            })
+        })?;
+        match rows.next() {
+            Some(Ok(item)) => Ok(Some(item)),
+            Some(Err(e)) => Err(e),
+            None => Ok(None),
+        }
+    }
+
+    /// Updates cached file pointer & enforces a 64 MB shared deduplicated LRU cache budget.
+    pub fn touch_comment_media_cache(
+        &self,
+        dedup_key: &str,
+        rel_path: &str,
+        size_bytes: i64,
+    ) -> Result<Vec<String>> {
+        let now_ts = Utc::now().timestamp();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE comment_media_assets
+             SET cache_relative_path = ?1, cache_size_bytes = ?2, last_accessed_at = ?3
+             WHERE dedup_key = ?4",
+            params![rel_path, size_bytes, now_ts, dedup_key],
+        )?;
+
+        const MAX_CACHE_BYTES: i64 = 64 * 1024 * 1024;
+        let total: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(cache_size_bytes), 0) FROM comment_media_assets WHERE cache_relative_path IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+
+        let mut evicted_paths = Vec::new();
+        if total > MAX_CACHE_BYTES {
+            let mut remaining = total;
+            let mut stmt = conn.prepare(
+                "SELECT dedup_key, cache_relative_path, cache_size_bytes
+                 FROM comment_media_assets
+                 WHERE cache_relative_path IS NOT NULL AND dedup_key != ?1
+                 ORDER BY COALESCE(last_accessed_at, 0) ASC",
+            )?;
+            let candidates: Vec<(String, String, i64)> = stmt
+                .query_map(params![dedup_key], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?
+                .filter_map(|r| r.ok())
+                .collect();
+            drop(stmt);
+
+            for (evict_key, path, sz) in candidates {
+                if remaining <= MAX_CACHE_BYTES {
+                    break;
+                }
+                let _ = conn.execute(
+                    "UPDATE comment_media_assets SET cache_relative_path = NULL, cache_size_bytes = 0 WHERE dedup_key = ?1",
+                    params![evict_key],
+                );
+                remaining -= sz;
+                evicted_paths.push(path);
+            }
+        }
+        Ok(evicted_paths)
     }
 
     // --- Provider Health ---

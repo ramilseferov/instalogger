@@ -1160,4 +1160,15 @@
     <string name="storage_subcat_followers">İzləyici Analitikası</string>
     <string name="storage_subcat_logs">Loqlar &amp; Bildirişlər</string>
     <string name="storage_subcat_exports">Eksport Faylları</string>
+
+    <!-- Comment GIF Cloud Viewer & On-Demand Save -->
+    <string name="comment_gif_badge">GIF</string>
+    <string name="comment_gif_viewer_title">Rəy GIF-i</string>
+    <string name="comment_gif_tap_to_view">GIF-i açmaq üçün toxunun</string>
+    <string name="comment_gif_download">Endir</string>
+    <string name="comment_gif_downloading">Endirilir…</string>
+    <string name="comment_gif_saved">Yükləmələrə saxlandı</string>
+    <string name="comment_gif_save_failed">GIF yüklənmədi və ya saxlanmadı</string>
+    <string name="comment_gif_share">Paylaş</string>
+    <string name="comment_gif_cloud_hint">Buluddan ortaq tək-nüsxə keş ilə açılır. Cihaza yalnız Endir basıldıqda saxlanır.</string>
 </resources>
