@@ -76,11 +76,48 @@ find_binary() {
     fi
 }
 
+is_noexec_dir() {
+    local dir="${1:-$BASE_DIR}"
+    case "$dir" in
+        /storage/*|/sdcard/*|/mnt/sdcard/*|/mnt/runtime/*)
+            return 0
+            ;;
+    esac
+    local probe="$dir/.exec_probe_$$"
+    if printf '#!/bin/sh\nexit 0\n' > "$probe" 2>/dev/null; then
+        chmod +x "$probe" 2>/dev/null || true
+        if "$probe" >/dev/null 2>&1; then
+            rm -f "$probe" 2>/dev/null || true
+            return 1
+        fi
+        rm -f "$probe" 2>/dev/null || true
+    fi
+    return 0
+}
+
 build_web() {
     if [ -d "$BASE_DIR/web" ] && command -v npm >/dev/null 2>&1; then
         echo "[+] Building Web UI..."
         (
-            cd "$BASE_DIR/web"
+            local work_web="$BASE_DIR/web"
+            local staged=0
+            if is_noexec_dir "$BASE_DIR/web"; then
+                work_web="$HOME/.instalogger/web-build"
+                staged=1
+                mkdir -p "$work_web"
+                for item in package.json package-lock.json tsconfig.json tsconfig.node.json vite.config.ts postcss.config.js tailwind.config.js index.html; do
+                    if [ -f "$BASE_DIR/web/$item" ]; then
+                        cp -f "$BASE_DIR/web/$item" "$work_web/$item"
+                    fi
+                done
+                rm -rf "$work_web/src" "$work_web/public"
+                cp -r "$BASE_DIR/web/src" "$work_web/src"
+                if [ -d "$BASE_DIR/web/public" ]; then
+                    cp -r "$BASE_DIR/web/public" "$work_web/public"
+                fi
+            fi
+
+            cd "$work_web"
             if [ ! -x "node_modules/.bin/vite" ] || [ ! -x "node_modules/.bin/tsc" ]; then
                 echo "[*] Installing Web UI dependencies (npm install)..."
                 npm install --no-audit --no-fund || true
@@ -90,16 +127,28 @@ build_web() {
             else
                 npm run build
             fi
+
+            if [ "$staged" -eq 1 ] && [ -d "$work_web/dist" ]; then
+                mkdir -p "$BASE_DIR/web/dist"
+                cp -rf "$work_web/dist/." "$BASE_DIR/web/dist/"
+                echo "[OK] Synced Web UI bundle to $BASE_DIR/web/dist"
+            fi
         ) || echo "[!] Warning: Web UI build failed or skipped; keeping existing web/dist bundle."
     fi
 }
 
 build_backend() {
     if [ -d "$BASE_DIR/backend" ] && command -v cargo >/dev/null 2>&1; then
-        echo "[+] Building Rust backend via cargo build --release..."
-        (cd "$BASE_DIR/backend" && cargo build --release)
-        if [ -f "$BIN_RELEASE" ]; then
-            cp -f "$BIN_RELEASE" "$HOME_BIN.new" && chmod +x "$HOME_BIN.new" && mv -f "$HOME_BIN.new" "$HOME_BIN"
+        local target_dir="${CARGO_TARGET_DIR:-$HOME/.instalogger/cargo-target}"
+        mkdir -p "$target_dir" "$HOME/.instalogger/bin"
+        echo "[+] Building Rust backend via cargo build --release (target-dir: $target_dir)..."
+        (cd "$BASE_DIR/backend" && CARGO_TARGET_DIR="$target_dir" cargo build --release)
+        local built_bin="$target_dir/release/instalogger_backend"
+        if [ ! -f "$built_bin" ] && [ -f "$BIN_RELEASE" ]; then
+            built_bin="$BIN_RELEASE"
+        fi
+        if [ -f "$built_bin" ]; then
+            cp -f "$built_bin" "$HOME_BIN.new" && chmod +x "$HOME_BIN.new" && mv -f "$HOME_BIN.new" "$HOME_BIN"
             echo "[OK] Installed binary to $HOME_BIN"
         fi
     else
