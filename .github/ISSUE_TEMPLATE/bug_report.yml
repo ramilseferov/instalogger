@@ -1,0 +1,64 @@
+name: Bug Report
+description: Report a reproducible defect in the Android app, Rust daemon, Python engine, Web UI, or CLI.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Android App (android/)
+        - Rust Backend Daemon (backend/)
+        - Python Scraping Engine (engine/)
+        - Web Dashboard (web/)
+        - CLI Controller (instalogger / instalogger.ps1)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version or Commit SHA
+      description: Output of `instalogger update --check` or Android app version (e.g., v1.0.49-b50 / 37daba9).
+      placeholder: "v1.0.49-b50"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Device, OS, Android version, Termux/Linux/Windows environment, and session state (authenticated or sessionless).
+      placeholder: "Android 14 / Termux aarch64 / Sessionless"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Exact commands or UI actions that trigger the issue.
+      placeholder: |
+        1. Run `...`
+        2. Open `...`
+        3. Observe error `...`
+    validations:
+      required: true
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Actual vs. Expected Behavior
+      description: State what occurred and what should have occurred.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Diagnostic Logs
+      description: Paste relevant lines from Developer Logs or `instalogger dev-logs`. Do not include session cookies, PINs, or tokens.
+      render: text
+    validations:
+      required: false

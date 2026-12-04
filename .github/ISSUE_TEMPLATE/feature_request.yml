@@ -1,0 +1,34 @@
+name: Feature Request
+description: Propose a technical enhancement or new capability.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Target Component
+      options:
+        - Android App (android/)
+        - Rust Backend Daemon (backend/)
+        - Python Scraping Engine (engine/)
+        - Web Dashboard (web/)
+        - CLI Controller (instalogger / instalogger.ps1)
+        - Cross-Platform (Android + Server)
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: Describe the limitation or operational need.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Specify the expected behavior, API/CLI contract, or UI change.
+    validations:
+      required: true
