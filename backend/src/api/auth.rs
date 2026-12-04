@@ -174,7 +174,17 @@ fn same_origin_ok(headers: &HeaderMap) -> bool {
         && origin_host.as_deref() == headers.get(header::HOST).and_then(|h| h.to_str().ok())
 }
 
+fn has_pin(db: &Database) -> bool {
+    db.get_setting("dashboard_pin_hash")
+        .ok()
+        .flatten()
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
 pub(super) fn authorized(state: &AppState, headers: &HeaderMap) -> bool {
+    if !has_pin(&state.db) {
+        return true;
+    }
     let Ok(mut guard) = sessions(state) else {
         return false;
     };
@@ -207,10 +217,19 @@ pub async fn get_auth_status(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    stored_pin(&state.db)?;
+    let enabled = has_pin(&state.db);
+    let locked = if enabled {
+        !authorized(&state, &headers)
+    } else {
+        false
+    };
     Ok(Json(
-        json!({"status":"ok", "enabled":true, "locked":!authorized(&state,&headers),
-        "timeout_minutes":timeout(&state.db)?}),
+        json!({
+            "status": "ok",
+            "enabled": enabled,
+            "locked": locked,
+            "timeout_minutes": timeout(&state.db)?
+        }),
     ))
 }
 
@@ -224,7 +243,7 @@ fn issue(guard: &mut Sessions, minutes: i64) -> Response {
     );
     guard.failures = 0;
     guard.retry_after = None;
-    let cookie = format!("instalogger_session={token}; Path=/; HttpOnly; Secure; SameSite=Strict");
+    let cookie = format!("instalogger_session={token}; Path=/; HttpOnly; SameSite=Strict");
     (
         [
             (header::SET_COOKIE, cookie),
@@ -243,15 +262,16 @@ pub async fn setup_pin(
     if guard.retry_after.is_some_and(|t| t > Instant::now()) {
         return Err(error(StatusCode::TOO_MANY_REQUESTS, "Try again later"));
     }
-    let stored = stored_pin(&state.db)?;
-    let current = payload.current_pin.as_deref().unwrap_or("").trim();
-    if !verify_stored_pin(&stored, current) {
-        guard.failures += 1;
-        if guard.failures >= 5 {
-            guard.failures = 0;
-            guard.retry_after = Some(Instant::now() + Duration::from_secs(60));
+    if let Ok(stored) = stored_pin(&state.db) {
+        let current = payload.current_pin.as_deref().unwrap_or("").trim();
+        if !verify_stored_pin(&stored, current) {
+            guard.failures += 1;
+            if guard.failures >= 5 {
+                guard.failures = 0;
+                guard.retry_after = Some(Instant::now() + Duration::from_secs(60));
+            }
+            return Err(error(StatusCode::UNAUTHORIZED, "Invalid current PIN"));
         }
-        return Err(error(StatusCode::UNAUTHORIZED, "Invalid current PIN"));
     }
     let pin = payload.pin.trim();
     if !valid_pin(pin) {
@@ -308,7 +328,7 @@ pub async fn lock_dashboard(
     Ok((
         [(
             header::SET_COOKIE,
-            "instalogger_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0",
+            "instalogger_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0",
         )],
         Json(json!({"status":"ok"})),
     ))

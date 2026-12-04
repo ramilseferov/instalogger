@@ -89,8 +89,10 @@ function Start-InstaLogger {
     }
 
     $bin = Get-InstaBinary
-    if (-not $bin) {
-        Write-Host "[!] Binary not found. Compiling Rust backend..." -ForegroundColor Yellow
+    $mainRs = Join-Path $ScriptDir "backend\src\main.rs"
+    $needsBuild = (-not $bin) -or ((Test-Path $mainRs) -and ((Get-Item $mainRs).LastWriteTime -gt (Get-Item $bin).LastWriteTime))
+    if ($needsBuild) {
+        Write-Host "[!] Compiling Rust backend..." -ForegroundColor Yellow
         Push-Location (Join-Path $ScriptDir "backend")
         cargo build --release
         Pop-Location
