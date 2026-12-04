@@ -162,17 +162,10 @@ needs_backend_rebuild() {
     if [ -z "$bin_path" ] || [ ! -f "$bin_path" ]; then
         return 0
     fi
-    for src_file in \
-        "$BASE_DIR/backend/Cargo.toml" \
-        "$BASE_DIR/backend/src/main.rs" \
-        "$BASE_DIR/backend/src/db.rs" \
-        "$BASE_DIR/backend/src/worker.rs" \
-        "$BASE_DIR/backend/src/api/mod.rs" \
-        "$BASE_DIR/backend/src/api/auth.rs" \
-        "$BASE_DIR/backend/src/api/comments.rs" \
-        "$BASE_DIR/backend/src/api/dev_logs.rs" \
-        "$BASE_DIR/backend/src/api/storage.rs" \
-        "$BASE_DIR/backend/src/api/settings.rs"; do
+    if [ -f "$BASE_DIR/backend/Cargo.toml" ] && [ "$BASE_DIR/backend/Cargo.toml" -nt "$bin_path" ]; then
+        return 0
+    fi
+    for src_file in "$BASE_DIR"/backend/src/*.rs "$BASE_DIR"/backend/src/api/*.rs; do
         if [ -f "$src_file" ] && [ "$src_file" -nt "$bin_path" ]; then
             return 0
         fi
@@ -926,8 +919,7 @@ update_project() {
     git pull --ff-only origin main
 
     echo "[+] Rebuilding Web UI and Rust backend..."
-    build_web
-    build_backend
+    "$BASE_DIR/instalogger" build
 
     if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
         echo "[+] Restarting InstaLogger daemon..."
