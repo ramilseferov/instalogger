@@ -523,6 +523,16 @@ impl Database {
         Ok(())
     }
 
+    pub fn add_change_log(
+        &self,
+        target_id: &str,
+        event_type: &str,
+        old_val: &str,
+        new_val: &str,
+    ) -> Result<()> {
+        self.log_change(target_id, event_type, old_val, new_val)
+    }
+
     pub fn get_change_logs(&self, target_id: &str) -> Result<Vec<ChangeLog>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
@@ -1290,7 +1300,7 @@ impl Database {
         })?;
         match rows.next() {
             Some(Ok(item)) => Ok(Some(item)),
-            Some(Err(e)) => Err(e),
+            Some(Err(e)) => Err(e.into()),
             None => Ok(None),
         }
     }
