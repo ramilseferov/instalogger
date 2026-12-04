@@ -39,11 +39,20 @@ async fn main() -> Result<()> {
     instalogger_backend::api::dev_logs::configure(saved_log_max, saved_log_min.as_deref());
 
     if db.get_setting("dashboard_pin_hash")?.unwrap_or_default().is_empty() {
-        let path = std::env::var_os("INSTALOGGER_PIN_FILE").ok_or_else(|| anyhow::anyhow!(
-            "Configure a dashboard PIN before starting: set INSTALOGGER_PIN_FILE to a private file containing 4 to 12 digits"
-        ))?;
-        let pin = std::fs::read_to_string(path)?;
-        instalogger_backend::api::auth::initialize_pin(&db, pin.trim())?;
+        if let Some(pin_env) = std::env::var_os("INSTALOGGER_PIN") {
+            let pin = pin_env.to_string_lossy();
+            if !pin.trim().is_empty() {
+                instalogger_backend::api::auth::initialize_pin(&db, pin.trim())?;
+                info!("Dashboard PIN initialized from INSTALOGGER_PIN.");
+            }
+        } else if let Some(path) = std::env::var_os("INSTALOGGER_PIN_FILE") {
+            if let Ok(pin) = std::fs::read_to_string(path) {
+                if !pin.trim().is_empty() {
+                    instalogger_backend::api::auth::initialize_pin(&db, pin.trim())?;
+                    info!("Dashboard PIN initialized from INSTALOGGER_PIN_FILE.");
+                }
+            }
+        }
     }
 
     let notify = Arc::new(Notifier::new(db.clone()));

@@ -56,7 +56,8 @@ Management Commands (talks to local daemon API; supports INSTALOGGER_TOKEN or IN
   ./instalogger providers [--reset]       Inspect or reset downloader provider health
   ./instalogger backup [--export <file> | --import <file>]
                                           Export or restore full JSON backup
-  ./instalogger update [--check]          Check for GitHub updates or pull, rebuild & restart daemon
+  ./instalogger update [--check|--rebuild] Check for GitHub updates or pull, rebuild & restart daemon
+  ./instalogger build                     Rebuild Web UI and Rust backend binary
   ./instalogger doctor                    Run full environment and runtime diagnostics
 EOF
 }
@@ -75,6 +76,24 @@ find_binary() {
     fi
 }
 
+build_web() {
+    if [ -d "$BASE_DIR/web" ] && command -v npm >/dev/null 2>&1; then
+        echo "[+] Building Web UI..."
+        (
+            cd "$BASE_DIR/web"
+            if [ ! -x "node_modules/.bin/vite" ] || [ ! -x "node_modules/.bin/tsc" ]; then
+                echo "[*] Installing Web UI dependencies (npm install)..."
+                npm install --no-audit --no-fund || true
+            fi
+            if [ -x "node_modules/.bin/vite" ] && [ ! -x "node_modules/.bin/tsc" ]; then
+                ./node_modules/.bin/vite build
+            else
+                npm run build
+            fi
+        ) || echo "[!] Warning: Web UI build failed or skipped; keeping existing web/dist bundle."
+    fi
+}
+
 build_backend() {
     if [ -d "$BASE_DIR/backend" ] && command -v cargo >/dev/null 2>&1; then
         echo "[+] Building Rust backend via cargo build --release..."
@@ -87,6 +106,29 @@ build_backend() {
         echo "[-] Error: Rust/cargo not found and no prebuilt binary exists."
         exit 1
     fi
+}
+
+needs_backend_rebuild() {
+    local bin_path="${1:-}"
+    if [ -z "$bin_path" ] || [ ! -f "$bin_path" ]; then
+        return 0
+    fi
+    for src_file in \
+        "$BASE_DIR/backend/Cargo.toml" \
+        "$BASE_DIR/backend/src/main.rs" \
+        "$BASE_DIR/backend/src/db.rs" \
+        "$BASE_DIR/backend/src/worker.rs" \
+        "$BASE_DIR/backend/src/api/mod.rs" \
+        "$BASE_DIR/backend/src/api/auth.rs" \
+        "$BASE_DIR/backend/src/api/comments.rs" \
+        "$BASE_DIR/backend/src/api/dev_logs.rs" \
+        "$BASE_DIR/backend/src/api/storage.rs" \
+        "$BASE_DIR/backend/src/api/settings.rs"; do
+        if [ -f "$src_file" ] && [ "$src_file" -nt "$bin_path" ]; then
+            return 0
+        fi
+    done
+    return 1
 }
 
 start_daemon() {
@@ -110,6 +152,10 @@ start_daemon() {
             echo "[-] Error: Compiled binary could not be located."
             exit 1
         fi
+    elif command -v cargo >/dev/null 2>&1 && needs_backend_rebuild "$BIN"; then
+        echo "[*] Backend source code is newer than $BIN. Rebuilding Rust backend..."
+        build_backend
+        BIN=$(find_binary)
     fi
 
     if command -v termux-wake-lock >/dev/null 2>&1; then
@@ -777,8 +823,11 @@ PYEOF
 
 update_project() {
     local check_only=0
+    local force_rebuild=0
     if [ "${2:-}" = "--check" ]; then
         check_only=1
+    elif [ "${2:-}" = "--rebuild" ]; then
+        force_rebuild=1
     fi
 
     echo "[*] Checking InstaLogger updates from GitHub (origin/main)..."
@@ -788,16 +837,34 @@ update_project() {
         exit 1
     }
 
-    local local_sha remote_sha behind_count
+    local local_sha remote_sha behind_count cur_bin
     local_sha=$(git rev-parse --short HEAD)
     remote_sha=$(git rev-parse --short origin/main)
     behind_count=$(git rev-list --count HEAD..origin/main)
+    cur_bin=$(find_binary)
 
     echo "[*] Local HEAD   : $local_sha"
     echo "[*] origin/main  : $remote_sha ($behind_count commit(s) behind)"
 
     if [ "$behind_count" -eq 0 ]; then
-        echo "[OK] Local repository is already up to date."
+        if [ "$check_only" -eq 1 ]; then
+            echo "[OK] Local repository is already up to date."
+            return 0
+        fi
+        if [ "$force_rebuild" -eq 1 ] || needs_backend_rebuild "$cur_bin" || [ ! -f "$BASE_DIR/web/dist/index.html" ]; then
+            echo "[*] Repository is at latest commit, completing pending Web UI / Rust backend build..."
+            build_web
+            build_backend
+            if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+                echo "[+] Restarting InstaLogger daemon..."
+                stop_daemon
+                sleep 1
+                start_daemon
+            fi
+            echo "[OK] Build synchronized with $local_sha."
+            return 0
+        fi
+        echo "[OK] Local repository and binary are already up to date."
         return 0
     fi
 
@@ -810,9 +877,7 @@ update_project() {
     git pull --ff-only origin main
 
     echo "[+] Rebuilding Web UI and Rust backend..."
-    if [ -d "$BASE_DIR/web" ] && command -v npm >/dev/null 2>&1; then
-        (cd "$BASE_DIR/web" && npm run build)
-    fi
+    build_web
     build_backend
 
     if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
@@ -844,6 +909,10 @@ case "${1:-}" in
         ;;
     update)
         update_project "$@"
+        ;;
+    build)
+        build_web
+        build_backend
         ;;
     targets|add|remove|check|sync|followers|pool|comments|reposts|downloads|notifications|dev-logs|storage|settings|providers|backup|doctor)
         cli_python "$@"
