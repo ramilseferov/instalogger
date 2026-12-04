@@ -11,7 +11,8 @@ import androidx.room.PrimaryKey
         Index(value = ["username"]),
         Index(value = ["postId", "parentCommentId"]),
         Index(value = ["username", "isDeleted"]),
-        Index(value = ["authorUsername"])
+        Index(value = ["authorUsername"]),
+        Index(value = ["mediaAttachmentKey"])
     ]
 )
 data class PostCommentEntity(
@@ -40,5 +41,12 @@ data class PostCommentEntity(
     val isPinned: Boolean = false,
     val replyToUsername: String? = null,
     val threadDepth: Int = 0,
-    val rawMetadataJson: String? = null
+    val rawMetadataJson: String? = null,
+    val mediaAttachmentKey: String? = null,
+    val mediaAttachmentType: String? = null,
+    val mediaAttachmentUrl: String? = null,
+    val mediaPreviewUrl: String? = null,
+    val mediaWidth: Int = 0,
+    val mediaHeight: Int = 0,
+    val mediaTitle: String? = null
 )

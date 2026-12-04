@@ -116,6 +116,9 @@ class CommentsAnalyzerState {
     var exportIncludeDeleted by mutableStateOf(true)
     var exportIncludeRawMetadata by mutableStateOf(true)
     var isExporting by mutableStateOf(false)
+
+    // Inline comment GIF viewer state
+    var activeGifComment by mutableStateOf<PostCommentEntity?>(null)
 }
 
 @Composable
@@ -227,6 +230,7 @@ fun LazyListScope.commentsAnalyzerTabItems(
                                 ?: run { state.postIdFilter = postId }
                         },
                         onCopyText = onCopyCommentText,
+                        onOpenGif = { c -> state.activeGifComment = c },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)
                     )
                 }
@@ -973,6 +977,7 @@ private fun AnalyzerCommentThreadCard(
     onTrackAuthor: (String) -> Unit,
     onPostBadgeClick: (String) -> Unit,
     onCopyText: (PostCommentEntity) -> Unit,
+    onOpenGif: (PostCommentEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isDeletedRoot = node.comment.isDeleted
@@ -1061,7 +1066,8 @@ private fun AnalyzerCommentThreadCard(
                 isReply = false,
                 onAuthorClick = onAuthorClick,
                 onTrackAuthor = onTrackAuthor,
-                onCopyText = onCopyText
+                onCopyText = onCopyText,
+                onOpenGif = onOpenGif
             )
 
             if (node.replies.isNotEmpty() || node.totalReplyCount > 0) {
@@ -1151,7 +1157,8 @@ private fun AnalyzerCommentThreadCard(
                                 isReply = true,
                                 onAuthorClick = onAuthorClick,
                                 onTrackAuthor = onTrackAuthor,
-                                onCopyText = onCopyText
+                                onCopyText = onCopyText,
+                                onOpenGif = onOpenGif
                             )
                         }
                     }
@@ -1169,7 +1176,8 @@ private fun AnalyzerCommentItemRow(
     isReply: Boolean,
     onAuthorClick: (String) -> Unit,
     onTrackAuthor: (String) -> Unit,
-    onCopyText: (PostCommentEntity) -> Unit
+    onCopyText: (PostCommentEntity) -> Unit,
+    onOpenGif: (PostCommentEntity) -> Unit
 ) {
     val dateFormat = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()) }
     val shortDateFormat = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
@@ -1343,17 +1351,27 @@ private fun AnalyzerCommentItemRow(
             val highlighted = remember(comment.text, searchQuery) {
                 highlightTextQuery(comment.text, searchQuery, AccentBlue)
             }
-            Text(
-                text = highlighted,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (comment.isDeleted) {
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.80f)
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-                textDecoration = if (comment.isDeleted) TextDecoration.None else TextDecoration.None,
-                lineHeight = 18.sp
-            )
+            if (comment.text.isNotBlank()) {
+                Text(
+                    text = highlighted,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (comment.isDeleted) {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.80f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    textDecoration = if (comment.isDeleted) TextDecoration.None else TextDecoration.None,
+                    lineHeight = 18.sp
+                )
+            }
+
+            if (!comment.mediaAttachmentUrl.isNullOrBlank() || !comment.mediaPreviewUrl.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                CommentInlineGifCard(
+                    comment = comment,
+                    onOpenGif = onOpenGif
+                )
+            }
 
             Spacer(modifier = Modifier.height(4.dp))
             Row(
@@ -1366,9 +1384,9 @@ private fun AnalyzerCommentItemRow(
                     fontSize = 10.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
                 )
-                if (comment.hasGifOrMedia) {
+                if (comment.hasGifOrMedia && comment.mediaAttachmentUrl.isNullOrBlank() && comment.mediaPreviewUrl.isNullOrBlank()) {
                     Text(
-                        text = "GIF",
+                        text = stringResource(R.string.comment_gif_badge),
                         style = MaterialTheme.typography.labelSmall,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,

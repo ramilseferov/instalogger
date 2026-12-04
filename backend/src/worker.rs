@@ -51,6 +51,20 @@ pub struct FetchedComment {
     pub created_at: String,
     #[serde(default = "default_complete")]
     pub collection_status: String,
+    #[serde(default)]
+    pub media_key: Option<String>,
+    #[serde(default)]
+    pub media_type: Option<String>,
+    #[serde(default)]
+    pub media_url: Option<String>,
+    #[serde(default)]
+    pub media_preview_url: Option<String>,
+    #[serde(default)]
+    pub media_width: i64,
+    #[serde(default)]
+    pub media_height: i64,
+    #[serde(default)]
+    pub media_title: Option<String>,
 }
 
 fn default_complete() -> String {

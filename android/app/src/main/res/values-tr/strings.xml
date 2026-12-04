@@ -1160,4 +1160,15 @@
     <string name="storage_subcat_followers">Takipçi Analitiği</string>
     <string name="storage_subcat_logs">Kayıtlar &amp; Bildirimler</string>
     <string name="storage_subcat_exports">Dışa Aktarım Dosyaları</string>
+
+    <!-- Comment GIF Cloud Viewer & On-Demand Save -->
+    <string name="comment_gif_badge">GIF</string>
+    <string name="comment_gif_viewer_title">Yorum GIF\'i</string>
+    <string name="comment_gif_tap_to_view">GIF\'i açmak için dokunun</string>
+    <string name="comment_gif_download">İndir</string>
+    <string name="comment_gif_downloading">İndiriliyor…</string>
+    <string name="comment_gif_saved">İndirilenlere kaydedildi</string>
+    <string name="comment_gif_save_failed">GIF yüklenemedi veya kaydedilemedi</string>
+    <string name="comment_gif_share">Paylaş</string>
+    <string name="comment_gif_cloud_hint">Buluttan ortak tek kopya önbellek ile açılır. Yalnızca İndir dediğinizde cihaza kaydedilir.</string>
 </resources>

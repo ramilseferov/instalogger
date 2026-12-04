@@ -10,11 +10,14 @@ import com.instalogger.app.engine.media.ExtractedPostMetadata
 import com.instalogger.app.util.AppLogger
 import com.instalogger.app.util.cleanDisplayText
 import kotlinx.coroutines.runBlocking
+import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.net.URI
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -110,7 +113,14 @@ data class InstagramCommentItem(
     val hasGifOrMedia: Boolean = false,
     val isPinned: Boolean = false,
     val replyToUsername: String? = null,
-    val rawMetadataJson: String? = null
+    val rawMetadataJson: String? = null,
+    val mediaAttachmentKey: String? = null,
+    val mediaAttachmentType: String? = null,
+    val mediaAttachmentUrl: String? = null,
+    val mediaPreviewUrl: String? = null,
+    val mediaWidth: Int = 0,
+    val mediaHeight: Int = 0,
+    val mediaTitle: String? = null
 )
 
 data class CommentFetchResult(
@@ -128,6 +138,8 @@ class InstagramEngine(private val context: Context? = null) {
     private val guestCookieLock = Any()
     @Volatile
     private var cachedGuestCookies: String? = null
+    @Volatile
+    private var cachedGuestLsd: String? = null
     @Volatile
     private var guestCookiesFetchedAt: Long = 0L
 
@@ -245,6 +257,21 @@ class InstagramEngine(private val context: Context? = null) {
                             }
                         }
                     }
+                    val lsdPatterns = listOf(
+                        Pattern.compile("\"LSD\"\\s*,\\s*\\[\\]\\s*,\\s*\\{\"token\"\\s*:\\s*\"([^\"]+)\""),
+                        Pattern.compile("\"lsd\"\\s*:\\s*\"([^\"]+)\""),
+                        Pattern.compile("name=\"lsd\"\\s+value=\"([^\"]+)\"")
+                    )
+                    for (pat in lsdPatterns) {
+                        val m = pat.matcher(html)
+                        if (m.find()) {
+                            val tok = m.group(1)?.trim()
+                            if (!tok.isNullOrBlank()) {
+                                cachedGuestLsd = tok
+                                break
+                            }
+                        }
+                    }
                     val joined = cookieMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
                     if (joined.isNotBlank()) {
                         cachedGuestCookies = joined
@@ -257,6 +284,11 @@ class InstagramEngine(private val context: Context? = null) {
                 null
             }
         }
+    }
+
+    private fun getOrFetchGuestSession(): Pair<String?, String?> {
+        val cookies = getOrFetchGuestCookies()
+        return cookies to cachedGuestLsd
     }
 
     fun fetchProfile(username: String, cookieString: String?): Result<InstagramProfileSnapshot> {
@@ -1604,12 +1636,17 @@ class InstagramEngine(private val context: Context? = null) {
                     if (hasSession) {
                         applyAuthenticatedApiHeaders(reqBuilder, cookieString!!, referer, ua)
                     } else {
-                        reqBuilder
-                            .header("User-Agent", ua)
-                            .header("X-IG-App-ID", APP_ID)
-                            .header("X-Requested-With", "XMLHttpRequest")
-                            .header("Referer", referer)
-                            .header("Accept", "*/*")
+                        val guestCookie = getOrFetchGuestCookies()
+                        if (!guestCookie.isNullOrBlank()) {
+                            applyAuthenticatedApiHeaders(reqBuilder, guestCookie, referer, ua)
+                        } else {
+                            reqBuilder
+                                .header("User-Agent", ua)
+                                .header("X-IG-App-ID", APP_ID)
+                                .header("X-Requested-With", "XMLHttpRequest")
+                                .header("Referer", referer)
+                                .header("Accept", "*/*")
+                        }
                     }
 
                     clientWithRedirects.newCall(reqBuilder.build()).execute().use { resp ->
@@ -1934,8 +1971,8 @@ class InstagramEngine(private val context: Context? = null) {
                     )
                 }
                 if (wvResult.items.isNotEmpty()) {
-                    AppLogger.i(TAG, "fetchActiveUserStories(@$cleanUser) Tier2-WebView OK (${wvResult.items.size} items)")
-                    return StoryFeedResult(wvResult.items, authoritative = true)
+                    AppLogger.i(TAG, "fetchActiveUserStories(@$cleanUser) Tier2-WebView OK (${wvResult.items.size} items, auth=${wvResult.authoritative})")
+                    return StoryFeedResult(wvResult.items, authoritative = wvResult.authoritative)
                 }
                 if (wvResult.authoritative) {
                     AppLogger.i(TAG, "fetchActiveUserStories(@$cleanUser) Tier2-WebView confirmed 0 active stories")
@@ -1946,7 +1983,7 @@ class InstagramEngine(private val context: Context? = null) {
             }
         }
 
-        // Tier 3: Desktop SSR on /stories/<username>/
+        // Tier 3: Desktop SSR on /stories/<username>/ (non-authoritative: SSR can embed partial slides)
         try {
             val ssrUrl = "https://www.instagram.com/stories/$cleanUser/"
             val reqBuilder = Request.Builder()
@@ -1958,8 +1995,9 @@ class InstagramEngine(private val context: Context? = null) {
                 .header("Sec-Fetch-Mode", "navigate")
                 .header("Sec-Fetch-Site", "none")
 
-            if (hasSession) {
-                reqBuilder.header("Cookie", cookieString!!)
+            val effectiveSsrCookie = cookieString?.takeIf { it.isNotBlank() } ?: getOrFetchGuestCookies()
+            if (!effectiveSsrCookie.isNullOrBlank()) {
+                reqBuilder.header("Cookie", effectiveSsrCookie)
             }
 
             val html = clientWithRedirects.newCall(reqBuilder.build()).execute().use { resp ->
@@ -1967,7 +2005,7 @@ class InstagramEngine(private val context: Context? = null) {
             }
             if (html.isNotBlank()) {
                 val parsed = parseHighlightStoriesFromSsrHtml(html, virtualHighlightId)
-                if (parsed.isNotEmpty()) return StoryFeedResult(parsed, authoritative = true)
+                if (parsed.isNotEmpty()) return StoryFeedResult(parsed, authoritative = false)
             }
         } catch (e: Exception) {
             Log.w(TAG, "Desktop SSR active stories failed for @$cleanUser: ${e.message}")
@@ -3687,6 +3725,7 @@ class InstagramEngine(private val context: Context? = null) {
         val byId = LinkedHashMap<String, InstagramCommentItem>()
         var sawRateLimit = false
         var wasTruncated = false
+        var sawExplicitEnd = false
         var source = "none"
 
         suspend fun mergeBatch(items: List<InstagramCommentItem>) {
@@ -3700,20 +3739,31 @@ class InstagramEngine(private val context: Context? = null) {
                 if (prev == null) {
                     byId[item.id] = item
                     fresh.add(item)
-                } else if (
-                    item.likeCount > prev.likeCount ||
-                    item.replyCount > prev.replyCount ||
-                    (prev.parentCommentId == null && item.parentCommentId != null)
-                ) {
-                    val merged = prev.copy(
-                        parentCommentId = prev.parentCommentId ?: item.parentCommentId,
-                        likeCount = maxOf(prev.likeCount, item.likeCount),
-                        replyCount = maxOf(prev.replyCount, item.replyCount),
-                        authorAvatarUrl = prev.authorAvatarUrl ?: item.authorAvatarUrl,
-                        isAuthorVerified = prev.isAuthorVerified || item.isAuthorVerified
-                    )
-                    byId[item.id] = merged
-                    fresh.add(merged)
+                } else {
+                    val needsUpdate = item.likeCount > prev.likeCount ||
+                        item.replyCount > prev.replyCount ||
+                        (prev.parentCommentId == null && item.parentCommentId != null) ||
+                        (prev.mediaAttachmentUrl.isNullOrBlank() && !item.mediaAttachmentUrl.isNullOrBlank()) ||
+                        (prev.mediaAttachmentKey.isNullOrBlank() && !item.mediaAttachmentKey.isNullOrBlank())
+                    if (needsUpdate) {
+                        val merged = prev.copy(
+                            parentCommentId = prev.parentCommentId ?: item.parentCommentId,
+                            likeCount = maxOf(prev.likeCount, item.likeCount),
+                            replyCount = maxOf(prev.replyCount, item.replyCount),
+                            authorAvatarUrl = prev.authorAvatarUrl ?: item.authorAvatarUrl,
+                            isAuthorVerified = prev.isAuthorVerified || item.isAuthorVerified,
+                            hasGifOrMedia = prev.hasGifOrMedia || item.hasGifOrMedia,
+                            mediaAttachmentKey = prev.mediaAttachmentKey ?: item.mediaAttachmentKey,
+                            mediaAttachmentType = prev.mediaAttachmentType ?: item.mediaAttachmentType,
+                            mediaAttachmentUrl = prev.mediaAttachmentUrl ?: item.mediaAttachmentUrl,
+                            mediaPreviewUrl = prev.mediaPreviewUrl ?: item.mediaPreviewUrl,
+                            mediaWidth = if (prev.mediaWidth > 0) prev.mediaWidth else item.mediaWidth,
+                            mediaHeight = if (prev.mediaHeight > 0) prev.mediaHeight else item.mediaHeight,
+                            mediaTitle = prev.mediaTitle ?: item.mediaTitle
+                        )
+                        byId[item.id] = merged
+                        fresh.add(merged)
+                    }
                 }
             }
             if (fresh.isNotEmpty()) {
@@ -3721,13 +3771,16 @@ class InstagramEngine(private val context: Context? = null) {
             }
         }
 
-        AppLogger.i(TAG, "fetchPostComments($cleanCode, mediaId=$mediaId) start (hasSession=$hasSession, max=$maxComments)")
+        val (guestCookies, guestLsd) = if (!hasSession) getOrFetchGuestSession() else (null to null)
+        val effectiveApiCookie = if (hasSession) cookieString!! else guestCookies
 
-        // Tier 1: Authenticated v1 REST Comments + Child Replies pagination
-        if (hasSession && !mediaId.isNullOrBlank()) {
+        AppLogger.i(TAG, "fetchPostComments($cleanCode, mediaId=$mediaId) start (hasSession=$hasSession, hasGuest=${!guestCookies.isNullOrBlank()}, max=$maxComments)")
+
+        // Tier 1: v1 REST Comments + Child Replies pagination (runs authenticated AND with guest cookies when sessionless)
+        if (!effectiveApiCookie.isNullOrBlank() && !mediaId.isNullOrBlank()) {
             var nextMinId: String? = null
             var page = 0
-            val maxPages = ((maxComments + 19) / 20).coerceIn(1, 35)
+            val maxPages = if (hasSession) ((maxComments + 19) / 20).coerceIn(1, 35) else ((maxComments + 19) / 20).coerceIn(1, 8)
             val parentsNeedingReplies = mutableListOf<InstagramCommentItem>()
 
             while (page < maxPages && byId.size < maxComments) {
@@ -3739,7 +3792,7 @@ class InstagramEngine(private val context: Context? = null) {
                 try {
                     val req = applyAuthenticatedApiHeaders(
                         builder = Request.Builder().url(url),
-                        cookieString = cookieString!!,
+                        cookieString = effectiveApiCookie,
                         referer = "https://www.instagram.com/p/$cleanCode/"
                     )
                     var shouldStop = false
@@ -3766,6 +3819,9 @@ class InstagramEngine(private val context: Context? = null) {
                         val root = gson.fromJson(body, JsonObject::class.java)
                         val arr = root?.getAsJsonArray("comments")
                         if (arr == null || arr.size() == 0) {
+                            if (root?.get("status")?.takeIf { !it.isJsonNull }?.asString == "ok") {
+                                sawExplicitEnd = true
+                            }
                             shouldStop = true
                             return@use
                         }
@@ -3781,7 +3837,7 @@ class InstagramEngine(private val context: Context? = null) {
                             }
                         }
                         if (pageBatch.isNotEmpty()) {
-                            source = "rest_v1"
+                            source = if (hasSession) "rest_v1" else "guest_rest_v1"
                             runBlocking { mergeBatch(pageBatch) }
                         }
                         val hasMore = root.get("has_more_comments")?.takeIf { !it.isJsonNull }?.asBoolean
@@ -3790,6 +3846,7 @@ class InstagramEngine(private val context: Context? = null) {
                         val cursor = root.get("next_min_id")?.takeIf { !it.isJsonNull }?.asString
                             ?: root.get("next_max_id")?.takeIf { !it.isJsonNull }?.asString
                         if (!hasMore || cursor.isNullOrBlank()) {
+                            sawExplicitEnd = true
                             shouldStop = true
                         } else {
                             nextMinId = cursor
@@ -3823,7 +3880,7 @@ class InstagramEngine(private val context: Context? = null) {
                     try {
                         val req = applyAuthenticatedApiHeaders(
                             builder = Request.Builder().url(childUrl),
-                            cookieString = cookieString!!,
+                            cookieString = effectiveApiCookie,
                             referer = "https://www.instagram.com/p/$cleanCode/"
                         )
                         var stopChildren = false
@@ -3876,6 +3933,243 @@ class InstagramEngine(private val context: Context? = null) {
             }
         }
 
+        // Tier 2A: Sessionless / Public Polaris GraphQL POST (/graphql/query with X-FB-LSD + doc_id)
+        if (byId.isEmpty() && !guestLsd.isNullOrBlank()) {
+            val docQueries = buildList {
+                add("8845758582119845" to """{"shortcode":"$cleanCode","fetch_tagged_user_count":null,"hoisted_comment_id":null,"hoisted_reply_id":null}""")
+                if (!mediaId.isNullOrBlank()) {
+                    add("7666785636679494" to """{"media_id":"$mediaId","first":${minOf(50, maxComments)},"sort_order":"popular"}""")
+                    add("7845112025596672" to """{"media_id":"$mediaId","first":${minOf(50, maxComments)}}""")
+                }
+            }
+            for ((docId, varsJson) in docQueries) {
+                if (byId.isNotEmpty()) break
+                try {
+                    val formBody = FormBody.Builder()
+                        .add("av", "0")
+                        .add("lsd", guestLsd)
+                        .add("doc_id", docId)
+                        .add("variables", varsJson)
+                        .build()
+                    val reqBuilder = Request.Builder()
+                        .url("https://www.instagram.com/graphql/query")
+                        .post(formBody)
+                        .header("X-FB-LSD", guestLsd)
+                    if (!effectiveApiCookie.isNullOrBlank()) {
+                        applyAuthenticatedApiHeaders(reqBuilder, effectiveApiCookie, "https://www.instagram.com/p/$cleanCode/")
+                    } else {
+                        reqBuilder
+                            .header("User-Agent", DESKTOP_CHROME_UA)
+                            .header("X-IG-App-ID", APP_ID)
+                            .header("X-ASBD-ID", ASBD_ID)
+                            .header("Origin", "https://www.instagram.com")
+                            .header("Referer", "https://www.instagram.com/p/$cleanCode/")
+                    }
+                    clientWithRedirects.newCall(reqBuilder.build()).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val body = resp.body?.string()?.trimStart().orEmpty()
+                            if (body.startsWith("{")) {
+                                val parsed = parseCommentsFromGenericJson(body)
+                                if (parsed.isNotEmpty()) {
+                                    source = "graphql_post"
+                                    runBlocking { mergeBatch(parsed) }
+                                }
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    AppLogger.d(TAG, "fetchPostComments($cleanCode) Tier2A-GraphQL POST($docId) skipped: ${e.message}")
+                }
+            }
+        }
+
+        // Tier 2B: Paginated Public GraphQL GET (query_hash + child replies query_hash)
+        if (byId.isEmpty()) {
+            val gqlHashes = listOf(
+                "bc3296d1ce80a24b1b6e40b1e72903f5",
+                "9f8827793ef34641b2fb195d4d41151c",
+                "2b0673e0dc4580674a88d426fe00ea90"
+            )
+            for (qHash in gqlHashes) {
+                if (byId.isNotEmpty()) break
+                var afterCursor: String? = null
+                val gqlParentsNeedingReplies = mutableListOf<String>()
+                var gqlPage = 0
+                while (gqlPage < 8 && byId.size < maxComments) {
+                    gqlPage++
+                    val varsObj = JsonObject().apply {
+                        addProperty("shortcode", cleanCode)
+                        addProperty("first", minOf(50, maxComments))
+                        if (!afterCursor.isNullOrBlank()) addProperty("after", afterCursor)
+                    }
+                    val gqlUrl = "https://www.instagram.com/graphql/query/?query_hash=$qHash&variables=${URLEncoder.encode(varsObj.toString(), "UTF-8")}"
+                    try {
+                        val reqBuilder = Request.Builder().url(gqlUrl)
+                        if (!effectiveApiCookie.isNullOrBlank()) {
+                            applyAuthenticatedApiHeaders(reqBuilder, effectiveApiCookie, "https://www.instagram.com/p/$cleanCode/")
+                        } else {
+                            reqBuilder
+                                .header("User-Agent", DESKTOP_CHROME_UA)
+                                .header("X-IG-App-ID", APP_ID)
+                                .header("Referer", "https://www.instagram.com/p/$cleanCode/")
+                                .header("Accept", "*/*")
+                        }
+                        if (!guestLsd.isNullOrBlank()) reqBuilder.header("X-FB-LSD", guestLsd)
+                        var stopGql = false
+                        clientWithRedirects.newCall(reqBuilder.build()).execute().use { resp ->
+                            if (resp.code == 429) {
+                                sawRateLimit = true
+                                stopGql = true
+                                return@use
+                            }
+                            if (!resp.isSuccessful) {
+                                stopGql = true
+                                return@use
+                            }
+                            val body = resp.body?.string()?.trimStart().orEmpty()
+                            if (!body.startsWith("{")) {
+                                stopGql = true
+                                return@use
+                            }
+                            val root = gson.fromJson(body, JsonObject::class.java)
+                            val sm = root?.getAsJsonObject("data")?.getAsJsonObject("shortcode_media")
+                            val conn = sm?.getAsJsonObject("edge_media_to_parent_comment")
+                                ?: sm?.getAsJsonObject("edge_media_to_comment")
+                            val edges = conn?.getAsJsonArray("edges")
+                            if (edges == null || edges.size() == 0) {
+                                val fallbackParsed = parseCommentsFromGenericJson(body)
+                                if (fallbackParsed.isNotEmpty()) {
+                                    source = "graphql_get"
+                                    runBlocking { mergeBatch(fallbackParsed) }
+                                }
+                                stopGql = true
+                                return@use
+                            }
+                            val pageBatch = mutableListOf<InstagramCommentItem>()
+                            for (edgeEl in edges) {
+                                val node = edgeEl.asJsonObject?.getAsJsonObject("node") ?: continue
+                                val parsed = parseCommentNode(node, fallbackParentId = null) ?: continue
+                                pageBatch.add(parsed)
+                                val inlineChildren = parseInlineChildComments(node, parsed.id)
+                                pageBatch.addAll(inlineChildren)
+                                if (parsed.replyCount > inlineChildren.size) {
+                                    gqlParentsNeedingReplies.add(parsed.id)
+                                }
+                            }
+                            if (pageBatch.isNotEmpty()) {
+                                source = "graphql_get"
+                                runBlocking { mergeBatch(pageBatch) }
+                            }
+                            val pageInfo = conn.getAsJsonObject("page_info")
+                            val hasNext = pageInfo?.get("has_next_page")?.takeIf { !it.isJsonNull }?.asBoolean ?: false
+                            val endCursor = pageInfo?.get("end_cursor")?.takeIf { !it.isJsonNull }?.asString
+                            if (!hasNext || endCursor.isNullOrBlank()) {
+                                sawExplicitEnd = true
+                                stopGql = true
+                            } else {
+                                afterCursor = endCursor
+                            }
+                        }
+                        if (stopGql) break
+                        if (pageDelayMs > 0L) kotlinx.coroutines.delay(pageDelayMs)
+                    } catch (e: Exception) {
+                        AppLogger.d(TAG, "fetchPostComments($cleanCode) Tier2B-GraphQL GET($qHash) error: ${e.message}")
+                        break
+                    }
+                }
+
+                // Fetch missing threaded child replies via GraphQL child query_hash
+                for (parentCid in gqlParentsNeedingReplies.take(15)) {
+                    if (byId.size >= maxComments || sawRateLimit) break
+                    try {
+                        val cVars = """{"comment_id":"$parentCid","first":24}"""
+                        val cUrl = "https://www.instagram.com/graphql/query/?query_hash=51fdd02b67508306ad4484ff574a0b62&variables=${URLEncoder.encode(cVars, "UTF-8")}"
+                        val reqBuilder = Request.Builder().url(cUrl)
+                        if (!effectiveApiCookie.isNullOrBlank()) {
+                            applyAuthenticatedApiHeaders(reqBuilder, effectiveApiCookie, "https://www.instagram.com/p/$cleanCode/")
+                        } else {
+                            reqBuilder.header("User-Agent", DESKTOP_CHROME_UA).header("X-IG-App-ID", APP_ID)
+                        }
+                        clientWithRedirects.newCall(reqBuilder.build()).execute().use { resp ->
+                            if (resp.isSuccessful) {
+                                val body = resp.body?.string()?.trimStart().orEmpty()
+                                if (body.startsWith("{")) {
+                                    val cEdges = gson.fromJson(body, JsonObject::class.java)
+                                        ?.getAsJsonObject("data")
+                                        ?.getAsJsonObject("comment")
+                                        ?.getAsJsonObject("edge_threaded_comments")
+                                        ?.getAsJsonArray("edges")
+                                    val replies = mutableListOf<InstagramCommentItem>()
+                                    cEdges?.forEach { ce ->
+                                        ce.asJsonObject?.getAsJsonObject("node")?.let {
+                                            parseCommentNode(it, fallbackParentId = parentCid)?.let(replies::add)
+                                        }
+                                    }
+                                    if (replies.isNotEmpty()) runBlocking { mergeBatch(replies) }
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+
+        // Tier 3A: Public JSON /p/<code>/?__a=1&__d=dis
+        if (byId.isEmpty()) {
+            try {
+                val reqBuilder = Request.Builder().url("https://www.instagram.com/p/$cleanCode/?__a=1&__d=dis")
+                if (!effectiveApiCookie.isNullOrBlank()) {
+                    applyAuthenticatedApiHeaders(reqBuilder, effectiveApiCookie, "https://www.instagram.com/p/$cleanCode/")
+                } else {
+                    reqBuilder
+                        .header("User-Agent", DESKTOP_CHROME_UA)
+                        .header("X-IG-App-ID", APP_ID)
+                        .header("Accept", "*/*")
+                }
+                clientWithRedirects.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string()?.trimStart().orEmpty()
+                        if (body.startsWith("{")) {
+                            val parsed = parseCommentsFromGenericJson(body)
+                            if (parsed.isNotEmpty()) {
+                                source = "public_json"
+                                runBlocking { mergeBatch(parsed) }
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                AppLogger.d(TAG, "fetchPostComments($cleanCode) Tier3A ?__a=1 error: ${e.message}")
+            }
+        }
+
+        // Tier 3B: Public Embed Captioned (/p/<code>/embed/captioned/)
+        if (byId.isEmpty()) {
+            try {
+                val req = Request.Builder()
+                    .url("https://www.instagram.com/p/$cleanCode/embed/captioned/")
+                    .header("User-Agent", DESKTOP_CHROME_UA)
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .apply { if (!effectiveApiCookie.isNullOrBlank()) header("Cookie", effectiveApiCookie) }
+                    .build()
+                val html = clientWithRedirects.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+                }
+                if (html.isNotBlank()) {
+                    val embedComments = parseCommentsFromEmbedHtml(html)
+                    if (embedComments.isNotEmpty()) {
+                        source = "embed_captioned"
+                        mergeBatch(embedComments)
+                    }
+                }
+            } catch (e: Exception) {
+                AppLogger.d(TAG, "fetchPostComments($cleanCode) Tier3B embed error: ${e.message}")
+            }
+        }
+
+        // Tier 3C: Desktop SSR HTML (/p/<code>/) with guest cookies
         if (byId.isEmpty() && !(hasSession && System.currentTimeMillis() < anonymousSsrRleUntilMs)) {
             try {
                 val req = Request.Builder()
@@ -3883,6 +4177,7 @@ class InstagramEngine(private val context: Context? = null) {
                     .header("User-Agent", DESKTOP_CHROME_UA)
                     .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                     .header("Accept-Language", "en-US,en;q=0.9")
+                    .apply { if (!effectiveApiCookie.isNullOrBlank()) header("Cookie", effectiveApiCookie) }
                     .build()
                 val html = clientWithRedirects.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
@@ -3895,13 +4190,13 @@ class InstagramEngine(private val context: Context? = null) {
                     }
                 }
             } catch (e: Exception) {
-                AppLogger.w(TAG, "fetchPostComments($cleanCode) Tier2-SSR error: ${e.message}")
+                AppLogger.w(TAG, "fetchPostComments($cleanCode) Tier3C-SSR error: ${e.message}")
             }
         }
 
-        // Tier 3: Headless Chromium WebView Comment & Reply Interceptor
+        // Tier 4: Headless Chromium WebView Comment & Reply Interceptor (uses Desktop UA when sessionless)
         val needWebViewFallback = byId.isEmpty() ||
-            (reportedTotalCount > 0 && byId.size < minOf(reportedTotalCount, maxComments) && source != "rest_v1")
+            (reportedTotalCount > 0 && byId.size < minOf(reportedTotalCount, maxComments) && source != "rest_v1" && source != "graphql_get")
         if (needWebViewFallback && headlessScraper != null) {
             try {
                 val wvComments = headlessScraper.scrapePostComments(
@@ -3916,15 +4211,15 @@ class InstagramEngine(private val context: Context? = null) {
                     mergeBatch(wvComments)
                 }
             } catch (e: Exception) {
-                AppLogger.w(TAG, "fetchPostComments($cleanCode) Tier3-WebView error: ${e.message}")
+                AppLogger.w(TAG, "fetchPostComments($cleanCode) Tier4-WebView error: ${e.message}")
             }
         }
 
         val finalList = byId.values.toList()
         val isPartial = sawRateLimit ||
             wasTruncated ||
-            !hasSession ||
-            (reportedTotalCount > 0 && finalList.size < reportedTotalCount)
+            (reportedTotalCount > 0 && finalList.size < reportedTotalCount) ||
+            (!hasSession && !sawExplicitEnd && finalList.isEmpty())
         val status = if (isPartial) "partial" else "complete"
 
         AppLogger.i(TAG, "fetchPostComments($cleanCode) DONE: ${finalList.size} comments (status=$status, source=$source)")
@@ -3937,11 +4232,8 @@ class InstagramEngine(private val context: Context? = null) {
         )
     }
 
-    internal fun parseCommentsFromSsrHtml(html: String): List<InstagramCommentItem> {
+    internal fun parseCommentsFromGenericJson(jsonBody: String): List<InstagramCommentItem> {
         val out = LinkedHashMap<String, InstagramCommentItem>()
-        val scriptPattern = Pattern.compile("<script[^>]*type=\"application/json\"[^>]*>(.*?)</script>", Pattern.DOTALL)
-        val matcher = scriptPattern.matcher(html)
-
         fun collect(node: JsonObject, fallbackParentId: String?) {
             val parsed = parseCommentNode(node, fallbackParentId) ?: return
             out.putIfAbsent(parsed.id, parsed)
@@ -3949,24 +4241,27 @@ class InstagramEngine(private val context: Context? = null) {
                 out.putIfAbsent(child.id, child)
             }
         }
-
         fun walk(elem: JsonElement?) {
-            if (elem == null) return
+            if (elem == null || elem.isJsonNull) return
             when {
                 elem.isJsonObject -> {
                     val obj = elem.asJsonObject
                     val connKeys = listOf(
                         "xdt_api__v1__media__media_id__comments__connection",
+                        "xdt_api__v1__media__media_id__comments__parent_comment_id__child_comments__connection",
                         "edge_media_to_parent_comment",
-                        "edge_media_to_comment"
+                        "edge_media_to_comment",
+                        "edge_media_preview_comment"
                     )
                     for (k in connKeys) {
                         obj.getAsJsonObject(k)?.getAsJsonArray("edges")?.forEach { edgeEl ->
                             edgeEl.asJsonObject?.getAsJsonObject("node")?.let { collect(it, null) }
                         }
                     }
-                    obj.getAsJsonArray("comments")?.forEach { cEl ->
-                        cEl.asJsonObject?.let { collect(it, null) }
+                    listOf("comments", "preview_comments").forEach { k ->
+                        obj.getAsJsonArray(k)?.forEach { cEl ->
+                            cEl.asJsonObject?.let { collect(it, null) }
+                        }
                     }
                     for ((_, v) in obj.entrySet()) walk(v)
                 }
@@ -3975,6 +4270,35 @@ class InstagramEngine(private val context: Context? = null) {
                 }
             }
         }
+        try {
+            walk(gson.fromJson(jsonBody, JsonElement::class.java))
+        } catch (_: Exception) {
+        }
+        return out.values.toList()
+    }
+
+    internal fun parseCommentsFromEmbedHtml(html: String): List<InstagramCommentItem> {
+        val out = LinkedHashMap<String, InstagramCommentItem>()
+        val addMatcher = Pattern.compile("window\\.__additionalDataLoaded\\([^,]+,\\s*(\\{.*?\\})\\s*\\);", Pattern.DOTALL).matcher(html)
+        while (addMatcher.find()) {
+            val raw = addMatcher.group(1) ?: continue
+            parseCommentsFromGenericJson(raw).forEach { out.putIfAbsent(it.id, it) }
+        }
+        if (out.isEmpty()) {
+            val gqlMatcher = Pattern.compile("\"gql_data\"\\s*:\\s*(\\{.*?\"shortcode_media\".*?\\})\\s*,\\s*\"[a-z_]+\"", Pattern.DOTALL).matcher(html)
+            if (gqlMatcher.find()) {
+                gqlMatcher.group(1)?.let { raw ->
+                    parseCommentsFromGenericJson(raw).forEach { out.putIfAbsent(it.id, it) }
+                }
+            }
+        }
+        return out.values.toList()
+    }
+
+    internal fun parseCommentsFromSsrHtml(html: String): List<InstagramCommentItem> {
+        val out = LinkedHashMap<String, InstagramCommentItem>()
+        val scriptPattern = Pattern.compile("<script[^>]*type=\"application/json\"[^>]*>(.*?)</script>", Pattern.DOTALL)
+        val matcher = scriptPattern.matcher(html)
 
         while (matcher.find()) {
             val raw = matcher.group(1) ?: continue
@@ -3982,12 +4306,118 @@ class InstagramEngine(private val context: Context? = null) {
                 !raw.contains("edge_media_to_parent_comment") &&
                 !raw.contains("comment_like_count")
             ) continue
-            try {
-                walk(gson.fromJson(raw, JsonElement::class.java))
-            } catch (_: Exception) {
-            }
+            parseCommentsFromGenericJson(raw).forEach { out.putIfAbsent(it.id, it) }
         }
         return out.values.toList()
+    }
+
+    private data class ExtractedCommentMedia(
+        val key: String?,
+        val type: String?,
+        val url: String?,
+        val previewUrl: String?,
+        val width: Int = 0,
+        val height: Int = 0,
+        val title: String? = null
+    )
+
+    private fun extractCommentMediaAttachment(obj: JsonObject): ExtractedCommentMedia? {
+        var gifId = obj.get("gif_media_id")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim().orEmpty()
+        val giphyObj = obj.get("giphy_media_info")?.takeIf { it.isJsonObject }?.asJsonObject
+            ?: obj.get("giphy_media")?.takeIf { it.isJsonObject }?.asJsonObject
+
+        var mediaUrl: String? = null
+        var previewUrl: String? = null
+        var mediaType: String? = null
+        var title: String? = null
+        var width = 0
+        var height = 0
+
+        if (giphyObj != null) {
+            mediaType = "gif"
+            if (gifId.isBlank()) {
+                gifId = giphyObj.get("id")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim().orEmpty()
+            }
+            title = giphyObj.get("title")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()?.ifBlank { null }
+                ?: giphyObj.get("username")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()?.ifBlank { null }
+            val images = giphyObj.get("images")?.takeIf { it.isJsonObject }?.asJsonObject
+            if (images != null) {
+                for (variantKey in listOf("fixed_height", "fixed_width", "downsized_medium", "downsized", "original", "preview_gif")) {
+                    val v = images.get(variantKey)?.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+                    val cand = v.get("url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
+                        ?: v.get("webp")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
+                    if (!cand.isNullOrBlank() && cand.startsWith("http")) {
+                        mediaUrl = cand
+                        width = v.get("width")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.toIntOrNull() ?: 0
+                        height = v.get("height")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.toIntOrNull() ?: 0
+                        break
+                    }
+                }
+                for (stillKey in listOf("fixed_height_still", "fixed_width_still", "original_still", "480w_still")) {
+                    val v = images.get(stillKey)?.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+                    val cand = v.get("url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
+                    if (!cand.isNullOrBlank() && cand.startsWith("http")) {
+                        previewUrl = cand
+                        break
+                    }
+                }
+            }
+            if (mediaUrl.isNullOrBlank()) {
+                val direct = giphyObj.get("url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
+                    ?: giphyObj.get("gif_url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
+                if (!direct.isNullOrBlank() && direct.startsWith("http") &&
+                    (direct.contains("giphy", ignoreCase = true) || direct.endsWith(".gif", true) || direct.endsWith(".webp", true))
+                ) {
+                    mediaUrl = direct
+                }
+            }
+        }
+
+        if (gifId.isNotBlank() && mediaUrl.isNullOrBlank()) {
+            mediaType = "gif"
+            mediaUrl = "https://media.giphy.com/media/$gifId/giphy.gif"
+        }
+        if (gifId.isNotBlank() && previewUrl.isNullOrBlank()) {
+            previewUrl = "https://media.giphy.com/media/$gifId/200_s.gif"
+        }
+
+        if (mediaUrl.isNullOrBlank()) {
+            for (fieldKey in listOf("comment_media", "media_info", "sticker", "attachment")) {
+                val att = obj.get(fieldKey)?.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+                var cand = att.get("url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
+                    ?: att.get("image_url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
+                    ?: att.get("display_url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
+                if (cand.isNullOrBlank()) {
+                    val firstCand = att.getAsJsonObject("image_versions2")?.getAsJsonArray("candidates")?.firstOrNull()?.asJsonObject
+                    cand = firstCand?.get("url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
+                    width = firstCand?.get("width")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asInt ?: width
+                    height = firstCand?.get("height")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asInt ?: height
+                }
+                if (!cand.isNullOrBlank() && cand.startsWith("http")) {
+                    mediaUrl = cand
+                    previewUrl = previewUrl ?: cand
+                    mediaType = when {
+                        cand.contains(".gif", ignoreCase = true) -> "gif"
+                        fieldKey == "sticker" -> "sticker"
+                        else -> "image"
+                    }
+                    title = title ?: att.get("title")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()?.ifBlank { null }
+                    break
+                }
+            }
+        }
+
+        if (mediaUrl.isNullOrBlank()) return null
+        val dedupKey = computeCommentMediaDedupKey(gifId.ifBlank { null }, mediaUrl)
+        return ExtractedCommentMedia(
+            key = dedupKey,
+            type = mediaType ?: "gif",
+            url = mediaUrl,
+            previewUrl = previewUrl ?: mediaUrl,
+            width = width.coerceAtLeast(0),
+            height = height.coerceAtLeast(0),
+            title = title?.take(160)
+        )
     }
 
     private fun parseCommentNode(obj: JsonObject, fallbackParentId: String?): InstagramCommentItem? {
@@ -3997,7 +4427,8 @@ class InstagramEngine(private val context: Context? = null) {
         val text = obj.get("text")?.takeIf { !it.isJsonNull }?.asString?.cleanDisplayText().orEmpty()
         val userObj = obj.getAsJsonObject("user") ?: obj.getAsJsonObject("owner")
         val authorUsername = userObj?.get("username")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
-        if (text.isBlank() && authorUsername.isBlank()) return null
+        val mediaAttachment = extractCommentMediaAttachment(obj)
+        if (text.isBlank() && authorUsername.isBlank() && mediaAttachment == null) return null
 
         val parentId = obj.get("parent_comment_id")?.takeIf { !it.isJsonNull }?.asString?.trim()?.ifBlank { null }
             ?: fallbackParentId
@@ -4020,7 +4451,9 @@ class InstagramEngine(private val context: Context? = null) {
             createdRaw > 0L -> createdRaw * 1000L
             else -> System.currentTimeMillis()
         }
-        val hasGif = obj.has("giphy_media_info") && !obj.get("giphy_media_info").isJsonNull
+        val hasGif = mediaAttachment != null ||
+            (obj.has("giphy_media_info") && !obj.get("giphy_media_info").isJsonNull) ||
+            (obj.has("gif_media_id") && !obj.get("gif_media_id").isJsonNull)
         val isPinned = obj.get("is_pinned")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asBoolean
             ?: obj.get("pinned")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asBoolean
             ?: false
@@ -4069,7 +4502,14 @@ class InstagramEngine(private val context: Context? = null) {
             hasGifOrMedia = hasGif,
             isPinned = isPinned,
             replyToUsername = replyToUsername,
-            rawMetadataJson = rawMetadataJson
+            rawMetadataJson = rawMetadataJson,
+            mediaAttachmentKey = mediaAttachment?.key,
+            mediaAttachmentType = mediaAttachment?.type,
+            mediaAttachmentUrl = mediaAttachment?.url,
+            mediaPreviewUrl = mediaAttachment?.previewUrl,
+            mediaWidth = mediaAttachment?.width ?: 0,
+            mediaHeight = mediaAttachment?.height ?: 0,
+            mediaTitle = mediaAttachment?.title
         )
     }
 
@@ -4099,7 +4539,7 @@ class InstagramEngine(private val context: Context? = null) {
         val cleanUser = username.trim().trimStart('@').lowercase()
         if (cleanUser.isBlank()) return RepostScrapeResult(emptyList(), authoritative = false)
 
-        // 1. Fast SSR HTML probe on /<username>/reposts/ (metadata only)
+        // 1. Fast SSR HTML probe on /<username>/reposts/ (metadata only, uses guest cookies when sessionless)
         try {
             val url = "https://www.instagram.com/$cleanUser/reposts/"
             val reqBuilder = Request.Builder()
@@ -4107,8 +4547,9 @@ class InstagramEngine(private val context: Context? = null) {
                 .header("User-Agent", DESKTOP_CHROME_UA)
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .header("Accept-Language", "en-US,en;q=0.9")
-            if (!cookieString.isNullOrBlank()) {
-                reqBuilder.header("Cookie", cookieString)
+            val effectiveCookie = cookieString?.takeIf { it.isNotBlank() } ?: getOrFetchGuestCookies()
+            if (!effectiveCookie.isNullOrBlank()) {
+                reqBuilder.header("Cookie", effectiveCookie)
             }
 
             clientWithRedirects.newCall(reqBuilder.build()).execute().use { resp ->
@@ -4398,6 +4839,30 @@ class InstagramEngine(private val context: Context? = null) {
         private const val WEBVIEW_MOBILE_UA = "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.200 Mobile Safari/537.36"
         private const val IG_ANDROID_APP_UA = "Instagram 350.0.0.0.0 Android (34/14; 420dpi; 1080x2400; Google; Pixel 8; shiba; zuma; en_US; 634000000)"
         private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+        fun computeCommentMediaDedupKey(gifId: String?, mediaUrl: String?): String? {
+            val cleanGid = gifId?.trim()?.replace(Regex("[^A-Za-z0-9_-]"), "").orEmpty()
+            if (cleanGid.isNotBlank()) return "giphy_$cleanGid"
+            val rawUrl = mediaUrl?.trim().orEmpty()
+            if (rawUrl.isBlank()) return null
+            val normalized = try {
+                val uri = URI(rawUrl)
+                val host = (uri.host ?: "").lowercase(Locale.ROOT)
+                val path = uri.path ?: ""
+                val giphyMatch = Regex("/media/(?:[^/]+/)?([A-Za-z0-9_-]{6,32})/").find(path)
+                if (host.contains("giphy.com") && giphyMatch != null) {
+                    return "giphy_${giphyMatch.groupValues[1]}"
+                }
+                "${(uri.scheme ?: "https").lowercase(Locale.ROOT)}://$host$path"
+            } catch (_: Exception) {
+                rawUrl.substringBefore('?').substringBefore('#')
+            }
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(normalized.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+                .take(24)
+            return "url_$digest"
+        }
 
         // Process-wide shared cooldowns so every engine instance / background worker honors rate limits
         @Volatile

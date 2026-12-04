@@ -1160,4 +1160,15 @@
     <string name="storage_subcat_followers">Analytique abonnés</string>
     <string name="storage_subcat_logs">Journaux &amp; Alertes</string>
     <string name="storage_subcat_exports">Fichiers d\'export</string>
+
+    <!-- Comment GIF Cloud Viewer & On-Demand Save -->
+    <string name="comment_gif_badge">GIF</string>
+    <string name="comment_gif_viewer_title">GIF du commentaire</string>
+    <string name="comment_gif_tap_to_view">Appuyez pour ouvrir le GIF</string>
+    <string name="comment_gif_download">Télécharger</string>
+    <string name="comment_gif_downloading">Téléchargement…</string>
+    <string name="comment_gif_saved">Enregistré dans Téléchargements</string>
+    <string name="comment_gif_save_failed">Impossible de charger ou d\'enregistrer le GIF</string>
+    <string name="comment_gif_share">Partager</string>
+    <string name="comment_gif_cloud_hint">Chargé depuis le cloud via un cache partagé sans doublon. Enregistré sur l\'appareil uniquement au téléchargement.</string>
 </resources>

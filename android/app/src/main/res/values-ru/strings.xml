@@ -1160,4 +1160,15 @@
     <string name="storage_subcat_followers">Аналитика подписчиков</string>
     <string name="storage_subcat_logs">Логи и уведомления</string>
     <string name="storage_subcat_exports">Файлы экспорта</string>
+
+    <!-- Comment GIF Cloud Viewer & On-Demand Save -->
+    <string name="comment_gif_badge">GIF</string>
+    <string name="comment_gif_viewer_title">GIF из комментария</string>
+    <string name="comment_gif_tap_to_view">Нажмите, чтобы открыть GIF</string>
+    <string name="comment_gif_download">Скачать</string>
+    <string name="comment_gif_downloading">Загрузка…</string>
+    <string name="comment_gif_saved">Сохранено в Загрузки</string>
+    <string name="comment_gif_save_failed">Не удалось загрузить или сохранить GIF</string>
+    <string name="comment_gif_share">Поделиться</string>
+    <string name="comment_gif_cloud_hint">Загружается из облака через общий кэш без дубликатов. Сохраняется на устройство только по нажатию «Скачать».</string>
 </resources>

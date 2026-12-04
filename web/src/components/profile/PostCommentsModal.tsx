@@ -3,7 +3,7 @@ import { api } from '../../api/client';
 import { PostComment } from '../../types';
 import { useI18n } from '../../i18n';
 import { Button } from '../common/Button';
-import { X, RefreshCw, Search, Heart, Download, MessageSquare, BadgeCheck } from 'lucide-react';
+import { X, RefreshCw, Search, Heart, Download, MessageSquare, BadgeCheck, Maximize2 } from 'lucide-react';
 
 interface PostCommentsModalProps {
   isOpen: boolean;
@@ -25,6 +25,17 @@ export const PostCommentsModal: React.FC<PostCommentsModalProps> = ({
   const [query, setQuery] = useState('');
   const [sortBy, setSortBy] = useState<'likes' | 'newest'>('likes');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [activeGif, setActiveGif] = useState<PostComment | null>(null);
+
+  const getCommentMediaSrc = useCallback((c: PostComment): string | null => {
+    if (c.media_key) return `/api/comment-media/${encodeURIComponent(c.media_key)}`;
+    return c.media_url || c.media_preview_url || null;
+  }, []);
+
+  const getCommentDownloadHref = useCallback((c: PostComment): string | null => {
+    if (c.media_key) return `/api/comment-media/${encodeURIComponent(c.media_key)}/download`;
+    return c.media_url || null;
+  }, []);
 
   const loadComments = useCallback(async () => {
     setLoading(true);
@@ -57,11 +68,14 @@ export const PostCommentsModal: React.FC<PostCommentsModalProps> = ({
     if (!isOpen) return;
     loadComments();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (activeGif) setActiveGif(null);
+        else onClose();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, loadComments, onClose]);
+  }, [isOpen, loadComments, onClose, activeGif]);
 
   const threads = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -208,15 +222,68 @@ export const PostCommentsModal: React.FC<PostCommentsModalProps> = ({
                     <Heart size={11} /> {comment.like_count}
                   </span>
                 </div>
-                <p className="text-xs text-[var(--text-secondary)] whitespace-pre-wrap leading-relaxed">
-                  {comment.text}
-                </p>
+                {comment.text && (
+                  <p className="text-xs text-[var(--text-secondary)] whitespace-pre-wrap leading-relaxed">
+                    {comment.text}
+                  </p>
+                )}
+                {getCommentMediaSrc(comment) && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveGif(comment)}
+                    className="group relative inline-block overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-black/20 hover:border-[#0C7FF2]/60 transition"
+                  >
+                    <img
+                      src={getCommentMediaSrc(comment) || ''}
+                      onError={(e) => {
+                        const fallback = comment.media_url || comment.media_preview_url;
+                        if (fallback && e.currentTarget.src !== fallback) {
+                          e.currentTarget.src = fallback;
+                        }
+                      }}
+                      alt={comment.media_title || 'Comment GIF'}
+                      loading="lazy"
+                      className="max-h-36 max-w-[196px] object-cover block"
+                    />
+                    <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-full bg-black/65 text-[9px] font-bold text-white uppercase">
+                      {comment.media_type || 'GIF'}
+                    </span>
+                    <span className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-black/60 text-white flex items-center justify-center opacity-80 group-hover:opacity-100">
+                      <Maximize2 size={10} />
+                    </span>
+                  </button>
+                )}
                 {replies.length > 0 && (
-                  <div className="pl-3 border-l-2 border-[var(--border-strong)] space-y-1.5 pt-1">
+                  <div className="pl-3 border-l-2 border-[var(--border-strong)] space-y-2 pt-1">
                     {replies.map((r) => (
-                      <div key={r.id} className="text-xs space-y-0.5">
-                        <span className="font-semibold text-[var(--text-primary)]">@{r.author_username} </span>
-                        <span className="text-[var(--text-secondary)]">{r.text}</span>
+                      <div key={r.id} className="text-xs space-y-1">
+                        <div>
+                          <span className="font-semibold text-[var(--text-primary)]">@{r.author_username} </span>
+                          {r.text && <span className="text-[var(--text-secondary)]">{r.text}</span>}
+                        </div>
+                        {getCommentMediaSrc(r) && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveGif(r)}
+                            className="group relative inline-block overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-black/20 hover:border-[#0C7FF2]/60 transition"
+                          >
+                            <img
+                              src={getCommentMediaSrc(r) || ''}
+                              onError={(e) => {
+                                const fallback = r.media_url || r.media_preview_url;
+                                if (fallback && e.currentTarget.src !== fallback) {
+                                  e.currentTarget.src = fallback;
+                                }
+                              }}
+                              alt={r.media_title || 'Reply GIF'}
+                              loading="lazy"
+                              className="max-h-28 max-w-[160px] object-cover block"
+                            />
+                            <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded-full bg-black/65 text-[9px] font-bold text-white uppercase">
+                              {r.media_type || 'GIF'}
+                            </span>
+                          </button>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -226,6 +293,70 @@ export const PostCommentsModal: React.FC<PostCommentsModalProps> = ({
           )}
         </div>
       </div>
+
+      {activeGif && getCommentMediaSrc(activeGif) && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setActiveGif(null)}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 backdrop-blur-md p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-2xl bg-[#11151E] border border-white/15 shadow-2xl overflow-hidden flex flex-col"
+          >
+            <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2">
+              <div className="min-w-0 flex items-center gap-2">
+                <span className="px-2 py-0.5 rounded-full bg-[#0C7FF2]/20 text-[#58A6FF] text-[10px] font-bold uppercase">
+                  {activeGif.media_type || 'GIF'}
+                </span>
+                <span className="text-xs font-semibold text-white truncate">
+                  @{activeGif.author_username}
+                </span>
+                {activeGif.media_width && activeGif.media_height ? (
+                  <span className="text-[11px] text-white/50">
+                    {activeGif.media_width}×{activeGif.media_height}
+                  </span>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveGif(null)}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-white/70 hover:text-white hover:bg-white/10"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-4 flex items-center justify-center bg-black/40 min-h-[220px] max-h-[65vh]">
+              <img
+                src={getCommentMediaSrc(activeGif) || ''}
+                onError={(e) => {
+                  const fallback = activeGif.media_url || activeGif.media_preview_url;
+                  if (fallback && e.currentTarget.src !== fallback) {
+                    e.currentTarget.src = fallback;
+                  }
+                }}
+                alt={activeGif.media_title || 'Comment GIF'}
+                className="max-h-[58vh] max-w-full rounded-xl object-contain"
+              />
+            </div>
+            <div className="px-4 py-3 border-t border-white/10 flex items-center justify-between gap-3">
+              <p className="text-[11px] text-white/55 truncate">
+                {activeGif.media_title || 'Cloud cached · single deduplicated copy'}
+              </p>
+              {getCommentDownloadHref(activeGif) && (
+                <a
+                  href={getCommentDownloadHref(activeGif) || '#'}
+                  download
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-[#0C7FF2] hover:bg-[#0B6ED4] text-xs font-semibold text-white shrink-0"
+                >
+                  <Download size={14} /> Download
+                </a>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

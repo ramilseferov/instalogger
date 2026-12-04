@@ -432,7 +432,8 @@ class HeadlessInstagramScraper(context: Context) {
                                 return
                             }
                             if (status == "no_story") {
-                                finish(emptyList(), "redirected_no_story", authoritative = true)
+                                // Never mark redirect/no_story as authoritative: IG redirects on throttles & SPA hydration!
+                                finish(emptyList(), "redirected_no_story", authoritative = false)
                                 return
                             }
                             if (status == "private") {
@@ -492,10 +493,11 @@ class HeadlessInstagramScraper(context: Context) {
                         mainHandler.postDelayed(r, delayMs)
                     }
                     val finalTimeout = Runnable {
+                        // DOM fallback only sees the currently visible slide, never the full reel -> NEVER authoritative
                         finish(
                             collected.values.toList(),
                             if (collected.isNotEmpty()) "dom_fallback" else "timeout_empty",
-                            authoritative = collected.isNotEmpty()
+                            authoritative = false
                         )
                     }
                     scheduledCallbacks.add(finalTimeout)
@@ -520,9 +522,9 @@ class HeadlessInstagramScraper(context: Context) {
                             finish(emptyList(), "redirected_to_login", authoritative = false)
                             return
                         }
-                        // If Instagram immediately redirected /stories/<user>/ back to /<user>/ or /, no active story exists
+                        // Instagram frequently redirects /stories/<user>/ on soft rate limits or SPA hydration -> NEVER authoritative
                         if (highlightId.startsWith("active_story:") && url != null && !url.lowercase().contains("/stories/")) {
-                            finish(emptyList(), "redirected_no_story", authoritative = true)
+                            finish(emptyList(), "redirected_no_story", authoritative = false)
                             return
                         }
                         view?.evaluateJavascript(storyHookJs, null)
@@ -1397,6 +1399,14 @@ class HeadlessInstagramScraper(context: Context) {
                                         else -> System.currentTimeMillis()
                                     }
                                     val hasMedia = o.get("hasGifOrMedia")?.takeIf { !it.isJsonNull }?.asBoolean ?: false
+                                    val gifId = o.get("gifId")?.takeIf { !it.isJsonNull }?.asString?.trim()?.ifBlank { null }
+                                    val mediaType = o.get("mediaAttachmentType")?.takeIf { !it.isJsonNull }?.asString?.trim()?.ifBlank { null }
+                                    val mediaUrl = o.get("mediaAttachmentUrl")?.takeIf { !it.isJsonNull }?.asString?.trim()?.ifBlank { null }
+                                    val mediaPreviewUrl = o.get("mediaPreviewUrl")?.takeIf { !it.isJsonNull }?.asString?.trim()?.ifBlank { null }
+                                    val mediaWidth = o.get("mediaWidth")?.takeIf { !it.isJsonNull }?.asInt ?: 0
+                                    val mediaHeight = o.get("mediaHeight")?.takeIf { !it.isJsonNull }?.asInt ?: 0
+                                    val mediaTitle = o.get("mediaTitle")?.takeIf { !it.isJsonNull }?.asString?.trim()?.ifBlank { null }
+                                    val mediaKey = InstagramEngine.computeCommentMediaDedupKey(gifId, mediaUrl)
                                     val item = InstagramCommentItem(
                                         id = cid,
                                         parentCommentId = parentId,
@@ -1409,7 +1419,14 @@ class HeadlessInstagramScraper(context: Context) {
                                         likeCount = likes,
                                         replyCount = replyCnt,
                                         createdAt = createdMs,
-                                        hasGifOrMedia = hasMedia
+                                        hasGifOrMedia = hasMedia || !mediaUrl.isNullOrBlank(),
+                                        mediaAttachmentKey = mediaKey,
+                                        mediaAttachmentType = mediaType ?: if (!mediaUrl.isNullOrBlank()) "gif" else null,
+                                        mediaAttachmentUrl = mediaUrl,
+                                        mediaPreviewUrl = mediaPreviewUrl ?: mediaUrl,
+                                        mediaWidth = mediaWidth,
+                                        mediaHeight = mediaHeight,
+                                        mediaTitle = mediaTitle
                                     )
                                     val prev = collected[cid]
                                     if (prev == null) {
@@ -1418,14 +1435,23 @@ class HeadlessInstagramScraper(context: Context) {
                                     } else if (
                                         item.likeCount > prev.likeCount ||
                                         item.replyCount > prev.replyCount ||
-                                        (prev.parentCommentId == null && item.parentCommentId != null)
+                                        (prev.parentCommentId == null && item.parentCommentId != null) ||
+                                        (prev.mediaAttachmentUrl.isNullOrBlank() && !item.mediaAttachmentUrl.isNullOrBlank())
                                     ) {
                                         val merged = prev.copy(
                                             parentCommentId = prev.parentCommentId ?: item.parentCommentId,
                                             likeCount = maxOf(prev.likeCount, item.likeCount),
                                             replyCount = maxOf(prev.replyCount, item.replyCount),
                                             authorAvatarUrl = prev.authorAvatarUrl ?: item.authorAvatarUrl,
-                                            isAuthorVerified = prev.isAuthorVerified || item.isAuthorVerified
+                                            isAuthorVerified = prev.isAuthorVerified || item.isAuthorVerified,
+                                            hasGifOrMedia = prev.hasGifOrMedia || item.hasGifOrMedia,
+                                            mediaAttachmentKey = prev.mediaAttachmentKey ?: item.mediaAttachmentKey,
+                                            mediaAttachmentType = prev.mediaAttachmentType ?: item.mediaAttachmentType,
+                                            mediaAttachmentUrl = prev.mediaAttachmentUrl ?: item.mediaAttachmentUrl,
+                                            mediaPreviewUrl = prev.mediaPreviewUrl ?: item.mediaPreviewUrl,
+                                            mediaWidth = if (prev.mediaWidth > 0) prev.mediaWidth else item.mediaWidth,
+                                            mediaHeight = if (prev.mediaHeight > 0) prev.mediaHeight else item.mediaHeight,
+                                            mediaTitle = prev.mediaTitle ?: item.mediaTitle
                                         )
                                         collected[cid] = merged
                                         newlyAdded.add(merged)
@@ -2557,6 +2583,45 @@ class HeadlessInstagramScraper(context: Context) {
                                 : (node.edge_threaded_comments && node.edge_threaded_comments.count !== undefined ? node.edge_threaded_comments.count : 0)
                         ) || 0;
                         const created = Number(node.created_at_utc || node.created_at || 0) || 0;
+                        let gifId = node.gif_media_id ? String(node.gif_media_id) : '';
+                        let mediaUrl = '';
+                        let previewUrl = '';
+                        let mediaType = '';
+                        let mediaTitle = '';
+                        let mediaW = 0;
+                        let mediaH = 0;
+                        const giphy = node.giphy_media_info || node.giphy_media || null;
+                        if (giphy && typeof giphy === 'object') {
+                            mediaType = 'gif';
+                            if (!gifId && giphy.id) gifId = String(giphy.id);
+                            mediaTitle = String(giphy.title || giphy.username || '');
+                            const imgs = giphy.images || {};
+                            const keys = ['fixed_height', 'fixed_width', 'downsized_medium', 'downsized', 'original', 'preview_gif'];
+                            for (let i = 0; i < keys.length; i++) {
+                                const v = imgs[keys[i]];
+                                if (v && (v.url || v.webp)) {
+                                    mediaUrl = String(v.url || v.webp);
+                                    mediaW = Number(v.width || 0) || 0;
+                                    mediaH = Number(v.height || 0) || 0;
+                                    break;
+                                }
+                            }
+                            const stillKeys = ['fixed_height_still', 'fixed_width_still', 'original_still', '480w_still'];
+                            for (let i = 0; i < stillKeys.length; i++) {
+                                const v = imgs[stillKeys[i]];
+                                if (v && v.url) { previewUrl = String(v.url); break; }
+                            }
+                            if (!mediaUrl && (giphy.url || giphy.gif_url)) {
+                                mediaUrl = String(giphy.url || giphy.gif_url);
+                            }
+                        }
+                        if (gifId && !mediaUrl) {
+                            mediaType = 'gif';
+                            mediaUrl = 'https://media.giphy.com/media/' + gifId + '/giphy.gif';
+                        }
+                        if (gifId && !previewUrl) {
+                            previewUrl = 'https://media.giphy.com/media/' + gifId + '/200_s.gif';
+                        }
                         out.push({
                             id: id,
                             parentCommentId: parentId,
@@ -2569,7 +2634,14 @@ class HeadlessInstagramScraper(context: Context) {
                             likeCount: likes,
                             replyCount: replyCnt,
                             createdAt: created,
-                            hasGifOrMedia: !!(node.giphy_media_info || node.gif_media_id)
+                            hasGifOrMedia: !!(mediaUrl || node.giphy_media_info || node.gif_media_id),
+                            gifId: gifId,
+                            mediaAttachmentType: mediaType,
+                            mediaAttachmentUrl: mediaUrl,
+                            mediaPreviewUrl: previewUrl || mediaUrl,
+                            mediaWidth: mediaW,
+                            mediaHeight: mediaH,
+                            mediaTitle: mediaTitle
                         });
                     }
                     // Extract inline preview_child_comments / child_comments / edge_threaded_comments
@@ -2697,6 +2769,42 @@ class HeadlessInstagramScraper(context: Context) {
                                         const un = u && u.username ? String(u.username) : '';
                                         if (!id || (!t && !un) || seen.has(id)) return;
                                         seen.add(id);
+                                        let gifId = node.gif_media_id ? String(node.gif_media_id) : '';
+                                        let mediaUrl = '';
+                                        let previewUrl = '';
+                                        let mediaType = '';
+                                        let mediaTitle = '';
+                                        let mediaW = 0;
+                                        let mediaH = 0;
+                                        const giphy = node.giphy_media_info || node.giphy_media || null;
+                                        if (giphy && typeof giphy === 'object') {
+                                            mediaType = 'gif';
+                                            if (!gifId && giphy.id) gifId = String(giphy.id);
+                                            mediaTitle = String(giphy.title || giphy.username || '');
+                                            const imgs = giphy.images || {};
+                                            ['fixed_height', 'fixed_width', 'downsized_medium', 'downsized', 'original', 'preview_gif'].some(function(k) {
+                                                const v = imgs[k];
+                                                if (v && (v.url || v.webp)) {
+                                                    mediaUrl = String(v.url || v.webp);
+                                                    mediaW = Number(v.width || 0) || 0;
+                                                    mediaH = Number(v.height || 0) || 0;
+                                                    return true;
+                                                }
+                                                return false;
+                                            });
+                                            ['fixed_height_still', 'fixed_width_still', 'original_still'].some(function(k) {
+                                                const v = imgs[k];
+                                                if (v && v.url) { previewUrl = String(v.url); return true; }
+                                                return false;
+                                            });
+                                        }
+                                        if (gifId && !mediaUrl) {
+                                            mediaType = 'gif';
+                                            mediaUrl = 'https://media.giphy.com/media/' + gifId + '/giphy.gif';
+                                        }
+                                        if (gifId && !previewUrl) {
+                                            previewUrl = 'https://media.giphy.com/media/' + gifId + '/200_s.gif';
+                                        }
                                         out.push({
                                             id: id,
                                             parentCommentId: node.parent_comment_id ? String(node.parent_comment_id) : (parentId || ''),
@@ -2709,7 +2817,14 @@ class HeadlessInstagramScraper(context: Context) {
                                             likeCount: Number(node.comment_like_count || (node.edge_liked_by && node.edge_liked_by.count) || 0) || 0,
                                             replyCount: Number(node.child_comment_count || (node.edge_threaded_comments && node.edge_threaded_comments.count) || 0) || 0,
                                             createdAt: Number(node.created_at_utc || node.created_at || 0) || 0,
-                                            hasGifOrMedia: !!(node.giphy_media_info || node.gif_media_id)
+                                            hasGifOrMedia: !!(mediaUrl || node.giphy_media_info || node.gif_media_id),
+                                            gifId: gifId,
+                                            mediaAttachmentType: mediaType,
+                                            mediaAttachmentUrl: mediaUrl,
+                                            mediaPreviewUrl: previewUrl || mediaUrl,
+                                            mediaWidth: mediaW,
+                                            mediaHeight: mediaH,
+                                            mediaTitle: mediaTitle
                                         });
                                         (node.preview_child_comments || node.child_comments || []).forEach(function(ch) { addNode(ch, id); });
                                         if (node.edge_threaded_comments && Array.isArray(node.edge_threaded_comments.edges)) {

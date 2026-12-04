@@ -2038,6 +2038,13 @@ fun ProfileDetailScreen(
         )
     }
 
+    commentsState.activeGifComment?.let { gifComment ->
+        CommentGifViewerDialog(
+            comment = gifComment,
+            onDismiss = { commentsState.activeGifComment = null }
+        )
+    }
+
     if (showCommentArchiveLauncher) {
         CommentArchiveLauncherSheet(
             username = cleanUserLower,

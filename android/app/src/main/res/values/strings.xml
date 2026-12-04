@@ -1160,4 +1160,15 @@
     <string name="storage_subcat_followers">Follower Analytics</string>
     <string name="storage_subcat_logs">Logs &amp; Alerts</string>
     <string name="storage_subcat_exports">Export Files</string>
+
+    <!-- Comment GIF Cloud Viewer & On-Demand Save -->
+    <string name="comment_gif_badge">GIF</string>
+    <string name="comment_gif_viewer_title">Comment GIF</string>
+    <string name="comment_gif_tap_to_view">Tap to open GIF</string>
+    <string name="comment_gif_download">Download</string>
+    <string name="comment_gif_downloading">Downloading…</string>
+    <string name="comment_gif_saved">Saved to Downloads</string>
+    <string name="comment_gif_save_failed">Could not load or save GIF</string>
+    <string name="comment_gif_share">Share</string>
+    <string name="comment_gif_cloud_hint">Streamed from cloud via shared deduplicated cache. Saved to device only on download.</string>
 </resources>

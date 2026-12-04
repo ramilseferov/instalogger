@@ -75,6 +75,8 @@ pub fn create_router(db: Database, scheduler: Arc<Scheduler>) -> Router {
         .route("/targets/{id}/posts/{shortcode}/comments", get(comments::list_post_comments))
         .route("/targets/{id}/posts/{shortcode}/comments/sync", post(comments::sync_post_comments))
         .route("/targets/{id}/posts/{shortcode}/comments/export", get(comments::export_post_comments))
+        .route("/comment-media/{dedup_key}", get(comments::serve_comment_media))
+        .route("/comment-media/{dedup_key}/download", get(comments::download_comment_media))
         .route("/targets/{id}/reposts", get(reposts::list_target_reposts))
         .route("/targets/{id}/reposts/sync", post(reposts::sync_target_reposts_now))
         .route("/targets/{id}/reposts/{repost_id}/open", post(reposts::open_repost))

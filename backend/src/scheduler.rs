@@ -951,8 +951,13 @@ impl Scheduler {
                 let _ = self.events_tx.send(msg.to_string());
             }
 
-            // 2. Early-deleted stories (disappeared before 23.5h expiry while authoritative)
+            // 2. Early-deleted stories (disappeared before 23.5h expiry across 3 consecutive authoritative scans,
+            //    and NOT contradicted by profile.latest_story_at indicating active stories)
             if blitz.stories_authoritative {
+                static STORY_VANISH_STRIKES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u32>>> =
+                    std::sync::OnceLock::new();
+                let strikes_map = STORY_VANISH_STRIKES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
                 let live_story_ids: std::collections::HashSet<String> = blitz
                     .items
                     .iter()
@@ -960,27 +965,59 @@ impl Scheduler {
                     .map(|x| x.id.clone())
                     .collect();
                 let now_utc = Utc::now();
-                let expiry_window_secs = 23 * 3600 + 1800; // 23.5h so normal 24h expiry is NOT misclassified as deleted
-                for old_story in existing_media.iter().filter(|m| m.media_type == "story" && !m.is_vanished) {
-                    let age_secs = now_utc.signed_duration_since(old_story.posted_at).num_seconds();
-                    if age_secs >= 0 && age_secs < expiry_window_secs && !live_story_ids.contains(&old_story.id) {
-                        let _ = self.db.mark_media_vanished(&old_story.id);
-                        let detail = format!("Story {} ({})", old_story.id.trim_start_matches("story_"), old_story.posted_at.format("%d.%m %H:%M"));
-                        let _ = self.db.log_change(target_id, "story_vanished", &old_story.id, &detail);
-                        let (title, body) = format_notification(&notif_lang, "story_vanished", username, &detail);
-                        let _ = self
-                            .notify
-                            .send_event(target_id, username, "story_vanished", &title, &body, true)
-                            .await;
-                        let msg = serde_json::json!({
-                            "type": "change_detected",
-                            "target_id": target_id,
-                            "username": username,
-                            "event": "story_vanished",
-                            "old": old_story.id,
-                            "new": detail
-                        });
-                        let _ = self.events_tx.send(msg.to_string());
+                let now_ts = now_utc.timestamp();
+                let profile_latest_story = blitz
+                    .profile
+                    .as_ref()
+                    .map(|p| if p.latest_story_at > 10_000_000_000 { p.latest_story_at / 1000 } else { p.latest_story_at })
+                    .unwrap_or(0);
+                let profile_has_active_story = profile_latest_story > 0 && (now_ts - profile_latest_story) >= 0 && (now_ts - profile_latest_story) < 86400;
+                let contradicted_empty = live_story_ids.is_empty() && profile_has_active_story;
+
+                if let Ok(mut guard) = strikes_map.lock() {
+                    for live_id in &live_story_ids {
+                        guard.remove(live_id);
+                    }
+                }
+
+                if !contradicted_empty {
+                    let expiry_window_secs = 23 * 3600 + 1800; // 23.5h so normal 24h expiry is NOT misclassified as deleted
+                    for old_story in existing_media.iter().filter(|m| m.media_type == "story" && !m.is_vanished) {
+                        let age_secs = now_utc.signed_duration_since(old_story.posted_at).num_seconds();
+                        if age_secs >= 0 && age_secs < expiry_window_secs && !live_story_ids.contains(&old_story.id) {
+                            let confirmed = if let Ok(mut guard) = strikes_map.lock() {
+                                let cnt = guard.entry(old_story.id.clone()).or_insert(0);
+                                *cnt += 1;
+                                if *cnt >= 3 {
+                                    guard.remove(&old_story.id);
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            };
+                            if !confirmed {
+                                continue;
+                            }
+                            let _ = self.db.mark_media_vanished(&old_story.id);
+                            let detail = format!("Story {} ({})", old_story.id.trim_start_matches("story_"), old_story.posted_at.format("%d.%m %H:%M"));
+                            let _ = self.db.log_change(target_id, "story_vanished", &old_story.id, &detail);
+                            let (title, body) = format_notification(&notif_lang, "story_vanished", username, &detail);
+                            let _ = self
+                                .notify
+                                .send_event(target_id, username, "story_vanished", &title, &body, true)
+                                .await;
+                            let msg = serde_json::json!({
+                                "type": "change_detected",
+                                "target_id": target_id,
+                                "username": username,
+                                "event": "story_vanished",
+                                "old": old_story.id,
+                                "new": detail
+                            });
+                            let _ = self.events_tx.send(msg.to_string());
+                        }
                     }
                 }
             }

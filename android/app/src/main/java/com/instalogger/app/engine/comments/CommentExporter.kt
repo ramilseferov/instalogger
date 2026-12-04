@@ -212,7 +212,20 @@ object CommentExporter {
             addProperty("text", c.text)
             addProperty("like_count", c.likeCount)
             addProperty("reply_count", totalReplyCount)
-            addProperty("has_gif_or_media", c.hasGifOrMedia)
+            addProperty("has_gif_or_media", c.hasGifOrMedia || !c.mediaAttachmentUrl.isNullOrBlank())
+            if (!c.mediaAttachmentUrl.isNullOrBlank() || !c.mediaAttachmentKey.isNullOrBlank()) {
+                add("media_attachment", JsonObject().apply {
+                    addProperty("dedup_key", c.mediaAttachmentKey ?: "")
+                    addProperty("type", c.mediaAttachmentType ?: "gif")
+                    addProperty("url", c.mediaAttachmentUrl ?: "")
+                    addProperty("preview_url", c.mediaPreviewUrl ?: "")
+                    addProperty("width", c.mediaWidth)
+                    addProperty("height", c.mediaHeight)
+                    addProperty("title", c.mediaTitle ?: "")
+                })
+            } else {
+                add("media_attachment", JsonNull.INSTANCE)
+            }
             addProperty("status", if (c.isDeleted) "deleted" else "active")
             addProperty("is_deleted", c.isDeleted)
             if (c.deletedAt != null && c.deletedAt > 0L) {
@@ -380,7 +393,7 @@ object CommentExporter {
             "post_shortcode,media_id,post_url,comment_id,parent_comment_id,root_comment_id,thread_depth," +
                 "reply_to_username,reply_path,status,is_deleted,deleted_at,author_username,author_id," +
                 "author_full_name,is_verified,is_pinned,created_at,first_seen_at,last_seen_at," +
-                "like_count,reply_count,has_gif_or_media,collection_status,text\n"
+                "like_count,reply_count,has_gif_or_media,media_attachment_key,media_attachment_type,media_attachment_url,collection_status,text\n"
         )
 
         fun esc(raw: String?): String {
@@ -421,7 +434,10 @@ object CommentExporter {
                 .append(esc(isoTimestamp(c.lastSeenAt))).append(',')
                 .append(c.likeCount).append(',')
                 .append(replyCountOverride).append(',')
-                .append(c.hasGifOrMedia).append(',')
+                .append(c.hasGifOrMedia || !c.mediaAttachmentUrl.isNullOrBlank()).append(',')
+                .append(esc(c.mediaAttachmentKey)).append(',')
+                .append(esc(c.mediaAttachmentType)).append(',')
+                .append(esc(c.mediaAttachmentUrl)).append(',')
                 .append(esc(c.collectionStatus)).append(',')
                 .append(esc(c.text)).append('\n')
         }
@@ -476,6 +492,10 @@ object CommentExporter {
                 if (node.totalReplyCount > 0) sb.append("  |  replies: ").append(node.totalReplyCount)
                 sb.append("  |  id: ").append(c.id).append('\n')
                 sb.append("  ").append(c.text.replace("\n", "\n  ")).append('\n')
+                if (!c.mediaAttachmentUrl.isNullOrBlank()) {
+                    sb.append("  [").append((c.mediaAttachmentType ?: "GIF").uppercase(Locale.US))
+                        .append("]: ").append(c.mediaAttachmentUrl).append('\n')
+                }
 
                 node.replies.forEachIndexed { idx, r ->
                     val chain = bundle.chainMeta[r.id]
@@ -491,6 +511,10 @@ object CommentExporter {
                         .append(", id: ").append(r.id).append(")\n")
                     val pad = if (idx == node.replies.lastIndex) "     " else "  │  "
                     sb.append(pad).append(r.text.replace("\n", "\n$pad")).append('\n')
+                    if (!r.mediaAttachmentUrl.isNullOrBlank()) {
+                        sb.append(pad).append("[").append((r.mediaAttachmentType ?: "GIF").uppercase(Locale.US))
+                            .append("]: ").append(r.mediaAttachmentUrl).append('\n')
+                    }
                 }
                 sb.append('\n')
             }
@@ -538,6 +562,10 @@ object CommentExporter {
                 sb.append("*").append(humanTimestamp(c.createdAt)).append(" · ")
                     .append(c.likeCount).append(" likes · ID `").append(c.id).append("`*\n\n")
                 sb.append(c.text).append("\n\n")
+                if (!c.mediaAttachmentUrl.isNullOrBlank()) {
+                    val label = (c.mediaAttachmentType ?: "GIF").uppercase(Locale.US)
+                    sb.append("![$label](").append(c.mediaAttachmentUrl).append(")\n\n")
+                }
 
                 for (r in node.replies) {
                     val chain = bundle.chainMeta[r.id]
@@ -552,6 +580,10 @@ object CommentExporter {
                         .append(" · ").append(r.likeCount).append(" likes · ID `").append(r.id).append("`*\n")
                     r.text.lines().forEach { line ->
                         sb.append("> ").append(line).append('\n')
+                    }
+                    if (!r.mediaAttachmentUrl.isNullOrBlank()) {
+                        val rLabel = (r.mediaAttachmentType ?: "GIF").uppercase(Locale.US)
+                        sb.append("> ![$rLabel](").append(r.mediaAttachmentUrl).append(")\n")
                     }
                     sb.append("\n")
                 }

@@ -893,12 +893,21 @@ class InstagramClient:
                     resp = self.session.get(url, headers=headers, timeout=15)
                     if resp.status_code == 200 and resp.text.lstrip().startswith("{"):
                         payload = resp.json()
-                        if isinstance(payload, dict) and payload.get("status") == "ok":
-                            self.last_stories_authoritative = True
                         items = parse_reels_media_json(payload, reel_key=uid)
                         if items:
                             self.last_stories_authoritative = True
                             return items
+                        # Only treat an empty REST response as authoritative when Instagram explicitly returns
+                        # the target reel object with an empty items array AND latest_reel_media == 0.
+                        # Ambiguous {"reels": {}, "status": "ok"} is frequently returned on soft throttles!
+                        if isinstance(payload, dict) and payload.get("status") == "ok":
+                            reels_map = payload.get("reels") if isinstance(payload.get("reels"), dict) else {}
+                            explicit_reel = reels_map.get(uid) or payload.get("reel")
+                            if isinstance(explicit_reel, dict):
+                                explicit_items = explicit_reel.get("items")
+                                latest_rm = explicit_reel.get("latest_reel_media")
+                                if isinstance(explicit_items, list) and len(explicit_items) == 0 and (latest_rm == 0 or latest_rm is None):
+                                    self.last_stories_authoritative = True
                 except Exception as e:
                     logger.debug(f"v1 active stories failed ({url}): {e}")
 

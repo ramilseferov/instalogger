@@ -2968,16 +2968,23 @@ class ProfileInspector(
 
     suspend fun fetchHighlightMediaOnDemand(highlight: HighlightEntity): List<HighlightMediaEntity> = withContext(Dispatchers.IO) {
         val cached = database.highlightDao().getMediaListForHighlight(highlight.id)
-        if (highlight.isVanished) return@withContext cached
         val anyMissing = cached.any {
             !it.isVanished &&
                 it.downloadStatus !in setOf("paused", "cancelled") &&
                 (it.localPath.startsWith("http") || !File(it.localPath).exists())
         }
-        if (cached.isNotEmpty() && !anyMissing) return@withContext cached
+        if (!highlight.isVanished && cached.isNotEmpty() && !anyMissing) return@withContext cached
         val cookie = sessionManager.getCookieString().takeIf { it.isNotBlank() }
         val fresh = archiveHighlightStoriesForEntity(highlight, cookie, notifyChanges = false)
-        if (fresh.isNotEmpty()) fresh else cached
+        if (fresh.isNotEmpty()) {
+            // Self-heal highlight if it was previously falsely marked vanished
+            if (highlight.isVanished) {
+                database.highlightDao().insertHighlights(
+                    listOf(highlight.copy(isVanished = false, vanishedAt = null))
+                )
+            }
+            fresh
+        } else cached
     }
 
     private suspend fun syncAndArchiveActiveStoriesInternal(
@@ -3165,8 +3172,23 @@ class ProfileInspector(
             }
         }
 
-        // Detect early-deleted active stories (vanished before 23.5h expiry across 2 authoritative scans)
-        if (feedResult.authoritative && existingStories.isNotEmpty()) {
+        // Self-heal falsely vanished active stories when target.latestStoryAt confirms stories are still active (<24h)
+        val latestStoryMs = if (target.latestStoryAt > 10_000_000_000L) target.latestStoryAt else target.latestStoryAt * 1000L
+        val profileIndicatesActiveStory = latestStoryMs > 0L && (nowMs - latestStoryMs) in 0L until (24L * 60L * 60L * 1000L)
+        if (freshStories.isEmpty() && profileIndicatesActiveStory) {
+            val cutoff24h = nowMs - (24L * 60L * 60L * 1000L)
+            val falselyVanished = existingStories.filter { it.isVanished && it.takenAt >= cutoff24h }
+            if (falselyVanished.isNotEmpty()) {
+                dao.insertHighlightMedia(falselyVanished.map { it.copy(isVanished = false, vanishedAt = null) })
+                AppLogger.i("ProfileInspector", "Self-healed ${falselyVanished.size} active story items for @$cleanUser (latestStoryAt active)")
+            }
+        }
+
+        // Detect early-deleted active stories ONLY when authenticated, authoritative,
+        // NOT contradicted by latestStoryAt, and missing across 3 consecutive authoritative scans.
+        val hasSession = !cookie.isNullOrBlank()
+        val contradictedByProfile = freshStories.isEmpty() && profileIndicatesActiveStory
+        if (hasSession && feedResult.authoritative && !contradictedByProfile && existingStories.isNotEmpty()) {
             val liveNormIds = freshStories.map { normalizeMediaId(it.id) }.toHashSet()
             for (nid in liveNormIds) {
                 missingHighlightItemStrikes.remove("active_story:$cleanUser:$nid")
@@ -3179,8 +3201,12 @@ class ProfileInspector(
                 if (!oldStory.isVanished && ageMs in 0L until earlyExpiryWindowMs && normId !in liveNormIds) {
                     val strikeKey = "active_story:$cleanUser:$normId"
                     val strikes = (missingHighlightItemStrikes[strikeKey] ?: 0) + 1
-                    if (strikes < HIGHLIGHT_VANISH_CONFIRM_SCANS) {
+                    if (strikes < STORY_VANISH_CONFIRM_SCANS) {
                         missingHighlightItemStrikes[strikeKey] = strikes
+                        AppLogger.d(
+                            "ProfileInspector",
+                            "Active story vanish confirmation $strikes/$STORY_VANISH_CONFIRM_SCANS for @$cleanUser (${oldStory.id})"
+                        )
                         continue
                     }
                     missingHighlightItemStrikes.remove(strikeKey)
@@ -3349,7 +3375,14 @@ class ProfileInspector(
                         hasGifOrMedia = it.hasGifOrMedia,
                         isPinned = it.isPinned,
                         replyToUsername = it.replyToUsername,
-                        rawMetadataJson = it.rawMetadataJson
+                        rawMetadataJson = it.rawMetadataJson,
+                        mediaAttachmentKey = it.mediaAttachmentKey,
+                        mediaAttachmentType = it.mediaAttachmentType,
+                        mediaAttachmentUrl = it.mediaAttachmentUrl,
+                        mediaPreviewUrl = it.mediaPreviewUrl,
+                        mediaWidth = it.mediaWidth,
+                        mediaHeight = it.mediaHeight,
+                        mediaTitle = it.mediaTitle
                     )
                 },
                 mediaId = existing.firstOrNull()?.mediaId,
@@ -3395,7 +3428,7 @@ class ProfileInspector(
                             createdAt = item.createdAt,
                             archivedAt = now,
                             collectionStatus = "partial",
-                            hasGifOrMedia = item.hasGifOrMedia,
+                            hasGifOrMedia = item.hasGifOrMedia || !item.mediaAttachmentUrl.isNullOrBlank(),
                             isDeleted = false,
                             deletedAt = null,
                             firstSeenAt = prev?.firstSeenAt?.takeIf { it > 0L } ?: now,
@@ -3403,7 +3436,14 @@ class ProfileInspector(
                             isPinned = item.isPinned,
                             replyToUsername = item.replyToUsername ?: prev?.replyToUsername,
                             threadDepth = if (!item.parentCommentId.isNullOrBlank()) 1 else 0,
-                            rawMetadataJson = item.rawMetadataJson ?: prev?.rawMetadataJson
+                            rawMetadataJson = item.rawMetadataJson ?: prev?.rawMetadataJson,
+                            mediaAttachmentKey = item.mediaAttachmentKey ?: prev?.mediaAttachmentKey,
+                            mediaAttachmentType = item.mediaAttachmentType ?: prev?.mediaAttachmentType,
+                            mediaAttachmentUrl = item.mediaAttachmentUrl ?: prev?.mediaAttachmentUrl,
+                            mediaPreviewUrl = item.mediaPreviewUrl ?: prev?.mediaPreviewUrl,
+                            mediaWidth = if (item.mediaWidth > 0) item.mediaWidth else (prev?.mediaWidth ?: 0),
+                            mediaHeight = if (item.mediaHeight > 0) item.mediaHeight else (prev?.mediaHeight ?: 0),
+                            mediaTitle = item.mediaTitle ?: prev?.mediaTitle
                         )
                     }
                     if (entities.isNotEmpty()) {
@@ -3436,7 +3476,7 @@ class ProfileInspector(
                             createdAt = item.createdAt,
                             archivedAt = now,
                             collectionStatus = result.collectionStatus,
-                            hasGifOrMedia = item.hasGifOrMedia,
+                            hasGifOrMedia = item.hasGifOrMedia || !item.mediaAttachmentUrl.isNullOrBlank(),
                             isDeleted = false,
                             deletedAt = null,
                             firstSeenAt = prev?.firstSeenAt?.takeIf { it > 0L } ?: now,
@@ -3444,7 +3484,14 @@ class ProfileInspector(
                             isPinned = item.isPinned,
                             replyToUsername = item.replyToUsername ?: prev?.replyToUsername,
                             threadDepth = if (!item.parentCommentId.isNullOrBlank()) 1 else 0,
-                            rawMetadataJson = item.rawMetadataJson ?: prev?.rawMetadataJson
+                            rawMetadataJson = item.rawMetadataJson ?: prev?.rawMetadataJson,
+                            mediaAttachmentKey = item.mediaAttachmentKey ?: prev?.mediaAttachmentKey,
+                            mediaAttachmentType = item.mediaAttachmentType ?: prev?.mediaAttachmentType,
+                            mediaAttachmentUrl = item.mediaAttachmentUrl ?: prev?.mediaAttachmentUrl,
+                            mediaPreviewUrl = item.mediaPreviewUrl ?: prev?.mediaPreviewUrl,
+                            mediaWidth = if (item.mediaWidth > 0) item.mediaWidth else (prev?.mediaWidth ?: 0),
+                            mediaHeight = if (item.mediaHeight > 0) item.mediaHeight else (prev?.mediaHeight ?: 0),
+                            mediaTitle = item.mediaTitle ?: prev?.mediaTitle
                         )
                     }
                     val chainMap = com.instalogger.app.engine.comments.CommentTreeEngine.resolveChainMeta(tempEntities)
@@ -3456,6 +3503,9 @@ class ProfileInspector(
                         )
                     }
                     database.postCommentDao().insertComments(finalEntities)
+                    (context.applicationContext as? InstaLoggerApp)
+                        ?.commentMediaCacheManager
+                        ?.hydrateMetadataSilently(finalEntities)
                 }
 
                 // 2. Deleted/Removed Comment Diff Detection (only when collection completed cleanly without rate-limit)
@@ -4208,7 +4258,8 @@ class ProfileInspector(
         private const val UNFOLLOWED_PRIVATE_COOLDOWN_MS = 30L * 60L * 1000L
         private const val MAX_VERIFY_CANDIDATES_PER_CYCLE = 20
         private const val PRIVATE_MISSING_CONFIRM_CHECKS = 2
-        private const val HIGHLIGHT_VANISH_CONFIRM_SCANS = 2
+        private const val HIGHLIGHT_VANISH_CONFIRM_SCANS = 3
+        private const val STORY_VANISH_CONFIRM_SCANS = 3
         private const val CONSECUTIVE_UNFOLLOW_CONFIRMS = 2
         private const val POST_VANISHED_DEDUP_WINDOW_MS = 12L * 60L * 60L * 1000L
         private const val REPOST_VANISH_CONFIRM_SCANS = 3
