@@ -384,24 +384,35 @@ class HeadlessInstagramScraper(context: Context) {
             try {
                 val cm = CookieManager.getInstance()
                 cm.setAcceptCookie(true)
-                if (!cookieString.isNullOrBlank()) {
-                    for (pair in cookieString.split(";")) {
+                val hasSessionCookie = !cookieString.isNullOrBlank()
+                if (hasSessionCookie) {
+                    for (pair in cookieString!!.split(";")) {
                         val trimmed = pair.trim()
                         if (trimmed.contains("=")) {
                             cm.setCookie("https://www.instagram.com", "$trimmed; Path=/; Domain=.instagram.com; Secure")
                         }
                     }
                     cm.flush()
+                } else {
+                    for (stale in listOf("sessionid", "ds_user_id", "rur")) {
+                        cm.setCookie(
+                            "https://www.instagram.com",
+                            "$stale=; Path=/; Domain=.instagram.com; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+                        )
+                    }
+                    cm.flush()
                 }
 
+                val vpW = if (hasSessionCookie) VIEWPORT_WIDTH else DESKTOP_VIEWPORT_WIDTH
+                val vpH = if (hasSessionCookie) VIEWPORT_HEIGHT else DESKTOP_VIEWPORT_HEIGHT
                 val wv = WebView(appContext).apply {
                     visibility = View.INVISIBLE
-                    layoutParams = ViewGroup.LayoutParams(VIEWPORT_WIDTH, VIEWPORT_HEIGHT)
+                    layoutParams = ViewGroup.LayoutParams(vpW, vpH)
                     measure(
-                        View.MeasureSpec.makeMeasureSpec(VIEWPORT_WIDTH, View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(VIEWPORT_HEIGHT, View.MeasureSpec.EXACTLY)
+                        View.MeasureSpec.makeMeasureSpec(vpW, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(vpH, View.MeasureSpec.EXACTLY)
                     )
-                    layout(0, 0, VIEWPORT_WIDTH, VIEWPORT_HEIGHT)
+                    layout(0, 0, vpW, vpH)
                 }
                 webViewRef = wv
                 cm.setAcceptThirdPartyCookies(wv, true)
@@ -417,7 +428,7 @@ class HeadlessInstagramScraper(context: Context) {
                     loadWithOverviewMode = true
                     cacheMode = WebSettings.LOAD_DEFAULT
                     mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                    userAgentString = MOBILE_CHROME_UA
+                    userAgentString = DESKTOP_CHROME_UA
                 }
 
                 val bridge = object {
@@ -850,24 +861,33 @@ class HeadlessInstagramScraper(context: Context) {
             try {
                 val cm = CookieManager.getInstance()
                 cm.setAcceptCookie(true)
-                if (!cookieString.isNullOrBlank()) {
-                    for (pair in cookieString.split(";")) {
+                val hasSessionCookie = !cookieString.isNullOrBlank()
+                if (hasSessionCookie) {
+                    for (pair in cookieString!!.split(";")) {
                         val trimmed = pair.trim()
                         if (trimmed.contains("=")) {
                             cm.setCookie("https://www.instagram.com", "$trimmed; Path=/; Domain=.instagram.com; Secure")
                         }
                     }
                     cm.flush()
+                } else {
+                    for (stale in listOf("sessionid", "ds_user_id", "rur")) {
+                        cm.setCookie(
+                            "https://www.instagram.com",
+                            "$stale=; Path=/; Domain=.instagram.com; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+                        )
+                    }
+                    cm.flush()
                 }
 
                 val wv = WebView(appContext).apply {
                     visibility = View.INVISIBLE
-                    layoutParams = ViewGroup.LayoutParams(VIEWPORT_WIDTH, VIEWPORT_HEIGHT)
+                    layoutParams = ViewGroup.LayoutParams(DESKTOP_VIEWPORT_WIDTH, DESKTOP_VIEWPORT_HEIGHT)
                     measure(
-                        View.MeasureSpec.makeMeasureSpec(VIEWPORT_WIDTH, View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(VIEWPORT_HEIGHT, View.MeasureSpec.EXACTLY)
+                        View.MeasureSpec.makeMeasureSpec(DESKTOP_VIEWPORT_WIDTH, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(DESKTOP_VIEWPORT_HEIGHT, View.MeasureSpec.EXACTLY)
                     )
-                    layout(0, 0, VIEWPORT_WIDTH, VIEWPORT_HEIGHT)
+                    layout(0, 0, DESKTOP_VIEWPORT_WIDTH, DESKTOP_VIEWPORT_HEIGHT)
                 }
                 webViewRef = wv
                 cm.setAcceptThirdPartyCookies(wv, true)
@@ -882,7 +902,7 @@ class HeadlessInstagramScraper(context: Context) {
                     loadWithOverviewMode = true
                     cacheMode = WebSettings.LOAD_DEFAULT
                     mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                    userAgentString = MOBILE_CHROME_UA
+                    userAgentString = DESKTOP_CHROME_UA
                 }
 
                 val hookJs = buildHighlightsNetworkHookJs(username)
@@ -1329,27 +1349,36 @@ class HeadlessInstagramScraper(context: Context) {
         mainHandler.post {
             if (finished.get()) return@post
             try {
+                val isSessionless = cookieString.isNullOrBlank()
+                val vpWidth = if (isSessionless) DESKTOP_VIEWPORT_WIDTH else VIEWPORT_WIDTH
+                val vpHeight = if (isSessionless) DESKTOP_VIEWPORT_HEIGHT else VIEWPORT_HEIGHT
                 val wv = WebView(appContext).apply {
                     visibility = View.INVISIBLE
-                    layoutParams = ViewGroup.LayoutParams(VIEWPORT_WIDTH, VIEWPORT_HEIGHT)
+                    layoutParams = ViewGroup.LayoutParams(vpWidth, vpHeight)
                     measure(
-                        View.MeasureSpec.makeMeasureSpec(VIEWPORT_WIDTH, View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(VIEWPORT_HEIGHT, View.MeasureSpec.EXACTLY)
+                        View.MeasureSpec.makeMeasureSpec(vpWidth, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(vpHeight, View.MeasureSpec.EXACTLY)
                     )
-                    layout(0, 0, VIEWPORT_WIDTH, VIEWPORT_HEIGHT)
+                    layout(0, 0, vpWidth, vpHeight)
                 }
                 webViewRef = wv
 
                 val cm = CookieManager.getInstance()
                 cm.setAcceptCookie(true)
                 cm.setAcceptThirdPartyCookies(wv, true)
-                if (!cookieString.isNullOrBlank()) {
-                    cookieString.split(";").forEach { rawPair ->
+                if (!isSessionless) {
+                    cookieString!!.split(";").forEach { rawPair ->
                         val pair = rawPair.trim()
                         if (pair.contains("=")) {
                             cm.setCookie("https://www.instagram.com", "$pair; Domain=.instagram.com; Path=/; Secure")
                         }
                     }
+                    cm.flush()
+                } else {
+                    // Expire any stale auth cookies so WebView never triggers an expired-session /accounts/login redirect
+                    cm.setCookie("https://www.instagram.com", "sessionid=; Domain=.instagram.com; Path=/; Max-Age=0; Secure")
+                    cm.setCookie("https://www.instagram.com", "ds_user_id=; Domain=.instagram.com; Path=/; Max-Age=0; Secure")
+                    cm.setCookie("https://www.instagram.com", "rur=; Domain=.instagram.com; Path=/; Max-Age=0; Secure")
                     cm.flush()
                 }
 
@@ -1360,11 +1389,17 @@ class HeadlessInstagramScraper(context: Context) {
                     loadsImagesAutomatically = false
                     blockNetworkImage = true
                     cacheMode = WebSettings.LOAD_DEFAULT
-                    userAgentString = MOBILE_CHROME_UA
+                    userAgentString = if (isSessionless) DESKTOP_CHROME_UA else MOBILE_CHROME_UA
                     mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 }
 
                 val bridge = object {
+                    @JavascriptInterface
+                    fun onDiagnostic(message: String) {
+                        if (finished.get()) return
+                        AppLogger.d(TAG, "WebView[$shortcode] $message")
+                    }
+
                     @JavascriptInterface
                     fun onCommentBatch(jsonPayload: String) {
                         if (finished.get()) return
@@ -1372,6 +1407,7 @@ class HeadlessInstagramScraper(context: Context) {
                             val root = gson.fromJson(jsonPayload, JsonObject::class.java) ?: return
                             val status = root.get("status")?.asString ?: ""
                             if (status == "login_wall") {
+                                AppLogger.w(TAG, "WebView[$shortcode] hit login wall (sessionless=$isSessionless)")
                                 finish("login_wall")
                                 return
                             }
@@ -1515,12 +1551,37 @@ class HeadlessInstagramScraper(context: Context) {
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         if (finished.get()) return
+                        AppLogger.d(TAG, "WebView[$shortcode] onPageFinished: $url")
                         if (url != null && url.contains("/accounts/login")) {
+                            AppLogger.w(TAG, "WebView[$shortcode] redirected to /accounts/login")
                             finish("redirected_to_login")
                             return
                         }
                         view?.evaluateJavascript(COMMENTS_NETWORK_HOOK_JS, null)
                         startExpandLoop()
+                    }
+
+                    override fun onReceivedError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        error: android.webkit.WebResourceError?
+                    ) {
+                        super.onReceivedError(view, request, error)
+                        if (request?.isForMainFrame == true) {
+                            AppLogger.w(TAG, "WebView[$shortcode] main-frame error: ${error?.errorCode} ${error?.description}")
+                        }
+                    }
+
+                    override fun onReceivedHttpError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        errorResponse: android.webkit.WebResourceResponse?
+                    ) {
+                        super.onReceivedHttpError(view, request, errorResponse)
+                        val reqUrl = request?.url?.toString().orEmpty()
+                        if (request?.isForMainFrame == true || reqUrl.contains("graphql") || reqUrl.contains("/api/v1/")) {
+                            AppLogger.w(TAG, "WebView[$shortcode] HTTP ${errorResponse?.statusCode} on $reqUrl")
+                        }
                     }
                 }
 
@@ -1828,6 +1889,15 @@ class HeadlessInstagramScraper(context: Context) {
                             if (window.HighlightsBridge) window.HighlightsBridge.onHighlightsPayload(JSON.stringify({ status: 'private', items: [] }));
                             return;
                         }
+                        // Dismiss cookie consent or guest login modal overlays if present
+                        try {
+                            document.querySelectorAll('button, div[role="button"]').forEach(function(b) {
+                                const txt = (b.innerText || b.getAttribute('aria-label') || '').trim().toLowerCase();
+                                if (txt === 'allow all cookies' || txt === 'decline optional cookies' || txt === 'not now' || txt === 'close') {
+                                    b.click();
+                                }
+                            });
+                        } catch (_) {}
                         if (typeof window.__igInspectHighlightJson === 'function') {
                             document.querySelectorAll('script[type="application/json"]').forEach(function(s) {
                                 const t = s.textContent || '';
@@ -1884,7 +1954,11 @@ class HeadlessInstagramScraper(context: Context) {
         }
         private const val VIEWPORT_WIDTH = 1080
         private const val VIEWPORT_HEIGHT = 1920
+        private const val DESKTOP_VIEWPORT_WIDTH = 1366
+        private const val DESKTOP_VIEWPORT_HEIGHT = 900
         private const val MOBILE_CHROME_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        private const val DESKTOP_CHROME_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
         private fun buildPostsNetworkHookJs(targetUsername: String): String {
@@ -2232,15 +2306,30 @@ class HeadlessInstagramScraper(context: Context) {
                     return false;
                 }
 
+                function parsePayloads(raw) {
+                    const cleaned = String(raw || '').replace(/^\s*for\s*\(\s*;\s*;\s*\)\s*;\s*/, '').trim();
+                    if (!cleaned) return [];
+                    try { return [JSON.parse(cleaned)]; } catch (_) {}
+                    const out = [];
+                    cleaned.split(/\r?\n/).forEach(function(line) {
+                        const l = line.trim();
+                        if (l.length > 2 && l[0] === '{') {
+                            try { out.push(JSON.parse(l)); } catch (_) {}
+                        }
+                    });
+                    return out;
+                }
+
                 function extractItemsFromJsonText(text, endpoint) {
                     if (!text || text.length < 40) return;
                     if (endpoint && (endpoint.indexOf('feed/timeline') !== -1 || endpoint.indexOf('reels_tray') !== -1)) return;
                     if (text.indexOf('video_versions') === -1 &&
                         text.indexOf('image_versions2') === -1 &&
-                        text.indexOf('reels_media') === -1) return;
+                        text.indexOf('reels_media') === -1 &&
+                        text.indexOf('display_url') === -1) return;
                     try {
-                        const cleaned = String(text).replace(/^\s*for\s*\(\s*;\s*;\s*\)\s*;\s*/, '').trim();
-                        const data = JSON.parse(cleaned);
+                        const payloads = parsePayloads(text);
+                        if (!payloads.length) return;
                         const found = [];
                         const seen = new Set();
                         let skippedForeign = 0;
@@ -2248,8 +2337,11 @@ class HeadlessInstagramScraper(context: Context) {
                         function pushItem(it) {
                             if (!it || typeof it !== 'object' || isAdItem(it)) return;
                             const pk = String(it.pk || it.id || '');
-                            const vid = (Array.isArray(it.video_versions) && it.video_versions[0] && it.video_versions[0].url) ? it.video_versions[0].url : '';
-                            const img = (it.image_versions2 && Array.isArray(it.image_versions2.candidates) && it.image_versions2.candidates[0] && it.image_versions2.candidates[0].url) ? it.image_versions2.candidates[0].url : '';
+                            const vid = (Array.isArray(it.video_versions) && it.video_versions[0] && it.video_versions[0].url) ? it.video_versions[0].url
+                                : (Array.isArray(it.video_resources) && it.video_resources[0] && it.video_resources[0].src) ? it.video_resources[0].src
+                                : (it.video_url || '');
+                            const img = (it.image_versions2 && Array.isArray(it.image_versions2.candidates) && it.image_versions2.candidates[0] && it.image_versions2.candidates[0].url) ? it.image_versions2.candidates[0].url
+                                : (it.display_url || it.display_uri || '');
                             const isVid = !!vid || it.media_type === 2 || it.is_video === true;
                             const url = isVid && vid ? vid : img;
                             if (!url) return;
@@ -2267,11 +2359,25 @@ class HeadlessInstagramScraper(context: Context) {
                         function walk(node) {
                             if (!node || typeof node !== 'object') return;
                             if (Array.isArray(node)) { node.forEach(walk); return; }
+                            const conn = node.xdt_api__v1__feed__reels_media__connection;
+                            if (conn && Array.isArray(conn.edges)) {
+                                conn.edges.forEach(function(e) {
+                                    const n = e && e.node;
+                                    if (n && Array.isArray(n.items)) {
+                                        if (matchesTargetReel(n)) {
+                                            n.items.forEach(pushItem);
+                                        } else {
+                                            n.items.forEach(function(it) {
+                                                if (it && typeof it === 'object' && itemMatchesTarget(it)) pushItem(it);
+                                            });
+                                        }
+                                    }
+                                });
+                            }
                             if (Array.isArray(node.items)) {
                                 if (matchesTargetReel(node)) {
                                     node.items.forEach(pushItem);
                                 } else {
-                                    // Check if individual items explicitly match target (and skip foreign reels)
                                     let anyMatched = false;
                                     node.items.forEach(function(it) {
                                         if (it && typeof it === 'object' && itemMatchesTarget(it)) {
@@ -2287,7 +2393,7 @@ class HeadlessInstagramScraper(context: Context) {
                                 walk(node[k]);
                             });
                         }
-                        walk(data);
+                        payloads.forEach(function(p) { try { walk(p); } catch (_) {} });
                         if (found.length > 0 && window.StoryBridge) {
                             window.StoryBridge.onDebugLog('Intercepted ' + found.length + ' target item(s) (foreignSkip=' + skippedForeign + ') from ' + endpoint);
                             window.StoryBridge.onStoryPayload(JSON.stringify({ status: 'ok', source: 'network_json', items: found }));
@@ -2306,7 +2412,7 @@ class HeadlessInstagramScraper(context: Context) {
                         return origFetch.apply(this, arguments).then(function(resp) {
                             try {
                                 if (url.indexOf('reels_tray') === -1 && url.indexOf('feed/timeline') === -1 &&
-                                    (url.indexOf('graphql') !== -1 || url.indexOf('reels_media') !== -1 || url.indexOf('story') !== -1)) {
+                                    (url.indexOf('graphql') !== -1 || url.indexOf('reels_media') !== -1 || url.indexOf('story') !== -1 || url.indexOf('stories') !== -1 || url.indexOf('highlight') !== -1)) {
                                     resp.clone().text().then(function(t) { extractItemsFromJsonText(t, url.slice(0, 80)); }).catch(function(){});
                                 }
                             } catch (_) {}
@@ -2326,7 +2432,7 @@ class HeadlessInstagramScraper(context: Context) {
                         try {
                             const u = this.__igUrl || '';
                             if (u.indexOf('reels_tray') === -1 && u.indexOf('feed/timeline') === -1 &&
-                                (u.indexOf('graphql') !== -1 || u.indexOf('reels_media') !== -1 || u.indexOf('story') !== -1)) {
+                                (u.indexOf('graphql') !== -1 || u.indexOf('reels_media') !== -1 || u.indexOf('story') !== -1 || u.indexOf('stories') !== -1 || u.indexOf('highlight') !== -1)) {
                                 extractItemsFromJsonText(this.responseText || '', u.slice(0, 80));
                             }
                         } catch (_) {}
@@ -2372,12 +2478,14 @@ class HeadlessInstagramScraper(context: Context) {
                         return;
                     }
 
-                    // Click "View story" / "Hekayəyə bax" button if Instagram shows an interstitial gate
+                    // Click "View story" / cookie consent buttons if Instagram shows an interstitial gate
                     try {
                         const buttons = document.querySelectorAll('button, div[role="button"]');
                         for (let i = 0; i < buttons.length; i++) {
                             const txt = (buttons[i].innerText || '').trim().toLowerCase();
-                            if (txt === 'view story' || txt === 'watch story' || txt === 'continue' || txt.indexOf('view story') !== -1) {
+                            if (txt === 'view story' || txt === 'watch story' || txt === 'continue' ||
+                                txt === 'allow all cookies' || txt === 'decline optional cookies' ||
+                                txt.indexOf('view story') !== -1) {
                                 buttons[i].click();
                                 break;
                             }
@@ -2658,14 +2766,17 @@ class HeadlessInstagramScraper(context: Context) {
 
                 function parseCommentsJson(text, urlHint) {
                     if (!text || text.length < 30) return;
-                    if (text.indexOf('comment_like_count') === -1 &&
-                        text.indexOf('child_comment_count') === -1 &&
-                        text.indexOf('child_comments') === -1 &&
-                        text.indexOf('edge_media_to_parent_comment') === -1 &&
-                        text.indexOf('edge_threaded_comments') === -1 &&
-                        text.indexOf('comments__connection') === -1) return;
+                    const cleaned = String(text).replace(/^\s*for\s*\(\s*;\s*;\s*\)\s*;\s*/, '').trim();
+                    if (cleaned.indexOf('comment_like_count') === -1 &&
+                        cleaned.indexOf('child_comment_count') === -1 &&
+                        cleaned.indexOf('child_comments') === -1 &&
+                        cleaned.indexOf('edge_media_to_parent_comment') === -1 &&
+                        cleaned.indexOf('edge_media_preview_comment') === -1 &&
+                        cleaned.indexOf('edge_threaded_comments') === -1 &&
+                        cleaned.indexOf('xdt_shortcode_media') === -1 &&
+                        cleaned.indexOf('comments__connection') === -1) return;
                     try {
-                        const root = JSON.parse(text);
+                        const root = JSON.parse(cleaned);
                         const out = [];
                         const seen = new Set();
                         let urlParent = '';
@@ -2689,7 +2800,8 @@ class HeadlessInstagramScraper(context: Context) {
                                 'xdt_api__v1__media__media_id__comments__connection',
                                 'xdt_api__v1__media__media_id__comments__parent_comment_id__child_comments__connection',
                                 'edge_media_to_parent_comment',
-                                'edge_media_to_comment'
+                                'edge_media_to_comment',
+                                'edge_media_preview_comment'
                             ];
                             connKeys.forEach(function(k) {
                                 const c = n[k];
@@ -2703,6 +2815,10 @@ class HeadlessInstagramScraper(context: Context) {
                         }
                         walk(root, urlParent);
                         if (out.length > 0 && window.CommentsBridge) {
+                            window.__igCommentsFoundCount = (window.__igCommentsFoundCount || 0) + out.length;
+                            if (window.CommentsBridge.onDiagnostic) {
+                                window.CommentsBridge.onDiagnostic('hook_captured ' + out.length + ' from ' + String(urlHint || '').slice(0, 80));
+                            }
                             window.CommentsBridge.onCommentBatch(JSON.stringify({ status: 'ok', items: out }));
                         }
                     } catch (_) {}
@@ -2714,7 +2830,7 @@ class HeadlessInstagramScraper(context: Context) {
                         const url = (arguments[0] && typeof arguments[0] === 'string') ? arguments[0] : (arguments[0] && arguments[0].url ? arguments[0].url : '');
                         return origFetch.apply(this, arguments).then(function(resp) {
                             try {
-                                if (url.indexOf('graphql') !== -1 || url.indexOf('comments') !== -1) {
+                                if (url.indexOf('graphql') !== -1 || url.indexOf('comments') !== -1 || url.indexOf('/api/v1/media/') !== -1) {
                                     resp.clone().text().then(function(t) { parseCommentsJson(t, url); }).catch(function(){});
                                 }
                             } catch (_) {}
@@ -2733,7 +2849,7 @@ class HeadlessInstagramScraper(context: Context) {
                     this.addEventListener('load', function() {
                         try {
                             const u = this.__igUrl || '';
-                            if (u.indexOf('graphql') !== -1 || u.indexOf('comments') !== -1) {
+                            if (u.indexOf('graphql') !== -1 || u.indexOf('comments') !== -1 || u.indexOf('/api/v1/media/') !== -1) {
                                 parseCommentsJson(this.responseText || '', u);
                             }
                         } catch (_) {}
@@ -2746,17 +2862,43 @@ class HeadlessInstagramScraper(context: Context) {
         private val COMMENTS_SCROLL_AND_EXPAND_JS = """
             (function() {
                 try {
+                    window.__igExpandTick = (window.__igExpandTick || 0) + 1;
                     const href = window.location.href || '';
                     if (href.indexOf('/accounts/login') !== -1) {
                         if (window.CommentsBridge) window.CommentsBridge.onCommentBatch(JSON.stringify({ status: 'login_wall', items: [] }));
                         return;
                     }
+
+                    // Auto-dismiss cookie consent & guest login popups
+                    try {
+                        const dismissBtns = document.querySelectorAll('button, div[role="button"]');
+                        for (let i = 0; i < dismissBtns.length; i++) {
+                            const b = dismissBtns[i];
+                            if (b.__igDismissed) continue;
+                            const txt = ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')).trim().toLowerCase();
+                            const inDialog = !!b.closest('div[role="dialog"]');
+                            if (txt === 'allow all cookies' || txt === 'only allow essential cookies' ||
+                                txt === 'decline optional cookies' || txt === 'accept all' ||
+                                (inDialog && (txt === 'not now' || txt === 'close' || txt === 'bağla' || txt === 'indi yox'))) {
+                                b.__igDismissed = true;
+                                b.click();
+                                if (window.CommentsBridge && window.CommentsBridge.onDiagnostic) {
+                                    window.CommentsBridge.onDiagnostic('dismissed_modal: ' + txt.slice(0, 40));
+                                }
+                            }
+                        }
+                    } catch (_) {}
+
                     // Parse embedded SSR JSON scripts once
                     if (!window.__igCommentsSsrScanned) {
                         window.__igCommentsSsrScanned = true;
                         document.querySelectorAll('script[type="application/json"]').forEach(function(s) {
                             const txt = s.textContent || '';
-                            if (txt.indexOf('comments__connection') !== -1 || txt.indexOf('edge_media_to_parent_comment') !== -1 || txt.indexOf('comment_like_count') !== -1) {
+                            if (txt.indexOf('comments__connection') !== -1 ||
+                                txt.indexOf('edge_media_to_parent_comment') !== -1 ||
+                                txt.indexOf('edge_media_preview_comment') !== -1 ||
+                                txt.indexOf('xdt_shortcode_media') !== -1 ||
+                                txt.indexOf('comment_like_count') !== -1) {
                                 try {
                                     const root = JSON.parse(txt);
                                     const out = [];
@@ -2834,7 +2976,7 @@ class HeadlessInstagramScraper(context: Context) {
                                     function walk(n) {
                                         if (!n || typeof n !== 'object') return;
                                         if (Array.isArray(n)) { n.forEach(walk); return; }
-                                        ['xdt_api__v1__media__media_id__comments__connection', 'edge_media_to_parent_comment', 'edge_media_to_comment'].forEach(function(k) {
+                                        ['xdt_api__v1__media__media_id__comments__connection', 'edge_media_to_parent_comment', 'edge_media_to_comment', 'edge_media_preview_comment'].forEach(function(k) {
                                             if (n[k] && Array.isArray(n[k].edges)) {
                                                 n[k].edges.forEach(function(e) { if (e && e.node) addNode(e.node, ''); });
                                             }
@@ -2843,6 +2985,10 @@ class HeadlessInstagramScraper(context: Context) {
                                     }
                                     walk(root);
                                     if (out.length > 0 && window.CommentsBridge) {
+                                        window.__igCommentsFoundCount = (window.__igCommentsFoundCount || 0) + out.length;
+                                        if (window.CommentsBridge.onDiagnostic) {
+                                            window.CommentsBridge.onDiagnostic('ssr_captured ' + out.length);
+                                        }
                                         window.CommentsBridge.onCommentBatch(JSON.stringify({ status: 'ok', items: out }));
                                     }
                                 } catch (_) {}
@@ -2858,13 +3004,89 @@ class HeadlessInstagramScraper(context: Context) {
                         if (b.__igClicked) continue;
                         const label = ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')).trim().toLowerCase();
                         if (label.indexOf('view replies') !== -1 ||
-                            label.indexOf('view all') !== -1 && label.indexOf('repl') !== -1 ||
+                            (label.indexOf('view all') !== -1 && label.indexOf('repl') !== -1) ||
                             label.indexOf('load more comments') !== -1 ||
+                            label.indexOf('view all comments') !== -1 ||
                             label.indexOf('cavabları göstər') !== -1 ||
                             label.indexOf('daha çox şərh') !== -1) {
                             b.__igClicked = true;
                             b.click();
                             clicks++;
+                        }
+                    }
+
+                    // DOM fallback comment extractor if network/SSR hooks yielded nothing by tick 2+
+                    if ((window.__igCommentsFoundCount || 0) === 0 && window.__igExpandTick >= 2) {
+                        const domItems = [];
+                        const domSeen = new Set();
+                        const reserved = new Set(['p', 'reel', 'reels', 'explore', 'accounts', 'direct', 'stories', 'tv', 'about', 'legal']);
+                        const candidates = document.querySelectorAll('article ul li, main ul li, div[role="presentation"] ul li');
+                        candidates.forEach(function(li) {
+                            try {
+                                const timeEl = li.querySelector('time[datetime]');
+                                const links = li.querySelectorAll('a[href^="/"]');
+                                let author = '';
+                                for (let j = 0; j < links.length; j++) {
+                                    const m = (links[j].getAttribute('href') || '').match(/^\/([A-Za-z0-9._]{2,32})\/?$/);
+                                    if (m && !reserved.has(m[1].toLowerCase())) {
+                                        author = m[1];
+                                        break;
+                                    }
+                                }
+                                if (!author) return;
+                                const spans = Array.from(li.querySelectorAll('span[dir="auto"], span'));
+                                let bestText = '';
+                                for (let k = 0; k < spans.length; k++) {
+                                    const s = spans[k];
+                                    if (s.closest('a') || s.closest('button')) continue;
+                                    const t = (s.innerText || '').trim();
+                                    if (t.length > bestText.length && t.toLowerCase() !== author.toLowerCase() && !/^\d+[smhdw]$/.test(t) && !/^reply$/i.test(t) && !/^\d+\s+likes?$/i.test(t)) {
+                                        bestText = t;
+                                    }
+                                }
+                                if (!bestText) return;
+                                const dtStr = timeEl ? (timeEl.getAttribute('datetime') || '') : '';
+                                const ts = dtStr ? Math.floor(Date.parse(dtStr) / 1000) || 0 : 0;
+                                const sig = author.toLowerCase() + '|' + bestText.slice(0, 64) + '|' + ts;
+                                if (domSeen.has(sig)) return;
+                                domSeen.add(sig);
+                                // Stable synthetic hash ID
+                                let h = 2166136261;
+                                for (let c = 0; c < sig.length; c++) {
+                                    h ^= sig.charCodeAt(c);
+                                    h = Math.imul(h, 16777619);
+                                }
+                                const synId = 'dom_' + (h >>> 0).toString(16);
+                                const imgEl = li.querySelector('img[src]');
+                                domItems.push({
+                                    id: synId,
+                                    parentCommentId: '',
+                                    authorUsername: author,
+                                    authorId: '',
+                                    authorFullName: '',
+                                    authorAvatarUrl: imgEl ? (imgEl.getAttribute('src') || '') : '',
+                                    isVerified: false,
+                                    text: bestText,
+                                    likeCount: 0,
+                                    replyCount: 0,
+                                    createdAt: ts,
+                                    hasGifOrMedia: false,
+                                    gifId: '',
+                                    mediaAttachmentType: '',
+                                    mediaAttachmentUrl: '',
+                                    mediaPreviewUrl: '',
+                                    mediaWidth: 0,
+                                    mediaHeight: 0,
+                                    mediaTitle: ''
+                                });
+                            } catch (_) {}
+                        });
+                        if (domItems.length > 0 && window.CommentsBridge) {
+                            window.__igCommentsFoundCount = (window.__igCommentsFoundCount || 0) + domItems.length;
+                            if (window.CommentsBridge.onDiagnostic) {
+                                window.CommentsBridge.onDiagnostic('dom_fallback_captured ' + domItems.length);
+                            }
+                            window.CommentsBridge.onCommentBatch(JSON.stringify({ status: 'ok', items: domItems }));
                         }
                     }
 

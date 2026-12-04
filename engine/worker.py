@@ -25,6 +25,18 @@ except ImportError:
     from providers import PythonProviderOrchestrator
 
 
+def emit_engine_log(level: str, tag: str, message: str) -> None:
+    try:
+        payload = json.dumps(
+            {"level": str(level or "I").upper()[:1], "tag": str(tag or "PyWorker"), "message": str(message)},
+            ensure_ascii=False,
+        )
+        sys.stderr.write(f"[ENGINE_LOG] {payload}\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
 def build_netscape_cookie_tempfile(session_path: Optional[str]) -> Optional[Path]:
     """Convert raw/JSON session cookie file into a temporary Netscape cookies.txt for yt-dlp."""
     if not session_path or not os.path.exists(session_path):
@@ -741,17 +753,23 @@ def action_fetch_comments(
     session_path: Optional[str],
     limit: int = 200,
 ):
-    """Extract threaded comments for a post/reel via comments_extractor."""
+    """Extract threaded comments for a post/reel via comments_extractor with full diagnostics."""
     try:
         try:
-            from engine.comments_extractor import extract_comments_sync
+            from engine.comments_extractor import extract_comments_with_meta
         except ImportError:
-            from comments_extractor import extract_comments_sync
+            from comments_extractor import extract_comments_with_meta
         cookies: Dict[str, str] = {}
         if session_path and os.path.exists(session_path):
             with open(session_path, "r", encoding="utf-8", errors="ignore") as f:
                 cookies = parse_cookie_text(f.read())
-        records = extract_comments_sync(shortcode=shortcode, cookies=cookies, max_comments=limit)
+        emit_engine_log(
+            "I",
+            "PyWorker",
+            f"action_fetch_comments({shortcode}) limit={limit} has_session={bool(cookies.get('sessionid'))}",
+        )
+        res = extract_comments_with_meta(shortcode=shortcode, cookies=cookies, max_comments=limit)
+        records = res.get("comments") or []
         out = [
             {
                 "id": r.comment_id,
@@ -775,9 +793,26 @@ def action_fetch_comments(
             }
             for r in records
         ]
-        print(json.dumps({"status": "ok", "shortcode": shortcode, "comments": out, "count": len(out)}))
+        print(json.dumps({
+            "status": "ok",
+            "shortcode": shortcode,
+            "comments": out,
+            "count": len(out),
+            "source": res.get("source", "none"),
+            "diagnostics": res.get("diagnostics", []),
+            "error_message": res.get("error_message"),
+        }))
     except Exception as e:
-        print(json.dumps({"status": "error", "message": str(e), "comments": [], "count": 0}))
+        emit_engine_log("E", "PyWorker", f"action_fetch_comments({shortcode}) crashed: {e}")
+        print(json.dumps({
+            "status": "error",
+            "message": str(e),
+            "comments": [],
+            "count": 0,
+            "source": "error",
+            "diagnostics": [],
+            "error_message": str(e),
+        }))
 
 
 def action_check_highlights(target: str, output_dir: str, session_path: Optional[str]):

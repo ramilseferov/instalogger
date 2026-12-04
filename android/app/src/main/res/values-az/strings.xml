@@ -1171,4 +1171,17 @@
     <string name="comment_gif_save_failed">GIF yüklənmədi və ya saxlanmadı</string>
     <string name="comment_gif_share">Paylaş</string>
     <string name="comment_gif_cloud_hint">Buluddan ortaq tək-nüsxə keş ilə açılır. Cihaza yalnız Endir basıldıqda saxlanır.</string>
+
+    <!-- Configurable Developer Logging Controls -->
+    <string name="dev_logs_config_title">Log Limiti və Diaqnostika</string>
+    <string name="dev_logs_limit_label">Log yaddaş limiti</string>
+    <string name="dev_logs_limit_unlimited">Limitsiz</string>
+    <string name="dev_logs_min_level_label">Minimum qeyd səviyyəsi</string>
+    <string name="dev_logs_stack_traces_title">Xəta izlərini (stack trace) qeyd et</string>
+    <string name="dev_logs_stack_traces_desc">WARN və ERROR loglarına tam xəta izi əlavə olunur.</string>
+    <string name="dev_logs_export_btn">Logları ixrac et</string>
+    <string name="dev_logs_export_txt">TXT olaraq paylaş</string>
+    <string name="dev_logs_export_jsonl">JSONL olaraq paylaş</string>
+    <string name="dev_logs_export_failed">Log faylı ixrac edilə bilmədi</string>
+    <string name="dev_logs_all_tags">Bütün teqlər</string>
 </resources>

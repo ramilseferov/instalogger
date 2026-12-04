@@ -2771,7 +2771,8 @@ class ProfileInspector(
     private suspend fun archiveHighlightStoriesForEntity(
         highlight: HighlightEntity,
         cookie: String?,
-        notifyChanges: Boolean = false
+        notifyChanges: Boolean = false,
+        userInitiated: Boolean = false
     ): List<HighlightMediaEntity> = withContext(Dispatchers.IO) {
         val cleanUser = highlight.username.trim().trimStart('@').lowercase()
         val dao = database.highlightDao()
@@ -2779,7 +2780,7 @@ class ProfileInspector(
         val existingById = existingMedia.associateBy { it.id }
         val existingByNormId = existingMedia.associateBy { normalizeMediaId(it.id) }
 
-        val stories = instagramEngine.fetchHighlightStories(highlight.id, cookie)
+        val stories = instagramEngine.fetchHighlightStories(highlight.id, cookie, username = cleanUser)
         if (stories.isEmpty()) return@withContext existingMedia
 
         val nowMs = System.currentTimeMillis()
@@ -2844,7 +2845,7 @@ class ProfileInspector(
                 mediaDownloadOrchestrator?.enqueueHighlightMediaBatch(
                     items = unarchivedToQueue,
                     highlightTitle = highlight.title,
-                    userInitiated = false
+                    userInitiated = userInitiated
                 )
             }
 
@@ -2971,11 +2972,16 @@ class ProfileInspector(
         val anyMissing = cached.any {
             !it.isVanished &&
                 it.downloadStatus !in setOf("paused", "cancelled") &&
-                (it.localPath.startsWith("http") || !File(it.localPath).exists())
+                (it.localPath.startsWith("http") || !File(it.localPath).exists() || File(it.localPath).length() == 0L)
         }
         if (!highlight.isVanished && cached.isNotEmpty() && !anyMissing) return@withContext cached
         val cookie = sessionManager.getCookieString().takeIf { it.isNotBlank() }
-        val fresh = archiveHighlightStoriesForEntity(highlight, cookie, notifyChanges = false)
+        val fresh = archiveHighlightStoriesForEntity(
+            highlight = highlight,
+            cookie = cookie,
+            notifyChanges = false,
+            userInitiated = true
+        )
         if (fresh.isNotEmpty()) {
             // Self-heal highlight if it was previously falsely marked vanished
             if (highlight.isVanished) {
@@ -2984,13 +2990,27 @@ class ProfileInspector(
                 )
             }
             fresh
-        } else cached
+        } else {
+            // Still try downloading any pending cached items even if live refresh returned empty
+            val pendingCached = cached.filter {
+                !it.isVanished && (it.localPath.startsWith("http") || !File(it.localPath).exists())
+            }
+            if (pendingCached.isNotEmpty()) {
+                mediaDownloadOrchestrator?.enqueueHighlightMediaBatch(
+                    items = pendingCached,
+                    highlightTitle = highlight.title,
+                    userInitiated = true
+                )
+            }
+            cached
+        }
     }
 
     private suspend fun syncAndArchiveActiveStoriesInternal(
         target: TargetEntity,
         cookie: String?,
-        notifyChanges: Boolean
+        notifyChanges: Boolean,
+        userInitiated: Boolean = false
     ): List<HighlightMediaEntity> = withContext(Dispatchers.IO) {
         val cleanUser = target.username.trim().trimStart('@').lowercase()
         val virtualId = "active_story:$cleanUser"
@@ -3083,7 +3103,7 @@ class ProfileInspector(
                 mediaDownloadOrchestrator?.enqueueHighlightMediaBatch(
                     items = unarchivedToQueue,
                     highlightTitle = null,
-                    userInitiated = false
+                    userInitiated = userInitiated
                 )
             }
         }
@@ -3253,26 +3273,131 @@ class ProfileInspector(
 
     suspend fun fetchActiveStoriesOnDemand(target: TargetEntity): List<HighlightMediaEntity> = withContext(Dispatchers.IO) {
         val cookie = sessionManager.getCookieString().takeIf { it.isNotBlank() }
-        val active = syncAndArchiveActiveStoriesInternal(target, cookie, notifyChanges = false)
+        val active = syncAndArchiveActiveStoriesInternal(
+            target = target,
+            cookie = cookie,
+            notifyChanges = false,
+            userInitiated = true
+        )
         if (active.isNotEmpty()) active
         else database.highlightDao().getArchivedStoriesListForUser(target.username.trim().trimStart('@').lowercase())
     }
 
-    suspend fun syncStoriesAndHighlightsNow(username: String) = withContext(Dispatchers.IO) {
+    suspend fun syncStoriesAndHighlightsNow(username: String): Pair<Int, Int> = withContext(Dispatchers.IO) {
         val cleanUser = username.trim().trimStart('@').lowercase()
         lastHighlightTrayCheckMs.remove(cleanUser)
         lastActiveStoriesCheckMs.remove(cleanUser)
-        val target = database.targetDao().getTarget(cleanUser) ?: return@withContext
+        val target = database.targetDao().getTarget(cleanUser) ?: return@withContext (0 to 0)
         val cookie = sessionManager.getCookieString().takeIf { it.isNotBlank() }
-        archiveHighlightsAndPosts(
-            username = cleanUser,
-            targetId = target.instagramId,
-            cookie = cookie,
-            wasPrivateToPublic = false,
-            isPrivate = target.isPrivate,
-            forceFullPagination = false,
-            storyGrew = true
+        AppLogger.i("ProfileInspector", "syncStoriesAndHighlightsNow(@$cleanUser) start (hasSession=${!cookie.isNullOrBlank()})")
+
+        val stories = try {
+            syncAndArchiveActiveStoriesInternal(
+                target = target,
+                cookie = cookie,
+                notifyChanges = true,
+                userInitiated = true
+            )
+        } catch (e: Exception) {
+            AppLogger.w("ProfileInspector", "syncStoriesAndHighlightsNow(@$cleanUser) stories error: ${e.message}")
+            emptyList()
+        }
+
+        var highlightItemsCount = 0
+        try {
+            val highlightDao = database.highlightDao()
+            val existingHighlights = highlightDao.getHighlightsListForUser(cleanUser)
+            val existingById = existingHighlights.associateBy { it.id }
+            val trayResult = instagramEngine.fetchUserHighlightsDetailed(
+                userId = target.instagramId,
+                cookieString = cookie,
+                username = cleanUser,
+                isPrivate = target.isPrivate
+            )
+            val nowMs = System.currentTimeMillis()
+            val activeHighlights = if (trayResult.highlights.isNotEmpty()) {
+                val vaultManager = VaultStorageManager.getInstance(context)
+                val mapped = trayResult.highlights.map { hl ->
+                    val safeId = hl.id.replace(":", "_")
+                    var localCover = existingById[hl.id]?.localCoverPath
+                    val existingVaultCover = vaultManager.getVaultMediaFile(cleanUser, "highlights", "${safeId}_cover.jpg")
+                    if (existingVaultCover != null && vaultManager.readEncryptedFile(existingVaultCover) != null) {
+                        localCover = existingVaultCover.absolutePath
+                    } else if (!hl.coverUrl.isNullOrBlank()) {
+                        val tempCover = File(context.cacheDir, "hl_cover_${safeId}_${System.currentTimeMillis()}.jpg")
+                        try {
+                            instagramEngine.downloadImage(hl.coverUrl, tempCover)
+                            val valid = com.instalogger.app.engine.media.MediaFileValidator.validateAndHash(tempCover)
+                            if (valid != null && !valid.isVideo) {
+                                localCover = vaultManager.saveEncryptedFile(cleanUser, "highlights", "${safeId}_cover.jpg", tempCover.readBytes()).absolutePath
+                            }
+                        } catch (_: Exception) {
+                        } finally {
+                            try { tempCover.delete() } catch (_: Exception) {}
+                        }
+                    }
+                    HighlightEntity(
+                        id = hl.id,
+                        username = cleanUser,
+                        title = hl.title.cleanDisplayText(),
+                        coverUrl = hl.coverUrl ?: "",
+                        localCoverPath = localCover,
+                        mediaCount = hl.mediaCount,
+                        archivedAt = existingById[hl.id]?.archivedAt ?: nowMs,
+                        isVanished = false,
+                        vanishedAt = null
+                    )
+                }
+                highlightDao.insertHighlights(mapped)
+                mapped
+            } else {
+                existingHighlights.filter { !it.isVanished }
+            }
+
+            val sem = Semaphore(2)
+            coroutineScope {
+                activeHighlights.map { hlEntity ->
+                    async {
+                        sem.withPermit {
+                            try {
+                                archiveHighlightStoriesForEntity(
+                                    highlight = hlEntity,
+                                    cookie = cookie,
+                                    notifyChanges = false,
+                                    userInitiated = true
+                                ).size
+                            } catch (e: Exception) {
+                                if (e is kotlinx.coroutines.CancellationException) throw e
+                                AppLogger.w("ProfileInspector", "Manual highlight archive error (${hlEntity.id}): ${e.message}")
+                                0
+                            }
+                        }
+                    }
+                }.awaitAll().sum().also { highlightItemsCount = it }
+            }
+        } catch (e: Exception) {
+            AppLogger.w("ProfileInspector", "syncStoriesAndHighlightsNow(@$cleanUser) highlights error: ${e.message}")
+        }
+
+        // Also enqueue any pending highlight/story media in DB for immediate archiving
+        try {
+            val allPending = (database.highlightDao().getArchivedStoriesListForUser(cleanUser) +
+                database.highlightDao().getAllHighlightMediaListForUser(cleanUser))
+                .filter { !it.isVanished && (it.localPath.startsWith("http") || !File(it.localPath).exists() || File(it.localPath).length() == 0L) }
+            if (allPending.isNotEmpty()) {
+                mediaDownloadOrchestrator?.enqueueHighlightMediaBatch(
+                    items = allPending,
+                    highlightTitle = null,
+                    userInitiated = true
+                )
+            }
+        } catch (_: Exception) {}
+
+        AppLogger.i(
+            "ProfileInspector",
+            "syncStoriesAndHighlightsNow(@$cleanUser) done: stories=${stories.size}, highlightItems=$highlightItemsCount"
         )
+        stories.size to highlightItemsCount
     }
 
     suspend fun deleteArchivedStoryOrHighlightItem(item: HighlightMediaEntity): Long = withContext(Dispatchers.IO) {

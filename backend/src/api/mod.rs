@@ -75,6 +75,15 @@ pub fn create_router(db: Database, scheduler: Arc<Scheduler>) -> Router {
         .route("/targets/{id}/posts/{shortcode}/comments", get(comments::list_post_comments))
         .route("/targets/{id}/posts/{shortcode}/comments/sync", post(comments::sync_post_comments))
         .route("/targets/{id}/posts/{shortcode}/comments/export", get(comments::export_post_comments))
+        .route("/targets/{id}/comments/archive-all", post(comments::archive_all_target_comments))
+        .route("/targets/{id}/comments/archive-status", get(comments::get_comment_archive_status))
+        .route("/targets/{id}/comments/archive-cancel", post(comments::cancel_comment_archive))
+        .route(
+            "/comment-trackers",
+            get(comments::list_comment_trackers).post(comments::add_comment_tracker),
+        )
+        .route("/comment-trackers/{id}", axum::routing::delete(comments::delete_comment_tracker))
+        .route("/comment-trackers/{id}/toggle", post(comments::toggle_comment_tracker))
         .route("/comment-media/{dedup_key}", get(comments::serve_comment_media))
         .route("/comment-media/{dedup_key}/download", get(comments::download_comment_media))
         .route("/targets/{id}/reposts", get(reposts::list_target_reposts))
@@ -119,6 +128,8 @@ pub fn create_router(db: Database, scheduler: Arc<Scheduler>) -> Router {
             "/dev-logs",
             get(dev_logs::get_dev_logs).delete(dev_logs::clear_dev_logs),
         )
+        .route("/dev-logs/config", post(dev_logs::update_dev_logs_config))
+        .route("/dev-logs/export", get(dev_logs::export_dev_logs))
         .route("/ws", get(ws::ws_handler));
 
     let cors = CorsLayer::new()

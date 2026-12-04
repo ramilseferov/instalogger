@@ -4,9 +4,12 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use serde::Deserialize;
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::api::AppState;
 use crate::models::PostComment;
@@ -14,6 +17,65 @@ use crate::models::PostComment;
 #[derive(Deserialize)]
 pub struct ExportQuery {
     pub format: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SyncCommentsQuery {
+    pub limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+pub struct BatchArchivePayload {
+    pub limit_per_post: Option<usize>,
+    pub max_posts: Option<usize>,
+}
+
+#[derive(Deserialize)]
+pub struct AddCommentTrackerPayload {
+    pub target_id: Option<String>,
+    pub tracked_username: String,
+    pub note: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ToggleCommentTrackerPayload {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchArchiveStatus {
+    pub target_id: String,
+    pub running: bool,
+    pub cancelled: bool,
+    pub total_posts: usize,
+    pub processed_posts: usize,
+    pub succeeded_posts: usize,
+    pub failed_posts: usize,
+    pub total_comments_collected: usize,
+    pub current_shortcode: Option<String>,
+    pub last_error: Option<String>,
+    pub updated_at: String,
+}
+
+struct BatchJobEntry {
+    status: BatchArchiveStatus,
+    cancel_flag: Arc<AtomicBool>,
+}
+
+fn batch_jobs() -> &'static Mutex<HashMap<String, BatchJobEntry>> {
+    static JOBS: OnceLock<Mutex<HashMap<String, BatchJobEntry>>> = OnceLock::new();
+    JOBS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn resolve_session_path(username: &str) -> Option<String> {
+    let per_user = format!("sessions/session_{}.json", username);
+    if std::path::Path::new(&per_user).exists() {
+        Some(per_user)
+    } else if std::path::Path::new("sessions/instagram_session.json").exists() {
+        Some("sessions/instagram_session.json".to_string())
+    } else {
+        None
+    }
 }
 
 pub async fn list_post_comments(
@@ -32,9 +94,174 @@ pub async fn list_post_comments(
     }
 }
 
+async fn run_single_post_comment_sync(
+    state: &AppState,
+    target_id: &str,
+    target_username: &str,
+    shortcode: &str,
+    limit: usize,
+) -> Result<(Vec<PostComment>, String, Vec<String>, Option<String>, usize, usize), String> {
+    let session_opt = resolve_session_path(target_username);
+    let detailed = state
+        .scheduler
+        .worker
+        .fetch_comments_detailed(shortcode, session_opt.as_deref(), limit)
+        .await
+        .map_err(|e| {
+            crate::api::dev_logs::push_dev_log(
+                "E",
+                "CommentsAPI",
+                &format!("sync_post_comments({}) worker error: {}", shortcode, e),
+            );
+            e.to_string()
+        })?;
+
+    let now_iso = Utc::now().to_rfc3339();
+    let existing_ids: std::collections::HashSet<String> = state
+        .db
+        .list_post_comments(shortcode)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+
+    let is_authoritative_complete = !detailed.comments.is_empty()
+        && detailed
+            .comments
+            .iter()
+            .all(|c| c.collection_status == "complete");
+
+    let mapped: Vec<PostComment> = detailed
+        .comments
+        .into_iter()
+        .map(|c| PostComment {
+            id: c.id,
+            post_id: shortcode.to_string(),
+            target_id: target_id.to_string(),
+            parent_comment_id: c.parent_comment_id,
+            author_username: c.author_username,
+            author_full_name: c.author_full_name,
+            is_verified: c.is_verified,
+            text: c.text,
+            like_count: c.like_count,
+            reply_count: c.reply_count,
+            created_at: c.created_at,
+            collection_status: c.collection_status,
+            media_key: c.media_key,
+            media_type: c.media_type,
+            media_url: c.media_url,
+            media_preview_url: c.media_preview_url,
+            media_width: c.media_width,
+            media_height: c.media_height,
+            media_title: c.media_title,
+            is_deleted: false,
+            deleted_at: None,
+            first_seen_at: Some(now_iso.clone()),
+            last_seen_at: Some(now_iso.clone()),
+        })
+        .collect();
+
+    if !mapped.is_empty() {
+        let _ = state.db.upsert_post_comments(&mapped);
+    }
+
+    // Deleted-comment diffing only when we have a complete non-empty snapshot
+    let deleted_count = if is_authoritative_complete {
+        let seen_ids: Vec<String> = mapped.iter().map(|c| c.id.clone()).collect();
+        state
+            .db
+            .mark_missing_comments_deleted(shortcode, &seen_ids)
+            .unwrap_or(0)
+    } else {
+        0
+    };
+
+    // Match newly discovered comments against enabled comment trackers
+    let mut tracker_hits = 0usize;
+    if let Ok(trackers) = state.db.list_comment_trackers() {
+        let active: Vec<_> = trackers
+            .into_iter()
+            .filter(|t| {
+                t.enabled
+                    && t.target_id
+                        .as_deref()
+                        .map(|tid| tid.is_empty() || tid == target_id)
+                        .unwrap_or(true)
+            })
+            .collect();
+        if !active.is_empty() {
+            for c in &mapped {
+                if existing_ids.contains(&c.id) {
+                    continue;
+                }
+                let author_lower = c.author_username.trim().to_lowercase();
+                if active.iter().any(|t| t.tracked_username == author_lower) {
+                    tracker_hits += 1;
+                    let preview: String = c.text.chars().take(120).collect();
+                    let _ = state.db.insert_notification(
+                        target_id,
+                        target_username,
+                        "comment_tracker_hit",
+                        &format!("Tracked commenter @{} on @{}", c.author_username, target_username),
+                        &format!("/p/{}: {}", shortcode, preview),
+                    );
+                }
+            }
+        }
+    }
+
+    // Silently record deduplicated GIF metadata in background (zero eager binary downloads)
+    if !mapped.is_empty() {
+        let db_bg = state.db.clone();
+        let mapped_bg = mapped.clone();
+        tokio::spawn(async move {
+            let _ = db_bg.upsert_comment_media_assets(&mapped_bg);
+        });
+    }
+
+    let stored = state.db.list_post_comments(shortcode).unwrap_or(mapped);
+    if detailed.error_message.is_some() || stored.is_empty() {
+        crate::api::dev_logs::push_dev_log(
+            "W",
+            "CommentsAPI",
+            &format!(
+                "sync_post_comments({}) stored={} source={} err={:?} diag={}",
+                shortcode,
+                stored.len(),
+                detailed.source,
+                detailed.error_message,
+                detailed.diagnostics.join(" | ")
+            ),
+        );
+    } else {
+        crate::api::dev_logs::push_dev_log(
+            "I",
+            "CommentsAPI",
+            &format!(
+                "sync_post_comments({}) OK: stored={} source={} deleted={} tracker_hits={}",
+                shortcode,
+                stored.len(),
+                detailed.source,
+                deleted_count,
+                tracker_hits
+            ),
+        );
+    }
+
+    Ok((
+        stored,
+        detailed.source,
+        detailed.diagnostics,
+        detailed.error_message,
+        deleted_count,
+        tracker_hits,
+    ))
+}
+
 pub async fn sync_post_comments(
     State(state): State<Arc<AppState>>,
     Path((target_id, shortcode)): Path<(String, String)>,
+    Query(query): Query<SyncCommentsQuery>,
 ) -> impl IntoResponse {
     let target = match state.db.get_target(&target_id) {
         Ok(Some(t)) => t,
@@ -52,59 +279,301 @@ pub async fn sync_post_comments(
         }
     };
 
-    let session_file = format!("sessions/session_{}.json", target.username);
-    let session_path = if std::path::Path::new(&session_file).exists() {
-        Some(session_file.as_str())
-    } else if std::path::Path::new("sessions/instagram_session.json").exists() {
-        Some("sessions/instagram_session.json")
-    } else {
-        None
-    };
+    let default_limit = state
+        .db
+        .get_setting("comment_archive_max_per_post")
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(500);
+    let limit = query.limit.unwrap_or(default_limit).clamp(10, 5000);
 
-    match state
-        .scheduler
-        .worker
-        .fetch_comments(&shortcode, session_path, 200)
-        .await
+    match run_single_post_comment_sync(&state, &target.id, &target.username, &shortcode, limit).await
     {
-        Ok(fetched) => {
-            let mapped: Vec<PostComment> = fetched
-                .into_iter()
-                .map(|c| PostComment {
-                    id: c.id,
-                    post_id: shortcode.clone(),
-                    target_id: target.id.clone(),
-                    parent_comment_id: c.parent_comment_id,
-                    author_username: c.author_username,
-                    author_full_name: c.author_full_name,
-                    is_verified: c.is_verified,
-                    text: c.text,
-                    like_count: c.like_count,
-                    reply_count: c.reply_count,
-                    created_at: c.created_at,
-                    collection_status: c.collection_status,
-                    media_key: c.media_key,
-                    media_type: c.media_type,
-                    media_url: c.media_url,
-                    media_preview_url: c.media_preview_url,
-                    media_width: c.media_width,
-                    media_height: c.media_height,
-                    media_title: c.media_title,
-                })
-                .collect();
-            let _ = state.db.upsert_post_comments(&mapped);
-            // Silently record deduplicated GIF metadata in background (zero eager binary downloads)
-            let db_bg = state.db.clone();
-            let mapped_bg = mapped.clone();
-            tokio::spawn(async move {
-                let _ = db_bg.upsert_comment_media_assets(&mapped_bg);
-            });
-            let stored = state.db.list_post_comments(&shortcode).unwrap_or(mapped);
-            (
-                StatusCode::OK,
-                Json(json!({ "status": "ok", "comments": stored, "count": stored.len() })),
+        Ok((stored, source, diagnostics, error_message, deleted_count, tracker_hits)) => (
+            StatusCode::OK,
+            Json(json!({
+                "status": "ok",
+                "comments": stored,
+                "count": stored.len(),
+                "source": source,
+                "diagnostics": diagnostics,
+                "error_message": error_message,
+                "deleted_count": deleted_count,
+                "tracker_hits": tracker_hits
+            })),
+        ),
+        Err(msg) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "status": "error", "message": msg })),
+        ),
+    }
+}
+
+pub async fn archive_all_target_comments(
+    State(state): State<Arc<AppState>>,
+    Path(target_id): Path<String>,
+    payload: Option<Json<BatchArchivePayload>>,
+) -> impl IntoResponse {
+    let target = match state.db.get_target(&target_id) {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "status": "not_found", "message": "Target not found" })),
             )
         }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "status": "error", "message": e.to_string() })),
+            )
+        }
+    };
+
+    let already_running = batch_jobs()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&target.id).map(|e| e.status.running))
+        .unwrap_or(false);
+    if already_running {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "status": "already_running", "message": "Batch comment archive already running for this target" })),
+        );
+    }
+
+    let req = payload.map(|p| p.0);
+    let default_limit = state
+        .db
+        .get_setting("comment_archive_max_per_post")
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(500);
+    let limit_per_post = req
+        .as_ref()
+        .and_then(|r| r.limit_per_post)
+        .unwrap_or(default_limit)
+        .clamp(20, 5000);
+    let max_posts = req.as_ref().and_then(|r| r.max_posts).unwrap_or(100).clamp(1, 500);
+
+    let all_media = state
+        .db
+        .list_media_by_target(&target.id, None)
+        .unwrap_or_default();
+    let shortcodes: Vec<String> = all_media
+        .into_iter()
+        .filter(|m| m.media_type == "post" || m.media_type == "reel")
+        .take(max_posts)
+        .map(|m| m.id)
+        .collect();
+
+    let total_posts = shortcodes.len();
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let init_status = BatchArchiveStatus {
+        target_id: target.id.clone(),
+        running: total_posts > 0,
+        cancelled: false,
+        total_posts,
+        processed_posts: 0,
+        succeeded_posts: 0,
+        failed_posts: 0,
+        total_comments_collected: 0,
+        current_shortcode: shortcodes.first().cloned(),
+        last_error: None,
+        updated_at: Utc::now().to_rfc3339(),
+    };
+
+    if let Ok(mut map) = batch_jobs().lock() {
+        map.insert(
+            target.id.clone(),
+            BatchJobEntry {
+                status: init_status.clone(),
+                cancel_flag: cancel_flag.clone(),
+            },
+        );
+    }
+
+    if total_posts == 0 {
+        return (
+            StatusCode::OK,
+            Json(json!({ "status": "ok", "job": init_status })),
+        );
+    }
+
+    let state_bg = state.clone();
+    let tid = target.id.clone();
+    let tuser = target.username.clone();
+    tokio::spawn(async move {
+        crate::api::dev_logs::push_dev_log(
+            "I",
+            "CommentsBatch",
+            &format!("Starting batch comment archive for @{} ({} posts, limit={})", tuser, total_posts, limit_per_post),
+        );
+        for sc in shortcodes {
+            if cancel_flag.load(Ordering::Relaxed) {
+                if let Ok(mut map) = batch_jobs().lock() {
+                    if let Some(entry) = map.get_mut(&tid) {
+                        entry.status.running = false;
+                        entry.status.cancelled = true;
+                        entry.status.current_shortcode = None;
+                        entry.status.updated_at = Utc::now().to_rfc3339();
+                    }
+                }
+                crate::api::dev_logs::push_dev_log("W", "CommentsBatch", &format!("Batch comment archive cancelled for @{}", tuser));
+                return;
+            }
+            if let Ok(mut map) = batch_jobs().lock() {
+                if let Some(entry) = map.get_mut(&tid) {
+                    entry.status.current_shortcode = Some(sc.clone());
+                    entry.status.updated_at = Utc::now().to_rfc3339();
+                }
+            }
+            match run_single_post_comment_sync(&state_bg, &tid, &tuser, &sc, limit_per_post).await {
+                Ok((stored, _, _, err_opt, _, _)) => {
+                    if let Ok(mut map) = batch_jobs().lock() {
+                        if let Some(entry) = map.get_mut(&tid) {
+                            entry.status.processed_posts += 1;
+                            if err_opt.is_some() && stored.is_empty() {
+                                entry.status.failed_posts += 1;
+                                entry.status.last_error = err_opt;
+                            } else {
+                                entry.status.succeeded_posts += 1;
+                                entry.status.total_comments_collected += stored.len();
+                            }
+                            entry.status.updated_at = Utc::now().to_rfc3339();
+                        }
+                    }
+                }
+                Err(e) => {
+                    if let Ok(mut map) = batch_jobs().lock() {
+                        if let Some(entry) = map.get_mut(&tid) {
+                            entry.status.processed_posts += 1;
+                            entry.status.failed_posts += 1;
+                            entry.status.last_error = Some(e);
+                            entry.status.updated_at = Utc::now().to_rfc3339();
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        }
+        if let Ok(mut map) = batch_jobs().lock() {
+            if let Some(entry) = map.get_mut(&tid) {
+                entry.status.running = false;
+                entry.status.current_shortcode = None;
+                entry.status.updated_at = Utc::now().to_rfc3339();
+            }
+        }
+        crate::api::dev_logs::push_dev_log("I", "CommentsBatch", &format!("Finished batch comment archive for @{}", tuser));
+    });
+
+    (
+        StatusCode::OK,
+        Json(json!({ "status": "ok", "job": init_status })),
+    )
+}
+
+pub async fn get_comment_archive_status(Path(target_id): Path<String>) -> impl IntoResponse {
+    let status = batch_jobs()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&target_id).map(|e| e.status.clone()))
+        .unwrap_or(BatchArchiveStatus {
+            target_id,
+            running: false,
+            cancelled: false,
+            total_posts: 0,
+            processed_posts: 0,
+            succeeded_posts: 0,
+            failed_posts: 0,
+            total_comments_collected: 0,
+            current_shortcode: None,
+            last_error: None,
+            updated_at: Utc::now().to_rfc3339(),
+        });
+    (StatusCode::OK, Json(json!({ "status": "ok", "job": status })))
+}
+
+pub async fn cancel_comment_archive(Path(target_id): Path<String>) -> impl IntoResponse {
+    let mut found = false;
+    if let Ok(mut map) = batch_jobs().lock() {
+        if let Some(entry) = map.get_mut(&target_id) {
+            entry.cancel_flag.store(true, Ordering::Relaxed);
+            entry.status.cancelled = true;
+            found = true;
+        }
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "status": "ok", "cancelled": found })),
+    )
+}
+
+pub async fn list_comment_trackers(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    match state.db.list_comment_trackers() {
+        Ok(trackers) => (
+            StatusCode::OK,
+            Json(json!({ "status": "ok", "trackers": trackers })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "status": "error", "message": e.to_string() })),
+        ),
+    }
+}
+
+pub async fn add_comment_tracker(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<AddCommentTrackerPayload>,
+) -> impl IntoResponse {
+    let username = payload.tracked_username.trim().trim_start_matches('@');
+    if username.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "status": "error", "message": "tracked_username is required" })),
+        );
+    }
+    match state.db.add_comment_tracker(
+        payload.target_id.as_deref(),
+        username,
+        payload.note.as_deref().unwrap_or(""),
+    ) {
+        Ok(tracker) => (
+            StatusCode::OK,
+            Json(json!({ "status": "ok", "tracker": tracker })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "status": "error", "message": e.to_string() })),
+        ),
+    }
+}
+
+pub async fn delete_comment_tracker(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> impl IntoResponse {
+    match state.db.delete_comment_tracker(id) {
+        Ok(_) => (StatusCode::OK, Json(json!({ "status": "ok" }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "status": "error", "message": e.to_string() })),
+        ),
+    }
+}
+
+pub async fn toggle_comment_tracker(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(payload): Json<ToggleCommentTrackerPayload>,
+) -> impl IntoResponse {
+    match state.db.set_comment_tracker_enabled(id, payload.enabled) {
+        Ok(_) => (
+            StatusCode::OK,
+            Json(json!({ "status": "ok", "enabled": payload.enabled })),
+        ),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "status": "error", "message": e.to_string() })),
@@ -126,11 +595,11 @@ pub async fn export_post_comments(
 
     match fmt.as_str() {
         "csv" => {
-            let mut out = String::from("id,parent_id,author,verified,likes,replies,created_at,media_key,media_type,media_url,text\n");
+            let mut out = String::from("id,parent_id,author,verified,likes,replies,created_at,is_deleted,deleted_at,media_key,media_type,media_url,text\n");
             for c in &comments {
                 let esc = c.text.replace('"', "\"\"").replace('\n', " ");
                 out.push_str(&format!(
-                    "\"{}\",\"{}\",\"{}\",{},{},{},\"{}\",\"{}\",\"{}\",\"{}\",\"{}\"\n",
+                    "\"{}\",\"{}\",\"{}\",{},{},{},\"{}\",{},\"{}\",\"{}\",\"{}\",\"{}\",\"{}\"\n",
                     c.id,
                     c.parent_comment_id.as_deref().unwrap_or(""),
                     c.author_username,
@@ -138,6 +607,8 @@ pub async fn export_post_comments(
                     c.like_count,
                     c.reply_count,
                     c.created_at,
+                    c.is_deleted,
+                    c.deleted_at.as_deref().unwrap_or(""),
                     c.media_key.as_deref().unwrap_or(""),
                     c.media_type.as_deref().unwrap_or(""),
                     c.media_url.as_deref().unwrap_or(""),
@@ -160,13 +631,14 @@ pub async fn export_post_comments(
             let mut out = format!("# Comments for /p/{}\n\nTotal: {}\n\n", safe_code, comments.len());
             for c in &comments {
                 let prefix = if c.parent_comment_id.is_some() { "  - " } else { "- " };
+                let deleted_tag = if c.is_deleted { " `[DELETED]`" } else { "" };
                 let media_part = match c.media_url.as_deref() {
                     Some(u) if !u.is_empty() => format!(" ![GIF]({})", u),
                     _ => String::new(),
                 };
                 out.push_str(&format!(
-                    "{}**@{}** ({} likes · {}): {}{}\n",
-                    prefix, c.author_username, c.like_count, c.created_at, c.text, media_part
+                    "{}**@{}**{} ({} likes · {}): {}{}\n",
+                    prefix, c.author_username, deleted_tag, c.like_count, c.created_at, c.text, media_part
                 ));
             }
             (
@@ -185,13 +657,14 @@ pub async fn export_post_comments(
             let mut out = format!("Comments for /p/{} ({})\n\n", safe_code, comments.len());
             for c in &comments {
                 let indent = if c.parent_comment_id.is_some() { "  -> " } else { "" };
+                let deleted_tag = if c.is_deleted { " [DELETED]" } else { "" };
                 let media_part = match c.media_url.as_deref() {
                     Some(u) if !u.is_empty() => format!(" [GIF: {}]", u),
                     _ => String::new(),
                 };
                 out.push_str(&format!(
-                    "{}@{} [{} likes | {}]: {}{}\n",
-                    indent, c.author_username, c.like_count, c.created_at, c.text, media_part
+                    "{}@{}{} [{} likes | {}]: {}{}\n",
+                    indent, c.author_username, deleted_tag, c.like_count, c.created_at, c.text, media_part
                 ));
             }
             (

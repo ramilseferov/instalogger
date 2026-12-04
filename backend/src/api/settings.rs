@@ -41,6 +41,10 @@ pub struct SettingsPayload {
     pub reposts_cache_retention_days: Option<i64>,
     pub reposts_notify_new: Option<bool>,
     pub reposts_notify_vanished: Option<bool>,
+    pub log_max_entries: Option<i64>,
+    pub log_min_level: Option<String>,
+    pub comment_archive_concurrency: Option<i64>,
+    pub comment_archive_max_per_post: Option<i64>,
 }
 
 pub async fn get_settings(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -136,6 +140,10 @@ pub async fn get_settings(State(state): State<Arc<AppState>>) -> impl IntoRespon
                 "reposts_cache_retention_days": get_i64("reposts_cache_retention_days", 30),
                 "reposts_notify_new": get_bool("reposts_notify_new", true),
                 "reposts_notify_vanished": get_bool("reposts_notify_vanished", true),
+                "log_max_entries": get_i64("log_max_entries", crate::api::dev_logs::current_max_entries() as i64),
+                "log_min_level": state.db.get_setting("log_min_level").unwrap_or(None).unwrap_or_else(|| crate::api::dev_logs::current_min_level().to_string()),
+                "comment_archive_concurrency": get_i64("comment_archive_concurrency", 2),
+                "comment_archive_max_per_post": get_i64("comment_archive_max_per_post", 500),
             }
         })),
     )
@@ -258,6 +266,21 @@ pub async fn update_settings(
     }
     if let Some(v) = payload.reposts_notify_vanished {
         let _ = state.db.set_setting("reposts_notify_vanished", &v.to_string());
+    }
+    if payload.log_max_entries.is_some() || payload.log_min_level.is_some() {
+        let max_opt = payload.log_max_entries.map(|v| v.max(0) as usize);
+        crate::api::dev_logs::configure(max_opt, payload.log_min_level.as_deref());
+        let _ = state.db.set_setting(
+            "log_max_entries",
+            &crate::api::dev_logs::current_max_entries().to_string(),
+        );
+        let _ = state.db.set_setting("log_min_level", crate::api::dev_logs::current_min_level());
+    }
+    if let Some(v) = payload.comment_archive_concurrency {
+        let _ = state.db.set_setting("comment_archive_concurrency", &v.clamp(1, 6).to_string());
+    }
+    if let Some(v) = payload.comment_archive_max_per_post {
+        let _ = state.db.set_setting("comment_archive_max_per_post", &v.clamp(20, 5000).to_string());
     }
     state.scheduler.downloads.notify_settings_changed();
 

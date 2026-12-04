@@ -15,6 +15,7 @@ async fn main() -> Result<()> {
     tracing_subscriber::registry()
         .with(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .with(tracing_subscriber::fmt::layer())
+        .with(instalogger_backend::api::dev_logs::DevLogTracingLayer)
         .init();
 
     info!("Starting InstaLogger Daemon...");
@@ -28,6 +29,14 @@ async fn main() -> Result<()> {
     let db_path = "data/instalogger.db";
     let db = Database::init(db_path)?;
     info!("SQLite database initialized at {}", db_path);
+
+    let saved_log_max = db
+        .get_setting("log_max_entries")
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<usize>().ok());
+    let saved_log_min = db.get_setting("log_min_level").ok().flatten();
+    instalogger_backend::api::dev_logs::configure(saved_log_max, saved_log_min.as_deref());
 
     if db.get_setting("dashboard_pin_hash")?.unwrap_or_default().is_empty() {
         let path = std::env::var_os("INSTALOGGER_PIN_FILE").ok_or_else(|| anyhow::anyhow!(

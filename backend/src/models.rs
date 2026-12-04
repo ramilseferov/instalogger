@@ -136,6 +136,24 @@ pub struct PostComment {
     pub media_height: i64,
     #[serde(default)]
     pub media_title: Option<String>,
+    #[serde(default)]
+    pub is_deleted: bool,
+    #[serde(default)]
+    pub deleted_at: Option<String>,
+    #[serde(default)]
+    pub first_seen_at: Option<String>,
+    #[serde(default)]
+    pub last_seen_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommentTracker {
+    pub id: i64,
+    pub target_id: Option<String>,
+    pub tracked_username: String,
+    pub note: String,
+    pub enabled: bool,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

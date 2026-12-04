@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { api } from '../../api/client';
-import { ProviderHealth, StorageOverview } from '../../types';
+import { ProviderHealth, StorageCleanupScope, StorageOverview } from '../../types';
 import { useI18n } from '../../i18n';
 import { Card } from '../common/Card';
 import { Button } from '../common/Button';
@@ -40,7 +40,7 @@ export const StorageManagerView: React.FC<StorageManagerViewProps> = ({ onBack }
     load();
   }, [load]);
 
-  const runCleanup = async (scope: 'logs' | 'target_media' | 'orphans', targetId?: string) => {
+  const runCleanup = async (scope: StorageCleanupScope, targetId?: string) => {
     setBusy(true);
     try {
       await api.cleanupStorage(scope, targetId);
@@ -86,7 +86,7 @@ export const StorageManagerView: React.FC<StorageManagerViewProps> = ({ onBack }
           </div>
         ) : (
           <>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
               <div className="bg-[var(--bg-surface)] rounded-2xl p-4 border border-[var(--border-subtle)]">
                 <div className="text-lg font-semibold text-[#0C7FF2] dark:text-[#58A6FF] tabular-nums">
                   {fmtBytes(storage.total_bytes)}
@@ -98,6 +98,12 @@ export const StorageManagerView: React.FC<StorageManagerViewProps> = ({ onBack }
                   {fmtBytes(storage.archives_bytes)}
                 </div>
                 <div className="text-xs text-[var(--text-muted)] mt-0.5">{t.archived}</div>
+              </div>
+              <div className="bg-[var(--bg-surface)] rounded-2xl p-4 border border-[var(--border-subtle)]">
+                <div className="text-lg font-semibold text-[var(--text-primary)] tabular-nums">
+                  {fmtBytes(storage.comment_cache_bytes || 0)}
+                </div>
+                <div className="text-xs text-[var(--text-muted)] mt-0.5">GIF Cache</div>
               </div>
               <div className="bg-[var(--bg-surface)] rounded-2xl p-4 border border-[var(--border-subtle)]">
                 <div className="text-lg font-semibold text-[var(--text-primary)] tabular-nums">
@@ -120,7 +126,15 @@ export const StorageManagerView: React.FC<StorageManagerViewProps> = ({ onBack }
                   {t.storage_orphans}: <span className="font-mono font-semibold">{storage.orphan_dirs}</span> ({fmtBytes(storage.orphan_bytes)})
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy || (storage.comment_cache_bytes || 0) === 0}
+                  onClick={() => runCleanup('comment_media_cache')}
+                >
+                  Clear GIF Cache
+                </Button>
                 <Button size="sm" variant="secondary" disabled={busy} onClick={() => runCleanup('logs')}>
                   {t.storage_clear_logs}
                 </Button>
@@ -138,45 +152,116 @@ export const StorageManagerView: React.FC<StorageManagerViewProps> = ({ onBack }
             <section className="space-y-2.5">
               <h2 className="text-xs font-medium text-[var(--text-muted)] px-1">{t.storage_per_profile}</h2>
               <div className="space-y-2.5">
-                {storage.targets.map((item) => (
-                  <Card key={item.target_id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-[var(--text-primary)]">@{item.username}</span>
-                        <span className="text-xs font-mono tabular-nums text-[#0C7FF2] dark:text-[#58A6FF]">
-                          {fmtBytes(item.total_bytes)}
-                        </span>
-                        <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                          ({item.file_count} {t.files_count})
-                        </span>
+                {storage.targets.map((item) => {
+                  const granularActions: Array<{
+                    scope: StorageCleanupScope;
+                    label: string;
+                    meta: string;
+                    disabled: boolean;
+                  }> = [
+                    {
+                      scope: 'target_posts',
+                      label: t.instagram_posts,
+                      meta: fmtBytes(item.posts_bytes),
+                      disabled: item.posts_bytes === 0,
+                    },
+                    {
+                      scope: 'target_reels',
+                      label: 'Reels',
+                      meta: fmtBytes(item.reels_bytes),
+                      disabled: item.reels_bytes === 0,
+                    },
+                    {
+                      scope: 'target_stories',
+                      label: t.stories,
+                      meta: fmtBytes(item.stories_bytes),
+                      disabled: item.stories_bytes === 0,
+                    },
+                    {
+                      scope: 'target_highlights',
+                      label: t.highlights,
+                      meta: fmtBytes(item.highlights_bytes),
+                      disabled: item.highlights_bytes === 0,
+                    },
+                    {
+                      scope: 'target_avatars',
+                      label: 'Avatars',
+                      meta: fmtBytes(item.avatars_bytes),
+                      disabled: item.avatars_bytes === 0,
+                    },
+                    {
+                      scope: 'target_comments',
+                      label: t.comments_title || 'Comments',
+                      meta: `${item.comments_count || 0}`,
+                      disabled: (item.comments_count || 0) === 0,
+                    },
+                    {
+                      scope: 'target_reposts',
+                      label: 'Reposts',
+                      meta: `${item.reposts_count || 0}`,
+                      disabled: (item.reposts_count || 0) === 0,
+                    },
+                    {
+                      scope: 'target_followers',
+                      label: 'Followers',
+                      meta: item.relationships_count != null ? `${item.relationships_count}` : 'Clear',
+                      disabled: item.relationships_count != null && item.relationships_count === 0,
+                    },
+                  ];
+
+                  return (
+                    <Card key={item.target_id} className="space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-semibold text-[var(--text-primary)]">@{item.username}</span>
+                            <span className="text-xs font-mono tabular-nums text-[#0C7FF2] dark:text-[#58A6FF]">
+                              {fmtBytes(item.total_bytes)}
+                            </span>
+                            <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                              ({item.file_count} {t.files_count})
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <a
+                            href={`/api/storage/export/${encodeURIComponent(item.target_id)}`}
+                            download
+                            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-xs font-medium text-[var(--text-primary)]"
+                          >
+                            <Download size={13} /> ZIP
+                          </a>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            icon={<Trash2 size={13} />}
+                            disabled={busy || item.total_bytes === 0}
+                            onClick={() => runCleanup('target_media', item.target_id)}
+                          >
+                            {t.clear}
+                          </Button>
+                        </div>
                       </div>
-                      <div className="flex flex-wrap gap-2 text-[11px] text-[var(--text-muted)] tabular-nums">
-                        <span>{t.instagram_posts}: {fmtBytes(item.posts_bytes)}</span>
-                        <span>Reels: {fmtBytes(item.reels_bytes)}</span>
-                        <span>{t.stories}: {fmtBytes(item.stories_bytes)}</span>
-                        <span>{t.highlights}: {fmtBytes(item.highlights_bytes)}</span>
+
+                      <div className="flex flex-wrap gap-1.5 pt-2 border-t border-[var(--border-subtle)]">
+                        {granularActions.map((act) => (
+                          <button
+                            key={act.scope}
+                            type="button"
+                            disabled={busy || act.disabled}
+                            onClick={() => runCleanup(act.scope, item.target_id)}
+                            title={`${t.clear} ${act.label}`}
+                            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-[var(--bg-subtle)] hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 border border-[var(--border-subtle)] hover:border-rose-500/25 text-[11px] text-[var(--text-secondary)] disabled:opacity-40 disabled:pointer-events-none transition-colors tabular-nums"
+                          >
+                            <span>{act.label}:</span>
+                            <span className="font-mono font-medium">{act.meta}</span>
+                            {!act.disabled && <Trash2 size={10} className="opacity-70" />}
+                          </button>
+                        ))}
                       </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <a
-                        href={`/api/storage/export/${encodeURIComponent(item.target_id)}`}
-                        download
-                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-xs font-medium text-[var(--text-primary)]"
-                      >
-                        <Download size={13} /> ZIP
-                      </a>
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        icon={<Trash2 size={13} />}
-                        disabled={busy || item.total_bytes === 0}
-                        onClick={() => runCleanup('target_media', item.target_id)}
-                      >
-                        {t.clear}
-                      </Button>
-                    </div>
-                  </Card>
-                ))}
+                    </Card>
+                  );
+                })}
               </div>
             </section>
 

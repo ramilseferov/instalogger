@@ -119,6 +119,11 @@ class CommentArchiveManager(
         _jobs.update { it + (key to initialState) }
         postProgressNotification(initialState, isFirstAlert = true)
 
+        AppLogger.i(
+            "CommentArchiveManager",
+            "Starting background comment archive for @$key: posts=${distinctPosts.size}, concurrency=$safeConcurrency, maxPerPost=$effectiveMax"
+        )
+
         val job = scope.launch {
             val completedCounter = AtomicInteger(0)
             val failedCounter = AtomicInteger(0)
@@ -151,6 +156,15 @@ class CommentArchiveManager(
                                     val foundNow = commentsCounter.addAndGet(res.comments.size)
                                     if (!res.errorMessage.isNullOrBlank() && res.comments.isEmpty()) {
                                         failedCounter.incrementAndGet()
+                                        AppLogger.w(
+                                            "CommentArchiveManager",
+                                            "Post @$key/${post.id} returned 0 comments: ${res.errorMessage}"
+                                        )
+                                    } else {
+                                        AppLogger.d(
+                                            "CommentArchiveManager",
+                                            "Post @$key/${post.id} synced ${res.comments.size} comments (progress=$doneNow/${distinctPosts.size})"
+                                        )
                                     }
                                     if (res.rateLimited) {
                                         rateLimitedFlag.set(true)
@@ -176,7 +190,7 @@ class CommentArchiveManager(
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
-                                    AppLogger.w("CommentArchiveManager", "Failed comment archive on @$key/${post.id}: ${e.message}")
+                                    AppLogger.e("CommentArchiveManager", "Failed comment archive on @$key/${post.id}", e)
                                     val doneNow = completedCounter.incrementAndGet()
                                     val failedNow = failedCounter.incrementAndGet()
                                     updateJobState(key) { st ->
@@ -219,6 +233,10 @@ class CommentArchiveManager(
                     finishedAt = finishedAt
                 )
                 _jobs.update { it + (key to finalState) }
+                AppLogger.i(
+                    "CommentArchiveManager",
+                    "Archive finished for @$key: completed=$doneFinal/${distinctPosts.size}, failed=$failedFinal, comments=$foundFinal, cancelled=$cancelled, rateLimited=${rateLimitedFlag.get()}"
+                )
                 postFinalNotification(finalState)
             }
         }

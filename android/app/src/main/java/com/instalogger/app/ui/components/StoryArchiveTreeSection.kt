@@ -134,7 +134,7 @@ fun buildStoryChronologicalTree(stories: List<HighlightMediaEntity>): List<Story
 
 private fun isStoryArchivedFast(story: HighlightMediaEntity): Boolean {
     if (story.localPath.isBlank() || story.localPath.startsWith("http")) return false
-    return story.fileSize > 0L || story.downloadStatus == "completed"
+    return story.fileSize > 0L || story.downloadStatus == "complete" || story.downloadStatus == "completed"
 }
 
 private fun checkStoryOnDiskIo(story: HighlightMediaEntity): Boolean {

@@ -5,15 +5,19 @@ import {
   SystemSettings,
   TargetPoolConfig,
   DevLogEntry,
+  DevLogsConfig,
+  DevLogsResponse,
   DownloadsResponse,
   RelationshipsResponse,
   FollowerHistoryPoint,
   MediaAsset,
   PostComment,
+  PostCommentsSyncResponse,
   ProviderHealth,
   NotificationRecord,
   NotificationRule,
   StorageOverview,
+  StorageCleanupScope,
   AuthStatus,
   UpdateCheckResult,
   BackupImportOptions,
@@ -235,6 +239,57 @@ export const api = {
     return data.logs || [];
   },
 
+  async getDevLogsFull(params?: {
+    level?: string;
+    tag?: string;
+    search?: string;
+    limit?: number;
+  }): Promise<DevLogsResponse> {
+    const qs = new URLSearchParams();
+    if (params?.level && params.level !== 'ALL') qs.set('level', params.level);
+    if (params?.tag) qs.set('tag', params.tag);
+    if (params?.search) qs.set('q', params.search);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const q = qs.toString();
+    const res = await fetch(`${BASE_URL}/dev-logs${q ? `?${q}` : ''}`);
+    const data = await parseJsonOrThrow(res);
+    return {
+      logs: data.logs || [],
+      total: Number(data.count ?? data.total ?? (data.logs?.length || 0)),
+      tags: Array.isArray(data.tags) ? data.tags : [],
+      config: {
+        max_entries: Number(data.config?.max_entries ?? 5000),
+        min_level: String(data.config?.min_level ?? 'D'),
+      },
+    };
+  },
+
+  async updateDevLogsConfig(cfg: Partial<DevLogsConfig>): Promise<DevLogsConfig> {
+    const res = await fetch(`${BASE_URL}/dev-logs/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cfg),
+    });
+    const data = await parseJsonOrThrow(res);
+    return {
+      max_entries: Number(data.config?.max_entries ?? cfg.max_entries ?? 5000),
+      min_level: String(data.config?.min_level ?? cfg.min_level ?? 'D'),
+    };
+  },
+
+  getDevLogsExportUrl(params: {
+    format: 'txt' | 'jsonl';
+    level?: string;
+    tag?: string;
+    search?: string;
+  }): string {
+    const qs = new URLSearchParams({ format: params.format });
+    if (params.level && params.level !== 'ALL') qs.set('level', params.level);
+    if (params.tag) qs.set('tag', params.tag);
+    if (params.search) qs.set('q', params.search);
+    return `${BASE_URL}/dev-logs/export?${qs.toString()}`;
+  },
+
   async clearDevLogs(): Promise<void> {
     const res = await fetch(`${BASE_URL}/dev-logs`, { method: 'DELETE' });
     await parseJsonOrThrow(res);
@@ -297,13 +352,31 @@ export const api = {
     return data.comments || [];
   },
 
-  async syncPostComments(targetId: string, shortcode: string): Promise<PostComment[]> {
+  async syncPostComments(targetId: string, shortcode: string, limit?: number): Promise<PostComment[]> {
+    const result = await this.syncPostCommentsDetailed(targetId, shortcode, limit);
+    return result.comments;
+  },
+
+  async syncPostCommentsDetailed(
+    targetId: string,
+    shortcode: string,
+    limit?: number
+  ): Promise<PostCommentsSyncResponse> {
+    const qs = limit && limit > 0 ? `?limit=${encodeURIComponent(String(limit))}` : '';
     const res = await fetch(
-      `${BASE_URL}/targets/${encodeURIComponent(targetId)}/posts/${encodeURIComponent(shortcode)}/comments/sync`,
+      `${BASE_URL}/targets/${encodeURIComponent(targetId)}/posts/${encodeURIComponent(shortcode)}/comments/sync${qs}`,
       { method: 'POST' }
     );
     const data = await parseJsonOrThrow(res);
-    return data.comments || [];
+    return {
+      comments: data.comments || [],
+      count: Number(data.count ?? (data.comments?.length || 0)),
+      fetched: Number(data.fetched ?? data.count ?? 0),
+      deleted_detected: Number(data.deleted_count ?? data.deleted_detected ?? 0),
+      source: data.source ?? null,
+      diagnostics: Array.isArray(data.diagnostics) ? data.diagnostics : [],
+      error_message: data.error_message ?? null,
+    };
   },
 
   async getNotifications(): Promise<{ notifications: NotificationRecord[]; unread_count: number }> {
@@ -352,7 +425,7 @@ export const api = {
     return await parseJsonOrThrow(res);
   },
 
-  async cleanupStorage(scope: 'logs' | 'target_media' | 'orphans', target_id?: string): Promise<void> {
+  async cleanupStorage(scope: StorageCleanupScope, target_id?: string): Promise<void> {
     const res = await fetch(`${BASE_URL}/storage/cleanup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

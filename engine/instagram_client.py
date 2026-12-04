@@ -289,39 +289,60 @@ def parse_profile_and_posts_from_ssr_html(html: str, username: str, limit: int =
 
 
 def parse_highlights_from_ssr_html(html: str) -> List[Dict[str, Any]]:
-    """Extract highlight trays from Instagram Desktop SSR HTML (lox_highlights_connection / edge_highlight_reels)."""
+    """Extract highlight trays from Instagram Desktop SSR HTML (Polaris & legacy schemas)."""
     results: List[Dict[str, Any]] = []
     seen_ids = set()
 
+    def push_node(node: Any):
+        if not isinstance(node, dict):
+            return
+        raw_id = str(node.get("id") or node.get("pk") or "").strip()
+        if not raw_id:
+            return
+        norm_id = raw_id if raw_id.startswith("highlight:") else f"highlight:{raw_id}"
+        if norm_id in seen_ids:
+            return
+        seen_ids.add(norm_id)
+        cover_media = node.get("cover_media") if isinstance(node.get("cover_media"), dict) else {}
+        cover = (
+            node.get("cover_media_cropped_thumbnail_url")
+            or cover_media.get("thumbnail_src")
+            or (cover_media.get("cropped_image_version") or {}).get("url")
+            or (cover_media.get("full_image_version") or {}).get("url")
+            or (node.get("cover_media_cropped_thumbnail") or {}).get("url")
+            or ""
+        )
+        results.append({
+            "id": norm_id,
+            "title": str(node.get("title") or "Highlight").strip() or "Highlight",
+            "cover_url": str(cover),
+            "media_count": int(node.get("media_count") or 0),
+        })
+
     def walk(elem: Any):
         if isinstance(elem, dict):
-            conn = elem.get("lox_highlights_connection") or elem.get("edge_highlight_reels")
-            if isinstance(conn, dict) and isinstance(conn.get("edges"), list):
-                for edge in conn["edges"]:
-                    node = edge.get("node") if isinstance(edge, dict) else None
-                    if not isinstance(node, dict):
-                        continue
-                    raw_id = str(node.get("id") or "").strip()
-                    if not raw_id:
-                        continue
-                    norm_id = raw_id if raw_id.startswith("highlight:") else f"highlight:{raw_id}"
-                    if norm_id in seen_ids:
-                        continue
-                    seen_ids.add(norm_id)
-                    cover_media = node.get("cover_media") if isinstance(node.get("cover_media"), dict) else {}
-                    cover = (
-                        node.get("cover_media_cropped_thumbnail_url")
-                        or cover_media.get("thumbnail_src")
-                        or (cover_media.get("cropped_image_version") or {}).get("url")
-                        or (node.get("cover_media_cropped_thumbnail") or {}).get("url")
-                        or ""
-                    )
-                    results.append({
-                        "id": norm_id,
-                        "title": str(node.get("title") or "Highlight").strip() or "Highlight",
-                        "cover_url": str(cover),
-                        "media_count": int(node.get("media_count") or 0),
-                    })
+            for key in (
+                "lox_highlights_connection",
+                "edge_highlight_reels",
+                "xdt_api__v1__highlights__highlights_tray__connection",
+                "highlights",
+            ):
+                conn = elem.get(key)
+                if isinstance(conn, dict) and isinstance(conn.get("edges"), list):
+                    for edge in conn["edges"]:
+                        node = edge.get("node") if isinstance(edge, dict) else None
+                        push_node(node)
+            tray_wrap = elem.get("xdt_api__v1__highlights__highlights_tray")
+            if isinstance(tray_wrap, dict) and isinstance(tray_wrap.get("tray"), list):
+                for node in tray_wrap["tray"]:
+                    push_node(node)
+            if isinstance(elem.get("tray"), list):
+                for node in elem["tray"]:
+                    if isinstance(node, dict) and (
+                        str(node.get("id") or "").startswith("highlight:")
+                        or node.get("reel_type") == "highlight_reel"
+                    ):
+                        push_node(node)
             for v in elem.values():
                 walk(v)
         elif isinstance(elem, list):
@@ -330,7 +351,7 @@ def parse_highlights_from_ssr_html(html: str) -> List[Dict[str, Any]]:
 
     for match in re.finditer(r'<script[^>]*type="application/json"[^>]*>(.*?)</script>', html, re.DOTALL):
         raw = match.group(1)
-        if "lox_highlights_connection" not in raw and "edge_highlight_reels" not in raw:
+        if not any(k in raw for k in ("lox_highlights_connection", "edge_highlight_reels", "highlights_tray", "highlight:")):
             continue
         try:
             walk(json.loads(raw))
@@ -422,9 +443,18 @@ def parse_reels_media_json(data: Dict[str, Any], reel_key: Optional[str] = None)
 
 
 def parse_stories_from_ssr_html(html: str) -> List[Dict[str, Any]]:
-    """Extract active/highlight story items from Desktop SSR HTML (xdt_api__v1__feed__reels_media__connection)."""
+    """Extract active/highlight story items from Desktop SSR HTML across Polaris and legacy schemas."""
     results: List[Dict[str, Any]] = []
     seen = set()
+
+    def collect_items(items: Any):
+        if not isinstance(items, list):
+            return
+        for item in items:
+            parsed = parse_single_story_node(item)
+            if parsed and parsed["id"] not in seen:
+                seen.add(parsed["id"])
+                results.append(parsed)
 
     def walk(elem: Any):
         if isinstance(elem, dict):
@@ -432,12 +462,23 @@ def parse_stories_from_ssr_html(html: str) -> List[Dict[str, Any]]:
             if isinstance(conn, dict) and isinstance(conn.get("edges"), list):
                 for edge in conn["edges"]:
                     node = edge.get("node") if isinstance(edge, dict) else None
-                    if isinstance(node, dict) and isinstance(node.get("items"), list):
-                        for item in node["items"]:
-                            parsed = parse_single_story_node(item)
-                            if parsed and parsed["id"] not in seen:
-                                seen.add(parsed["id"])
-                                results.append(parsed)
+                    if isinstance(node, dict):
+                        collect_items(node.get("items"))
+            rm_wrap = elem.get("xdt_api__v1__feed__reels_media")
+            if isinstance(rm_wrap, dict) and isinstance(rm_wrap.get("reels_media"), list):
+                for reel in rm_wrap["reels_media"]:
+                    if isinstance(reel, dict):
+                        collect_items(reel.get("items"))
+            if isinstance(elem.get("reels_media"), list):
+                for reel in elem["reels_media"]:
+                    if isinstance(reel, dict):
+                        collect_items(reel.get("items"))
+            if isinstance(elem.get("reels"), dict):
+                for reel in elem["reels"].values():
+                    if isinstance(reel, dict):
+                        collect_items(reel.get("items"))
+            if isinstance(elem.get("reel"), dict):
+                collect_items(elem["reel"].get("items"))
             for v in elem.values():
                 walk(v)
         elif isinstance(elem, list):
@@ -446,7 +487,7 @@ def parse_stories_from_ssr_html(html: str) -> List[Dict[str, Any]]:
 
     for match in re.finditer(r'<script[^>]*type="application/json"[^>]*>(.*?)</script>', html, re.DOTALL):
         raw = match.group(1)
-        if "xdt_api__v1__feed__reels_media__connection" not in raw:
+        if not any(k in raw for k in ("xdt_api__v1__feed__reels_media__connection", "xdt_api__v1__feed__reels_media", "reels_media")):
             continue
         try:
             walk(json.loads(raw))
@@ -876,15 +917,23 @@ class InstagramClient:
         clean_user = username.strip().lstrip("@").lower()
         uid = str(user_id).strip() if user_id and str(user_id).isdigit() else None
 
-        # Tier 1: Authenticated Mobile & Web v1 REST APIs
-        if uid and self.has_session:
+        # Tier 1: Mobile & Web v1 REST APIs (also attempts guest-bootstrapped web REST when sessionless)
+        if uid:
+            self._ensure_guest_cookies()
             referer = f"https://www.instagram.com/stories/{clean_user}/"
-            candidates = [
-                (f"https://i.instagram.com/api/v1/feed/reels_media/?reel_ids={uid}", IG_ANDROID_APP_UA),
-                (f"https://i.instagram.com/api/v1/feed/user/{uid}/story/", IG_ANDROID_APP_UA),
-                (f"https://www.instagram.com/api/v1/feed/reels_media/?reel_ids={uid}", DESKTOP_UA),
-                (f"https://www.instagram.com/api/v1/feed/user/{uid}/story/", DESKTOP_UA),
-            ]
+            candidates = (
+                [
+                    (f"https://i.instagram.com/api/v1/feed/reels_media/?reel_ids={uid}", IG_ANDROID_APP_UA),
+                    (f"https://i.instagram.com/api/v1/feed/user/{uid}/story/", IG_ANDROID_APP_UA),
+                    (f"https://www.instagram.com/api/v1/feed/reels_media/?reel_ids={uid}", DESKTOP_UA),
+                    (f"https://www.instagram.com/api/v1/feed/user/{uid}/story/", DESKTOP_UA),
+                ]
+                if self.has_session
+                else [
+                    (f"https://www.instagram.com/api/v1/feed/reels_media/?reel_ids={uid}", DESKTOP_UA),
+                    (f"https://www.instagram.com/api/v1/feed/user/{uid}/story/", DESKTOP_UA),
+                ]
+            )
             for url, ua in candidates:
                 try:
                     headers = dict(self.session.headers)
@@ -895,12 +944,9 @@ class InstagramClient:
                         payload = resp.json()
                         items = parse_reels_media_json(payload, reel_key=uid)
                         if items:
-                            self.last_stories_authoritative = True
+                            self.last_stories_authoritative = self.has_session
                             return items
-                        # Only treat an empty REST response as authoritative when Instagram explicitly returns
-                        # the target reel object with an empty items array AND latest_reel_media == 0.
-                        # Ambiguous {"reels": {}, "status": "ok"} is frequently returned on soft throttles!
-                        if isinstance(payload, dict) and payload.get("status") == "ok":
+                        if self.has_session and isinstance(payload, dict) and payload.get("status") == "ok":
                             reels_map = payload.get("reels") if isinstance(payload.get("reels"), dict) else {}
                             explicit_reel = reels_map.get(uid) or payload.get("reel")
                             if isinstance(explicit_reel, dict):
@@ -911,22 +957,25 @@ class InstagramClient:
                 except Exception as e:
                     logger.debug(f"v1 active stories failed ({url}): {e}")
 
-        # Tier 2: Desktop SSR on /stories/<username>/
+        # Tier 2: Desktop SSR on /stories/<username>/ with full Chrome headers + cookies
         try:
+            self._ensure_guest_cookies()
             ssr_url = f"https://www.instagram.com/stories/{clean_user}/"
             doc_headers = {
                 "User-Agent": DESKTOP_UA,
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
                 "Accept-Language": "en-US,en;q=0.9",
+                "Sec-Ch-Ua": '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+                "Sec-Ch-Ua-Mobile": "?0",
+                "Sec-Ch-Ua-Platform": '"Windows"',
                 "Sec-Fetch-Dest": "document",
                 "Sec-Fetch-Mode": "navigate",
-                "Sec-Fetch-Site": "none",
+                "Sec-Fetch-Site": "same-origin",
+                "Sec-Fetch-User": "?1",
+                "Upgrade-Insecure-Requests": "1",
+                "Referer": f"https://www.instagram.com/{clean_user}/",
             }
-            resp = (
-                self.session.get(ssr_url, headers=doc_headers, timeout=15)
-                if self.has_session
-                else requests.get(ssr_url, headers=doc_headers, timeout=15)
-            )
+            resp = self.session.get(ssr_url, headers=doc_headers, timeout=15)
             if resp.status_code == 200 and resp.text:
                 items = parse_stories_from_ssr_html(resp.text)
                 if items:
@@ -985,17 +1034,23 @@ class InstagramClient:
 
         doc_headers = {
             "User-Agent": DESKTOP_UA,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.9",
+            "Sec-Ch-Ua": '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+            "Sec-Ch-Ua-Mobile": "?0",
+            "Sec-Ch-Ua-Platform": '"Windows"',
             "Sec-Fetch-Dest": "document",
             "Sec-Fetch-Mode": "navigate",
             "Sec-Fetch-Site": "none",
+            "Sec-Fetch-User": "?1",
+            "Upgrade-Insecure-Requests": "1",
         }
 
-        # Tier 1: Zero-Login Desktop SSR HTML (Polaris lox_highlights_connection)
+        # Tier 1: Zero-Login Desktop SSR HTML with guest cookies
         if not is_private and clean_user:
             try:
-                resp = requests.get(f"https://www.instagram.com/{clean_user}/", headers=doc_headers, timeout=15)
+                self._ensure_guest_cookies()
+                resp = self.session.get(f"https://www.instagram.com/{clean_user}/", headers=doc_headers, timeout=15)
                 if resp.status_code == 200 and resp.text:
                     ssr_trays = parse_highlights_from_ssr_html(resp.text)
                     if ssr_trays:
@@ -1099,6 +1154,7 @@ class InstagramClient:
         referer = f"https://www.instagram.com/stories/highlights/{numeric_id}/"
 
         # Tier 1: Mobile & Web v1 reels_media
+        self._ensure_guest_cookies()
         v1_candidates = (
             [
                 (f"https://i.instagram.com/api/v1/feed/reels_media/?reel_ids={encoded_id}", IG_ANDROID_APP_UA),
@@ -1120,21 +1176,23 @@ class InstagramClient:
             except Exception as e:
                 logger.debug(f"v1 reels_media failed ({v1_url}): {e}")
 
-        # Tier 2: Desktop SSR on /stories/highlights/<numeric_id>/
+        # Tier 2: Desktop SSR on /stories/highlights/<numeric_id>/ with full Chrome headers + cookies
         try:
             doc_headers = {
                 "User-Agent": DESKTOP_UA,
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
                 "Accept-Language": "en-US,en;q=0.9",
+                "Sec-Ch-Ua": '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+                "Sec-Ch-Ua-Mobile": "?0",
+                "Sec-Ch-Ua-Platform": '"Windows"',
                 "Sec-Fetch-Dest": "document",
                 "Sec-Fetch-Mode": "navigate",
-                "Sec-Fetch-Site": "none",
+                "Sec-Fetch-Site": "same-origin",
+                "Sec-Fetch-User": "?1",
+                "Upgrade-Insecure-Requests": "1",
+                "Referer": "https://www.instagram.com/",
             }
-            resp = (
-                self.session.get(referer, headers=doc_headers, timeout=15)
-                if self.has_session
-                else requests.get(referer, headers=doc_headers, timeout=15)
-            )
+            resp = self.session.get(referer, headers=doc_headers, timeout=15)
             if resp.status_code == 200 and resp.text:
                 stories = parse_stories_from_ssr_html(resp.text)
                 if stories:
