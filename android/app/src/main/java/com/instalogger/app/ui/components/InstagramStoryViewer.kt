@@ -128,6 +128,7 @@ fun InstagramStoryViewer(
                         app = app,
                         downloadStates = downloadStates,
                         viewerScope = viewerScope,
+                        onRetry = onRetry,
                         onDeleteItem = onDeleteItem,
                         onDismiss = onDismiss
                     )
@@ -145,6 +146,7 @@ private fun StoryMediaStage(
     app: InstaLoggerApp?,
     downloadStates: Map<String, PostDownloadState>,
     viewerScope: kotlinx.coroutines.CoroutineScope,
+    onRetry: (() -> Unit)?,
     onDeleteItem: ((HighlightMediaEntity) -> Unit)?,
     onDismiss: () -> Unit
 ) {
@@ -164,13 +166,14 @@ private fun StoryMediaStage(
         currentMedia.localPath.contains(".webm", ignoreCase = true)
 
     var isMediaFrameReady by remember(currentMedia.id) { mutableStateOf(false) }
+    var hasMediaLoadError by remember(currentMedia.id, currentMedia.mediaUrl) { mutableStateOf(false) }
 
     val mediaMeta by produceState(
         initialValue = StoryMediaResolved(
             localFile = null,
             diskBytes = currentMedia.fileSize,
             isArchivedOnDisk = !currentMedia.localPath.startsWith("http") &&
-                (currentMedia.fileSize > 0L || currentMedia.downloadStatus == "completed"),
+                (currentMedia.fileSize > 0L || currentMedia.downloadStatus == "complete" || currentMedia.downloadStatus == "completed"),
             videoPlaybackUri = if (isVideo && currentMedia.mediaUrl.isNotBlank()) Uri.parse(currentMedia.mediaUrl) else null,
             imageModel = currentMedia.mediaUrl
         ),
@@ -230,8 +233,8 @@ private fun StoryMediaStage(
 
     // Image story timer (videos drive progress directly via StreamingVideoPlayer)
     val stepIntervalMs = 50L
-    LaunchedEffect(safeIndex, isPaused, activeDurationMs, isVideo, isMediaFrameReady) {
-        if (isVideo || !isMediaFrameReady) return@LaunchedEffect
+    LaunchedEffect(safeIndex, isPaused, activeDurationMs, isVideo, isMediaFrameReady, hasMediaLoadError) {
+        if (isVideo || !isMediaFrameReady || hasMediaLoadError) return@LaunchedEffect
         if (currentProgress >= 1f) currentProgress = 0f
         while (isActive) {
             delay(stepIntervalMs)
@@ -323,12 +326,54 @@ private fun StoryMediaStage(
                     model = imgRequest,
                     contentDescription = highlight.title,
                     contentScale = ContentScale.Fit,
-                    onSuccess = { isMediaFrameReady = true },
-                    onError = { isMediaFrameReady = true },
+                    onSuccess = {
+                        hasMediaLoadError = false
+                        isMediaFrameReady = true
+                    },
+                    onError = {
+                        hasMediaLoadError = true
+                        isMediaFrameReady = true
+                    },
                     modifier = Modifier
                         .fillMaxSize()
                         .alpha(mediaAlpha)
                 )
+            }
+
+            if (hasMediaLoadError) {
+                Column(
+                    modifier = Modifier
+                        .padding(horizontal = 28.dp)
+                        .clip(ShapeTokens.MediumShape)
+                        .background(Color.Black.copy(alpha = 0.78f))
+                        .padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.highlight_empty_desc),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White,
+                        textAlign = TextAlign.Center
+                    )
+                    if (onRetry != null) {
+                        OutlinedButton(
+                            onClick = {
+                                hasMediaLoadError = false
+                                isMediaFrameReady = false
+                                onRetry()
+                            },
+                            shape = ShapeTokens.SmallShape
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.action_refresh_list),
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
             }
         }
 

@@ -501,15 +501,20 @@ fun ProfileDetailScreen(
                             highlights = highlights,
                             onHighlightClick = { hl ->
                                 val cachedItems = allHighlightMedia.filter { it.highlightId == hl.id }
+                                val needsRefresh = cachedItems.isEmpty() || cachedItems.any {
+                                    !it.isVanished && (it.localPath.startsWith("http") || it.fileSize == 0L)
+                                }
                                 activeHighlight = hl
                                 activeHighlightStartIndex = 0
                                 activeHighlightMedia = cachedItems
                                 isLoadingHighlightMedia = cachedItems.isEmpty()
-                                if (cachedItems.isEmpty()) {
+                                if (needsRefresh) {
                                     scope.launch {
                                         val fetched = app.profileInspector.fetchHighlightMediaOnDemand(hl)
                                         if (activeHighlight?.id == hl.id) {
-                                            activeHighlightMedia = fetched
+                                            if (fetched.isNotEmpty() || cachedItems.isEmpty()) {
+                                                activeHighlightMedia = fetched
+                                            }
                                             isLoadingHighlightMedia = false
                                         }
                                     }
@@ -1529,7 +1534,12 @@ fun ProfileDetailScreen(
                                                     isSyncingStories = true
                                                     scope.launch {
                                                         try {
-                                                            app.profileInspector.syncStoriesAndHighlightsNow(username)
+                                                            val (storiesFound, hlItemsFound) = app.profileInspector.syncStoriesAndHighlightsNow(username)
+                                                            if (storiesFound == 0 && hlItemsFound == 0 && !app.sessionManager.hasSession()) {
+                                                                snackbarHostState.showSnackbar(
+                                                                    context.getString(R.string.highlight_session_required_desc)
+                                                                )
+                                                            }
                                                         } finally {
                                                             isSyncingStories = false
                                                         }
@@ -1592,8 +1602,8 @@ fun ProfileDetailScreen(
                                 val hlDiskStats by produceState(
                                     initialValue = Triple(
                                         hlMedia.sumOf { it.fileSize },
-                                        hlMedia.count { !it.localPath.startsWith("http") && (it.fileSize > 0L || it.downloadStatus == "completed") },
-                                        hlMedia.filter { !it.isVanished && (it.localPath.startsWith("http") || (it.fileSize == 0L && it.downloadStatus != "completed")) }
+                                        hlMedia.count { !it.localPath.startsWith("http") && (it.fileSize > 0L || it.downloadStatus == "complete" || it.downloadStatus == "completed") },
+                                        hlMedia.filter { !it.isVanished && (it.localPath.startsWith("http") || (it.fileSize == 0L && it.downloadStatus != "complete" && it.downloadStatus != "completed")) }
                                     ),
                                     key1 = hlMedia,
                                     key2 = hl.localCoverPath
@@ -1632,12 +1642,15 @@ fun ProfileDetailScreen(
                                             activeHighlight = hl
                                             activeHighlightStartIndex = 0
                                             activeHighlightMedia = hlMedia
+                                            val needsRefresh = hlMedia.isEmpty() || hlPendingItems.isNotEmpty()
                                             isLoadingHighlightMedia = hlMedia.isEmpty()
-                                            if (hlMedia.isEmpty()) {
+                                            if (needsRefresh) {
                                                 scope.launch {
                                                     val fetched = app.profileInspector.fetchHighlightMediaOnDemand(hl)
                                                     if (activeHighlight?.id == hl.id) {
-                                                        activeHighlightMedia = fetched
+                                                        if (fetched.isNotEmpty() || hlMedia.isEmpty()) {
+                                                            activeHighlightMedia = fetched
+                                                        }
                                                         isLoadingHighlightMedia = false
                                                     }
                                                 }

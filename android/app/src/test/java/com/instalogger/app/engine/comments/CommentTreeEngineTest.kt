@@ -155,15 +155,15 @@ class CommentTreeEngineTest {
         assertTrue(json.contains("\"collection_status\": \"complete\""))
 
         val csv = CommentExporter.renderCsv(tree)
-        assertTrue(csv.startsWith("\uFEFFcomment_id,parent_comment_id,depth"))
+        assertTrue(csv.startsWith("\uFEFFpost_shortcode,media_id,post_url,comment_id,parent_comment_id"))
         assertTrue(csv.contains("\"Super paylaşım, uğurlar!\""))
 
-        val txt = CommentExporter.renderTxt("CxABC123", "target", tree, stats)
+        val txt = CommentExporter.render("CxABC123", "3200000001", "target", tree, stats, CommentExportFormat.TXT)
         assertTrue(txt.contains("├─ @bob"))
         assertTrue(txt.contains("└─ @charlie"))
 
-        val md = CommentExporter.renderMarkdown("CxABC123", "target", tree, stats)
-        assertTrue(md.contains("### @alice `(verified)`"))
+        val md = CommentExporter.render("CxABC123", "3200000001", "target", tree, stats, CommentExportFormat.MARKDOWN)
+        assertTrue(md.contains("### @alice `verified`"))
         assertTrue(md.contains("> **@bob**"))
     }
 }

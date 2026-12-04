@@ -12,7 +12,8 @@ class LanguageManagerTest {
         assertEquals("az", LanguageManager.normalizeLanguageCode("  AZ "))
         assertEquals("en", LanguageManager.normalizeLanguageCode("EN"))
         assertEquals("ru", LanguageManager.normalizeLanguageCode("ru"))
-        assertNull(LanguageManager.normalizeLanguageCode("fr"))
+        assertEquals("fr", LanguageManager.normalizeLanguageCode("fr"))
+        assertNull(LanguageManager.normalizeLanguageCode("xx"))
         assertNull(LanguageManager.normalizeLanguageCode(""))
         assertNull(LanguageManager.normalizeLanguageCode(null))
     }

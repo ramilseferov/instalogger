@@ -2,6 +2,7 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="playback_tmp" path="playback_tmp/" />
     <cache-path name="updates" path="updates/" />
+    <cache-path name="log_exports" path="log_exports/" />
     <files-path name="internal_files" path="." />
     <external-files-path name="external_archives" path="." />
 </paths>

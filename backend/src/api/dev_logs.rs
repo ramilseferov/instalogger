@@ -1,11 +1,32 @@
-use axum::{http::StatusCode, response::IntoResponse, Json};
+use axum::{
+    extract::Query,
+    http::{header, StatusCode},
+    response::IntoResponse,
+    Json,
+};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::VecDeque;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use tracing::field::{Field, Visit};
+use tracing::{Event, Level, Subscriber};
+use tracing_subscriber::layer::Context;
+use tracing_subscriber::Layer;
 
-const MAX_DEV_LOGS: usize = 1000;
+const DEFAULT_MAX_DEV_LOGS: usize = 5_000;
+const HARD_CAP_UNLIMITED: usize = 200_000;
+const JSONL_LOG_PATH: &str = "logs/dev_logs.jsonl";
+const JSONL_LOG_ROTATED_PATH: &str = "logs/dev_logs.jsonl.1";
+const JSONL_MAX_BYTES: u64 = 10 * 1024 * 1024; // 10 MB rotating sink
+
+static MAX_ENTRIES: AtomicUsize = AtomicUsize::new(DEFAULT_MAX_DEV_LOGS);
+// 0 = D (DEBUG), 1 = I (INFO), 2 = W (WARN), 3 = E (ERROR)
+static MIN_LEVEL: AtomicU8 = AtomicU8::new(0);
+static FILE_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DevLogEntry {
@@ -16,38 +37,161 @@ pub struct DevLogEntry {
     pub message: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct DevLogsQuery {
+    pub level: Option<String>,
+    pub tag: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DevLogsConfigPayload {
+    pub max_entries: Option<usize>,
+    pub min_level: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DevLogsExportQuery {
+    pub format: Option<String>,
+    pub level: Option<String>,
+    pub tag: Option<String>,
+    pub q: Option<String>,
+}
+
 struct DevLogBuffer {
     next_id: u64,
     entries: VecDeque<DevLogEntry>,
 }
 
+fn level_to_rank(level: &str) -> u8 {
+    match level.trim().to_uppercase().as_str() {
+        "D" | "DEBUG" | "TRACE" => 0,
+        "I" | "INFO" => 1,
+        "W" | "WARN" | "WARNING" => 2,
+        "E" | "ERROR" | "ERR" => 3,
+        _ => 1,
+    }
+}
+
+fn rank_to_level_str(rank: u8) -> &'static str {
+    match rank {
+        0 => "D",
+        1 => "I",
+        2 => "W",
+        _ => "E",
+    }
+}
+
+fn normalize_level_code(level: &str) -> &'static str {
+    rank_to_level_str(level_to_rank(level))
+}
+
+pub fn current_max_entries() -> usize {
+    MAX_ENTRIES.load(Ordering::Relaxed)
+}
+
+pub fn current_min_level() -> &'static str {
+    rank_to_level_str(MIN_LEVEL.load(Ordering::Relaxed))
+}
+
+/// Configures the ring buffer capacity (`0` = unlimited up to 200k) and minimum capture level.
+pub fn configure(max_entries: Option<usize>, min_level: Option<&str>) {
+    if let Some(m) = max_entries {
+        let clamped = if m == 0 {
+            0
+        } else {
+            m.clamp(500, HARD_CAP_UNLIMITED)
+        };
+        MAX_ENTRIES.store(clamped, Ordering::Relaxed);
+        let cap = if clamped == 0 { HARD_CAP_UNLIMITED } else { clamped };
+        if let Ok(mut guard) = buffer().lock() {
+            while guard.entries.len() > cap {
+                guard.entries.pop_front();
+            }
+        }
+    }
+    if let Some(lvl) = min_level {
+        MIN_LEVEL.store(level_to_rank(lvl), Ordering::Relaxed);
+    }
+}
+
 fn buffer() -> &'static Mutex<DevLogBuffer> {
     static STORE: OnceLock<Mutex<DevLogBuffer>> = OnceLock::new();
     STORE.get_or_init(|| {
-        let mut init_entries = VecDeque::with_capacity(MAX_DEV_LOGS);
+        let mut init_entries = VecDeque::with_capacity(DEFAULT_MAX_DEV_LOGS);
+        let mut next_id = 1u64;
+
+        // Hydrate recent persisted JSONL logs if available so restarts preserve diagnostics
+        if let Ok(content) = std::fs::read_to_string(JSONL_LOG_PATH) {
+            for line in content.lines().rev().take(2000).collect::<Vec<_>>().into_iter().rev() {
+                if let Ok(mut entry) = serde_json::from_str::<DevLogEntry>(line) {
+                    entry.id = next_id;
+                    next_id += 1;
+                    init_entries.push_back(entry);
+                }
+            }
+        }
+
         init_entries.push_back(DevLogEntry {
-            id: 1,
+            id: next_id,
             timestamp: Utc::now().to_rfc3339(),
             level: "I".to_string(),
             tag: "Daemon".to_string(),
-            message: "Developer log ring buffer initialized (redacted mode)".to_string(),
+            message: format!(
+                "Developer log ring buffer initialized (limit={}, min_level={}, redacted mode)",
+                current_max_entries(),
+                current_min_level()
+            ),
         });
+        next_id += 1;
+
         Mutex::new(DevLogBuffer {
-            next_id: 2,
+            next_id,
             entries: init_entries,
         })
     })
 }
 
+fn append_to_jsonl_sink(entry: &DevLogEntry) {
+    let lock = FILE_WRITE_LOCK.get_or_init(|| Mutex::new(()));
+    let Ok(_guard) = lock.lock() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all("logs");
+    if let Ok(meta) = std::fs::metadata(JSONL_LOG_PATH) {
+        if meta.len() >= JSONL_MAX_BYTES {
+            let _ = std::fs::rename(JSONL_LOG_PATH, JSONL_LOG_ROTATED_PATH);
+        }
+    }
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(JSONL_LOG_PATH) {
+        if let Ok(line) = serde_json::to_string(entry) {
+            let _ = writeln!(file, "{}", line);
+        }
+    }
+}
+
 /// Redacts session cookies and signed CDN query parameters so secrets never leak to UI logs.
 pub fn redact_secrets(raw: &str) -> String {
     let mut out = raw.to_string();
-    for key in ["sessionid=", "csrftoken=", "ds_user_id=", "rur=", "oh=", "oe=", "token="] {
+    for key in [
+        "sessionid=",
+        "csrftoken=",
+        "ds_user_id=",
+        "rur=",
+        "oh=",
+        "oe=",
+        "token=",
+        "authorization=",
+        "password=",
+    ] {
         let mut search_from = 0usize;
         while let Some(pos) = out[search_from..].find(key) {
             let start = search_from + pos + key.len();
             let end = out[start..]
-                .find(|c: char| c == ';' || c == '&' || c == ' ' || c == '"' || c == '\'' || c == '\n')
+                .find(|c: char| {
+                    c == ';' || c == '&' || c == ' ' || c == '"' || c == '\'' || c == '\n'
+                })
                 .map(|rel| start + rel)
                 .unwrap_or(out.len());
             if end > start {
@@ -62,33 +206,140 @@ pub fn redact_secrets(raw: &str) -> String {
 }
 
 pub fn push_dev_log(level: &str, tag: &str, message: &str) {
+    let rank = level_to_rank(level);
+    if rank < MIN_LEVEL.load(Ordering::Relaxed) {
+        return;
+    }
     let clean_msg = redact_secrets(message);
-    if let Ok(mut guard) = buffer().lock() {
+    let clean_tag = if tag.trim().is_empty() {
+        "System".to_string()
+    } else {
+        tag.trim().to_string()
+    };
+    let effective_limit = {
+        let configured = MAX_ENTRIES.load(Ordering::Relaxed);
+        if configured == 0 {
+            HARD_CAP_UNLIMITED
+        } else {
+            configured
+        }
+    };
+
+    let entry_opt = if let Ok(mut guard) = buffer().lock() {
         let id = guard.next_id;
         guard.next_id += 1;
-        if guard.entries.len() >= MAX_DEV_LOGS {
+        while guard.entries.len() >= effective_limit {
             guard.entries.pop_front();
         }
-        guard.entries.push_back(DevLogEntry {
+        let entry = DevLogEntry {
             id,
             timestamp: Utc::now().to_rfc3339(),
-            level: level.to_uppercase(),
-            tag: tag.to_string(),
+            level: normalize_level_code(level).to_string(),
+            tag: clean_tag,
             message: clean_msg,
-        });
+        };
+        guard.entries.push_back(entry.clone());
+        Some(entry)
+    } else {
+        None
+    };
+
+    if let Some(entry) = entry_opt {
+        append_to_jsonl_sink(&entry);
     }
 }
 
-pub async fn get_dev_logs() -> impl IntoResponse {
+/// Custom tracing Layer so all `tracing::info!/warn!/error!/debug!` events feed directly into dev_logs.
+pub struct DevLogTracingLayer;
+
+#[derive(Default)]
+struct MessageVisitor {
+    message: String,
+    fields: Vec<String>,
+}
+
+impl Visit for MessageVisitor {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.message = format!("{:?}", value);
+        } else {
+            self.fields.push(format!("{}={:?}", field.name(), value));
+        }
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "message" {
+            self.message = value.to_string();
+        } else {
+            self.fields.push(format!("{}={}", field.name(), value));
+        }
+    }
+}
+
+impl<S: Subscriber> Layer<S> for DevLogTracingLayer {
+    fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+        let meta = event.metadata();
+        let target = meta.target();
+        // Skip noisy low-level hyper/h2/mio internals at debug level
+        if (target.starts_with("hyper") || target.starts_with("h2") || target.starts_with("mio"))
+            && *meta.level() >= Level::DEBUG
+        {
+            return;
+        }
+        let level_code = match *meta.level() {
+            Level::ERROR => "E",
+            Level::WARN => "W",
+            Level::INFO => "I",
+            Level::DEBUG | Level::TRACE => "D",
+        };
+        let mut visitor = MessageVisitor::default();
+        event.record(&mut visitor);
+        let combined = if visitor.fields.is_empty() {
+            visitor.message
+        } else if visitor.message.is_empty() {
+            visitor.fields.join(" ")
+        } else {
+            format!("{} ({})", visitor.message, visitor.fields.join(", "))
+        };
+        if combined.trim().is_empty() {
+            return;
+        }
+        let short_tag = target
+            .rsplit("::")
+            .next()
+            .unwrap_or(target);
+        push_dev_log(level_code, short_tag, &combined);
+    }
+}
+
+fn parse_line_timestamp(line: &str) -> Option<String> {
+    let first = line.split_whitespace().next()?;
+    if first.len() >= 19 && first.contains('T') && first.as_bytes().get(4) == Some(&b'-') {
+        return Some(first.trim_matches(|c| c == '[' || c == ']').to_string());
+    }
+    None
+}
+
+fn collect_filtered_entries(
+    level_filter: Option<&str>,
+    tag_filter: Option<&str>,
+    q_filter: Option<&str>,
+    limit: Option<usize>,
+) -> Vec<DevLogEntry> {
     let mut entries: Vec<DevLogEntry> = buffer()
         .lock()
         .map(|g| g.entries.iter().cloned().collect())
         .unwrap_or_default();
 
-    // Also include tail of logs/instalogger.log if present on disk (redacted)
+    // Include tail of legacy logs/instalogger.log only if it has non-empty content
     if let Ok(content) = std::fs::read_to_string("logs/instalogger.log") {
+        let file_mtime = std::fs::metadata("logs/instalogger.log")
+            .and_then(|m| m.modified())
+            .ok()
+            .map(|st| chrono::DateTime::<Utc>::from(st).to_rfc3339())
+            .unwrap_or_else(|| Utc::now().to_rfc3339());
         let mut disk_id = 10_000_000u64;
-        for line in content.lines().rev().take(200).collect::<Vec<_>>().into_iter().rev() {
+        for line in content.lines().rev().take(250).collect::<Vec<_>>().into_iter().rev() {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -102,9 +353,10 @@ pub async fn get_dev_logs() -> impl IntoResponse {
             } else {
                 "I"
             };
+            let ts = parse_line_timestamp(trimmed).unwrap_or_else(|| file_mtime.clone());
             entries.push(DevLogEntry {
                 id: disk_id,
-                timestamp: Utc::now().to_rfc3339(),
+                timestamp: ts,
                 level: level.to_string(),
                 tag: "LogFile".to_string(),
                 message: redact_secrets(trimmed),
@@ -113,13 +365,155 @@ pub async fn get_dev_logs() -> impl IntoResponse {
         }
     }
 
+    let lvl_norm = level_filter
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| !s.is_empty() && s != "ALL");
+    let tag_norm = tag_filter
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty() && s != "all");
+    let q_norm = q_filter
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let mut filtered: Vec<DevLogEntry> = entries
+        .into_iter()
+        .filter(|e| {
+            let ok_lvl = match lvl_norm.as_deref() {
+                Some(l) => normalize_level_code(&e.level) == normalize_level_code(l),
+                None => true,
+            };
+            let ok_tag = match tag_norm.as_deref() {
+                Some(t) => e.tag.to_lowercase() == t,
+                None => true,
+            };
+            let ok_q = match q_norm.as_deref() {
+                Some(q) => {
+                    e.message.to_lowercase().contains(q) || e.tag.to_lowercase().contains(q)
+                }
+                None => true,
+            };
+            ok_lvl && ok_tag && ok_q
+        })
+        .collect();
+
+    if let Some(lim) = limit {
+        if lim > 0 && filtered.len() > lim {
+            let start = filtered.len() - lim;
+            filtered = filtered.split_off(start);
+        }
+    }
+    filtered
+}
+
+pub async fn get_dev_logs(Query(query): Query<DevLogsQuery>) -> impl IntoResponse {
+    let entries = collect_filtered_entries(
+        query.level.as_deref(),
+        query.tag.as_deref(),
+        query.q.as_deref(),
+        query.limit,
+    );
+    let mut tags: Vec<String> = entries
+        .iter()
+        .map(|e| e.tag.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    tags.truncate(40);
+
     (
         StatusCode::OK,
         Json(json!({
             "status": "ok",
-            "logs": entries
+            "logs": entries,
+            "count": entries.len(),
+            "tags": tags,
+            "config": {
+                "max_entries": current_max_entries(),
+                "min_level": current_min_level(),
+                "presets": [1500, 5000, 10000, 25000, 50000, 0]
+            }
         })),
     )
+}
+
+pub async fn update_dev_logs_config(
+    axum::extract::State(state): axum::extract::State<std::sync::Arc<crate::api::AppState>>,
+    Json(payload): Json<DevLogsConfigPayload>,
+) -> impl IntoResponse {
+    configure(payload.max_entries, payload.min_level.as_deref());
+    let max_val = current_max_entries();
+    let min_lvl = current_min_level();
+    let _ = state.db.set_setting("log_max_entries", &max_val.to_string());
+    let _ = state.db.set_setting("log_min_level", min_lvl);
+    push_dev_log(
+        "I",
+        "DevLogs",
+        &format!("Log config updated: max_entries={}, min_level={}", max_val, min_lvl),
+    );
+    (
+        StatusCode::OK,
+        Json(json!({
+            "status": "ok",
+            "config": {
+                "max_entries": max_val,
+                "min_level": min_lvl
+            }
+        })),
+    )
+}
+
+pub async fn export_dev_logs(Query(query): Query<DevLogsExportQuery>) -> impl IntoResponse {
+    let entries = collect_filtered_entries(
+        query.level.as_deref(),
+        query.tag.as_deref(),
+        query.q.as_deref(),
+        None,
+    );
+    let fmt = query.format.unwrap_or_else(|| "txt".to_string()).to_lowercase();
+    if fmt == "jsonl" || fmt == "json" {
+        let mut body = String::new();
+        for e in &entries {
+            if let Ok(line) = serde_json::to_string(e) {
+                body.push_str(&line);
+                body.push('\n');
+            }
+        }
+        (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8".to_string()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"instalogger_dev_logs.jsonl\"".to_string(),
+                ),
+            ],
+            body,
+        )
+    } else {
+        let mut body = format!(
+            "# InstaLogger Diagnostic Logs ({} entries, limit={}, min_level={})\n",
+            entries.len(),
+            current_max_entries(),
+            current_min_level()
+        );
+        for e in &entries {
+            body.push_str(&format!(
+                "{} [{}] [{}] {}\n",
+                e.timestamp, e.level, e.tag, e.message
+            ));
+        }
+        (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_string()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"instalogger_dev_logs.txt\"".to_string(),
+                ),
+            ],
+            body,
+        )
+    }
 }
 
 pub async fn clear_dev_logs() -> impl IntoResponse {
@@ -127,5 +521,7 @@ pub async fn clear_dev_logs() -> impl IntoResponse {
         guard.entries.clear();
     }
     let _ = std::fs::write("logs/instalogger.log", "");
+    let _ = std::fs::write(JSONL_LOG_PATH, "");
+    let _ = std::fs::remove_file(JSONL_LOG_ROTATED_PATH);
     (StatusCode::OK, Json(json!({ "status": "ok" })))
 }

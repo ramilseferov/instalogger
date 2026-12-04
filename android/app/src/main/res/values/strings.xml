@@ -1171,4 +1171,17 @@
     <string name="comment_gif_save_failed">Could not load or save GIF</string>
     <string name="comment_gif_share">Share</string>
     <string name="comment_gif_cloud_hint">Streamed from cloud via shared deduplicated cache. Saved to device only on download.</string>
+
+    <!-- Configurable Developer Logging Controls -->
+    <string name="dev_logs_config_title">Log Buffer &amp; Diagnostics</string>
+    <string name="dev_logs_limit_label">Log buffer limit</string>
+    <string name="dev_logs_limit_unlimited">Unlimited</string>
+    <string name="dev_logs_min_level_label">Minimum capture level</string>
+    <string name="dev_logs_stack_traces_title">Capture stack traces</string>
+    <string name="dev_logs_stack_traces_desc">Attach full exception stack traces to WARN and ERROR log entries.</string>
+    <string name="dev_logs_export_btn">Export logs</string>
+    <string name="dev_logs_export_txt">Export as TXT</string>
+    <string name="dev_logs_export_jsonl">Export as JSONL</string>
+    <string name="dev_logs_export_failed">Could not export log file</string>
+    <string name="dev_logs_all_tags">All tags</string>
 </resources>

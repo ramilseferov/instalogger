@@ -72,6 +72,17 @@ fn default_complete() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FetchCommentsResult {
+    pub comments: Vec<FetchedComment>,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub diagnostics: Vec<String>,
+    #[serde(default)]
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BlitzResult {
     pub status: String,
     pub profile: Option<ProfileSnapshot>,
@@ -188,6 +199,35 @@ impl WorkerBridge {
         }
     }
 
+    fn forward_worker_stderr(action: &str, stderr: &str) {
+        for raw_line in stderr.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(json_part) = trimmed.strip_prefix("[ENGINE_LOG]") {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_part.trim()) {
+                    let level = v.get("level").and_then(|x| x.as_str()).unwrap_or("I");
+                    let tag = v.get("tag").and_then(|x| x.as_str()).unwrap_or("PythonEngine");
+                    let msg = v.get("message").and_then(|x| x.as_str()).unwrap_or("");
+                    if !msg.is_empty() {
+                        crate::api::dev_logs::push_dev_log(level, tag, msg);
+                    }
+                    continue;
+                }
+            }
+            let lower = trimmed.to_lowercase();
+            let lvl = if lower.contains("traceback") || lower.contains("error") || lower.contains("exception") {
+                "E"
+            } else if lower.contains("warn") {
+                "W"
+            } else {
+                "D"
+            };
+            crate::api::dev_logs::push_dev_log(lvl, &format!("PyWorker:{}", action), trimmed);
+        }
+    }
+
     pub async fn check_profile(
         &self,
         target: &str,
@@ -206,6 +246,7 @@ impl WorkerBridge {
         let output = cmd.output().await?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
+        Self::forward_worker_stderr("check_profile", &stderr);
 
         if !output.status.success() || stdout.trim().is_empty() {
             return Err(anyhow!(
@@ -258,6 +299,7 @@ impl WorkerBridge {
         let output = cmd.output().await?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
+        Self::forward_worker_stderr("archive_blitz", &stderr);
 
         if !output.status.success() || stdout.trim().is_empty() {
             return Err(anyhow!(
@@ -320,6 +362,7 @@ impl WorkerBridge {
         let output = cmd.output().await?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
+        Self::forward_worker_stderr("hydrate_single", &stderr);
         let last_line = stdout.lines().rev().find(|l| l.trim().starts_with('{')).unwrap_or("");
 
         if !output.status.success() || last_line.is_empty() {
@@ -360,6 +403,7 @@ impl WorkerBridge {
         let output = cmd.output().await?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
+        Self::forward_worker_stderr("hydrate_assets", &stderr);
 
         if !output.status.success() {
             return Err(anyhow!(
@@ -399,6 +443,7 @@ impl WorkerBridge {
         let output = cmd.output().await?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
+        Self::forward_worker_stderr("fetch_relationships", &stderr);
         let last_line = stdout.lines().rev().find(|l| l.trim().starts_with('{')).unwrap_or("");
 
         if !output.status.success() || last_line.is_empty() {
@@ -414,12 +459,12 @@ impl WorkerBridge {
         Ok(parsed)
     }
 
-    pub async fn fetch_comments(
+    pub async fn fetch_comments_detailed(
         &self,
         shortcode: &str,
         session_path: Option<&str>,
         limit: usize,
-    ) -> Result<Vec<FetchedComment>> {
+    ) -> Result<FetchCommentsResult> {
         let mut cmd = Command::new(&self.python_bin);
         cmd.arg(&self.script_path)
             .arg("fetch_comments")
@@ -433,6 +478,7 @@ impl WorkerBridge {
         let output = cmd.output().await?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
+        Self::forward_worker_stderr("fetch_comments", &stderr);
         let last_line = stdout.lines().rev().find(|l| l.trim().starts_with('{')).unwrap_or("");
         if !output.status.success() || last_line.is_empty() {
             return Err(anyhow!(
@@ -452,7 +498,37 @@ impl WorkerBridge {
         let comments: Vec<FetchedComment> = serde_json::from_value(
             parsed.get("comments").cloned().unwrap_or_else(|| serde_json::json!([])),
         )?;
-        Ok(comments)
+        let source = parsed
+            .get("source")
+            .and_then(|s| s.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        let diagnostics: Vec<String> = parsed
+            .get("diagnostics")
+            .and_then(|d| serde_json::from_value(d.clone()).ok())
+            .unwrap_or_default();
+        let error_message = parsed
+            .get("error_message")
+            .and_then(|s| s.as_str())
+            .map(|s| s.to_string());
+        Ok(FetchCommentsResult {
+            comments,
+            source,
+            diagnostics,
+            error_message,
+        })
+    }
+
+    pub async fn fetch_comments(
+        &self,
+        shortcode: &str,
+        session_path: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<FetchedComment>> {
+        Ok(self
+            .fetch_comments_detailed(shortcode, session_path, limit)
+            .await?
+            .comments)
     }
 
     pub async fn fetch_reposts(
@@ -474,6 +550,7 @@ impl WorkerBridge {
         let output = cmd.output().await?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
+        Self::forward_worker_stderr("fetch_reposts", &stderr);
         let last_line = stdout.lines().rev().find(|l| l.trim().starts_with('{')).unwrap_or("");
         if !output.status.success() || last_line.is_empty() {
             return Err(anyhow!(
@@ -515,6 +592,7 @@ impl WorkerBridge {
         let output = cmd.output().await?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
+        Self::forward_worker_stderr("resolve_repost_media", &stderr);
         let last_line = stdout.lines().rev().find(|l| l.trim().starts_with('{')).unwrap_or("");
         if !output.status.success() || last_line.is_empty() {
             return Err(anyhow!(

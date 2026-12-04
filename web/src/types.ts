@@ -82,6 +82,10 @@ export interface SystemSettings {
   reposts_cache_retention_days?: number;
   reposts_notify_new?: boolean;
   reposts_notify_vanished?: boolean;
+  log_max_entries?: number;
+  log_min_level?: 'D' | 'I' | 'W' | 'E' | string;
+  comment_archive_concurrency?: number;
+  comment_archive_max_per_post?: number;
 }
 
 export interface DownloadItem {
@@ -134,6 +138,18 @@ export interface DevLogEntry {
   level: 'D' | 'I' | 'W' | 'E' | string;
   tag: string;
   message: string;
+}
+
+export interface DevLogsConfig {
+  max_entries: number;
+  min_level: 'D' | 'I' | 'W' | 'E' | string;
+}
+
+export interface DevLogsResponse {
+  logs: DevLogEntry[];
+  total: number;
+  tags: string[];
+  config: DevLogsConfig;
 }
 
 export interface RelationshipUser {
@@ -200,6 +216,20 @@ export interface PostComment {
   media_width?: number;
   media_height?: number;
   media_title?: string | null;
+  is_deleted?: boolean;
+  deleted_at?: string | null;
+  first_seen_at?: string | null;
+  last_seen_at?: string | null;
+}
+
+export interface PostCommentsSyncResponse {
+  comments: PostComment[];
+  count: number;
+  fetched: number;
+  deleted_detected: number;
+  source?: string | null;
+  diagnostics?: string[];
+  error_message?: string | null;
 }
 
 export interface ProviderHealth {
@@ -249,6 +279,9 @@ export interface TargetStorageBreakdown {
   highlights_bytes: number;
   avatars_bytes: number;
   file_count: number;
+  comments_count?: number;
+  reposts_count?: number;
+  relationships_count?: number;
 }
 
 export interface StorageOverview {
@@ -256,10 +289,25 @@ export interface StorageOverview {
   db_bytes: number;
   logs_bytes: number;
   archives_bytes: number;
+  comment_cache_bytes?: number;
   orphan_bytes: number;
   orphan_dirs: number;
   targets: TargetStorageBreakdown[];
 }
+
+export type StorageCleanupScope =
+  | 'logs'
+  | 'target_media'
+  | 'target_posts'
+  | 'target_reels'
+  | 'target_stories'
+  | 'target_highlights'
+  | 'target_avatars'
+  | 'target_comments'
+  | 'target_reposts'
+  | 'target_followers'
+  | 'comment_media_cache'
+  | 'orphans';
 
 export interface AuthStatus {
   enabled: boolean;

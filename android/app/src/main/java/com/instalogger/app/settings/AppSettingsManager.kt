@@ -22,6 +22,8 @@ import com.instalogger.app.engine.pool.FollowerPoolPolicy
 import com.instalogger.app.engine.pool.TargetPoolOverride
 import com.instalogger.app.update.AppUpdateChannel
 import com.instalogger.app.util.AppDisguisePreset
+import com.instalogger.app.util.AppLogger
+import com.instalogger.app.util.LogLevel
 import com.instalogger.app.util.NotificationIconStyle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -420,6 +422,24 @@ class AppSettingsManager(private val context: Context) {
         prefs.getInt(KEY_COMMENT_ARCHIVE_MAX_PER_POST, 600).coerceAtLeast(0)
     )
     val commentArchiveMaxPerPost: StateFlow<Int> = _commentArchiveMaxPerPost.asStateFlow()
+
+    // Developer Logging Configuration (configurable buffer limit, minimum level, stack traces)
+    private val _logMaxEntries = MutableStateFlow(
+        prefs.getInt(KEY_LOG_MAX_ENTRIES, AppLogger.DEFAULT_MAX_ENTRIES).let { raw ->
+            if (raw <= 0) 0 else raw.coerceIn(AppLogger.MIN_CONFIGURABLE_ENTRIES, AppLogger.HARD_MEMORY_CEILING)
+        }
+    )
+    val logMaxEntries: StateFlow<Int> = _logMaxEntries.asStateFlow()
+
+    private val _logMinLevel = MutableStateFlow(
+        LogLevel.fromCode(prefs.getString(KEY_LOG_MIN_LEVEL, LogLevel.DEBUG.code))
+    )
+    val logMinLevel: StateFlow<LogLevel> = _logMinLevel.asStateFlow()
+
+    private val _logCaptureStackTraces = MutableStateFlow(
+        loadBoolean(KEY_LOG_CAPTURE_STACK_TRACES, true)
+    )
+    val logCaptureStackTraces: StateFlow<Boolean> = _logCaptureStackTraces.asStateFlow()
 
     // In-App GitHub Update Settings
     private val _autoCheckUpdates = MutableStateFlow(loadBoolean(KEY_AUTO_CHECK_UPDATES, true))
@@ -904,6 +924,37 @@ class AppSettingsManager(private val context: Context) {
         prefs.edit().putInt(KEY_COMMENT_ARCHIVE_MAX_PER_POST, safe).apply()
     }
 
+    fun setLogMaxEntries(maxEntries: Int) {
+        val safe = if (maxEntries <= 0) 0 else maxEntries.coerceIn(AppLogger.MIN_CONFIGURABLE_ENTRIES, AppLogger.HARD_MEMORY_CEILING)
+        _logMaxEntries.value = safe
+        prefs.edit().putInt(KEY_LOG_MAX_ENTRIES, safe).apply()
+        AppLogger.configure(
+            maxEntries = safe,
+            minLevel = _logMinLevel.value,
+            captureStacks = _logCaptureStackTraces.value
+        )
+    }
+
+    fun setLogMinLevel(level: LogLevel) {
+        _logMinLevel.value = level
+        prefs.edit().putString(KEY_LOG_MIN_LEVEL, level.code).apply()
+        AppLogger.configure(
+            maxEntries = _logMaxEntries.value,
+            minLevel = level,
+            captureStacks = _logCaptureStackTraces.value
+        )
+    }
+
+    fun setLogCaptureStackTraces(enabled: Boolean) {
+        _logCaptureStackTraces.value = enabled
+        prefs.edit().putBoolean(KEY_LOG_CAPTURE_STACK_TRACES, enabled).apply()
+        AppLogger.configure(
+            maxEntries = _logMaxEntries.value,
+            minLevel = _logMinLevel.value,
+            captureStacks = enabled
+        )
+    }
+
     fun resolvePoolPolicy(target: TargetEntity?, isFollowing: Boolean = false): FollowerPoolPolicy {
         val override = TargetPoolOverride.fromKey(target?.poolOverrideMode)
         val applyToFollowing = when (target?.poolApplyToFollowing ?: -1) {
@@ -1012,6 +1063,9 @@ class AppSettingsManager(private val context: Context) {
         const val KEY_MAX_POSTS_SYNC_LIMIT = "pref_max_posts_sync_limit"
         const val KEY_COMMENT_ARCHIVE_CONCURRENCY = "pref_comment_archive_concurrency"
         const val KEY_COMMENT_ARCHIVE_MAX_PER_POST = "pref_comment_archive_max_per_post"
+        const val KEY_LOG_MAX_ENTRIES = "pref_log_max_entries"
+        const val KEY_LOG_MIN_LEVEL = "pref_log_min_level"
+        const val KEY_LOG_CAPTURE_STACK_TRACES = "pref_log_capture_stack_traces"
         const val KEY_AUTO_CHECK_UPDATES = "pref_auto_check_updates"
         const val KEY_UPDATE_WIFI_ONLY = "pref_update_wifi_only"
         const val KEY_UPDATE_AUTO_DOWNLOAD_WIFI = "pref_update_auto_download_wifi"

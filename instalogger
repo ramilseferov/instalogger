@@ -6,8 +6,9 @@ set -e
 BASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PID_FILE="$BASE_DIR/run/instalogger.pid"
 LOG_FILE="$BASE_DIR/logs/instalogger.log"
+JSONL_LOG_FILE="$BASE_DIR/logs/dev_logs.jsonl"
 HOME_BIN="$HOME/.instalogger/bin/instalogger_backend"
-PREFIX_BIN="$PREFIX/bin/instalogger_backend"
+PREFIX_BIN="${PREFIX:-/usr}/bin/instalogger_backend"
 BIN_RELEASE="$BASE_DIR/backend/target/release/instalogger_backend"
 BIN_DEBUG="$BASE_DIR/backend/target/debug/instalogger_backend"
 API_BASE="${INSTALOGGER_API:-http://127.0.0.1:3000/api}"
@@ -19,13 +20,14 @@ usage() {
 InstaLogger CLI Controller
 
 Daemon Commands:
-  ./instalogger start                     Start background daemon with CPU wake-lock
+  ./instalogger start                     Start background daemon with wake-lock & health check
   ./instalogger stop                      Stop background daemon gracefully
   ./instalogger restart                   Restart background daemon
   ./instalogger status                    Check running state, PID, and health endpoint
-  ./instalogger logs                      Follow daemon log output
+  ./instalogger logs [-n N] [--no-follow] [--level D|I|W|E] [--tag TAG] [--grep TXT] [--jsonl]
+                                          Follow or inspect runtime / structured JSONL logs
 
-Management Commands (talks to local daemon API):
+Management Commands (talks to local daemon API; supports INSTALOGGER_TOKEN or INSTALOGGER_PIN):
   ./instalogger targets                   List tracked profiles and metrics
   ./instalogger add <username> [--turbo]  Add a new profile to track
   ./instalogger remove <id|username>      Remove a tracked profile
@@ -33,10 +35,27 @@ Management Commands (talks to local daemon API):
   ./instalogger sync <id|username>        Trigger full media archive sync
   ./instalogger followers <id|user> [--sync]
                                           Inspect or sync followers/following snapshot
-  ./instalogger comments <id|user> <shortcode> [--sync] [--export json|csv|txt|md]
-                                          Inspect, fetch, or export post comments
-  ./instalogger storage [--clean-logs | --prune-orphans]
-                                          Inspect disk usage or run cleanup actions
+  ./instalogger pool <id|user> [--mode OFF|FIXED_COUNT|PERCENTAGE|AUTO_ADAPTIVE] [--fixed N] [--percent F] [--flush]
+                                          Inspect, configure, or flush follower alert pool
+  ./instalogger comments <id|user> <shortcode> [--sync] [--limit N] [--export json|csv|txt|md]
+  ./instalogger comments <id|user> --archive-all [--limit N] | --archive-status | --archive-cancel
+                                          Inspect, fetch, batch-archive, or export post comments
+  ./instalogger reposts <id|user> [--sync] [--cache-stats] [--clear-cache]
+                                          Inspect or sync profile reposts and smart cache
+  ./instalogger downloads [--pause-all | --resume-all | --clear-completed | --retry <id>]
+                                          Inspect or manage download queue
+  ./instalogger notifications [--read-all | --clear]
+                                          Inspect or manage in-app notification inbox
+  ./instalogger dev-logs [--level D|I|W|E] [--tag TAG] [--q TEXT] [--limit N]
+                         [--set-limit N] [--set-min-level D|I|W|E] [--export txt|jsonl] [--clear]
+                                          Query, configure, export, or clear daemon diagnostic logs
+  ./instalogger storage [--clean-logs | --prune-orphans | --clean-comment-cache | --clean-target <id|user> <scope>]
+                                          Inspect disk usage or run granular cleanup actions
+  ./instalogger settings [--set key=value ...]
+                                          Inspect or update daemon settings (e.g. log_max_entries=10000)
+  ./instalogger providers [--reset]       Inspect or reset downloader provider health
+  ./instalogger backup [--export <file> | --import <file>]
+                                          Export or restore full JSON backup
   ./instalogger update [--check]          Check for GitHub updates or pull, rebuild & restart daemon
   ./instalogger doctor                    Run full environment and runtime diagnostics
 EOF
@@ -56,12 +75,26 @@ find_binary() {
     fi
 }
 
+build_backend() {
+    if [ -d "$BASE_DIR/backend" ] && command -v cargo >/dev/null 2>&1; then
+        echo "[+] Building Rust backend via cargo build --release..."
+        (cd "$BASE_DIR/backend" && cargo build --release)
+        if [ -f "$BIN_RELEASE" ]; then
+            cp -f "$BIN_RELEASE" "$HOME_BIN.new" && chmod +x "$HOME_BIN.new" && mv -f "$HOME_BIN.new" "$HOME_BIN"
+            echo "[OK] Installed binary to $HOME_BIN"
+        fi
+    else
+        echo "[-] Error: Rust/cargo not found and no prebuilt binary exists."
+        exit 1
+    fi
+}
+
 start_daemon() {
-    echo "[*] Checking Instalogger daemon status..."
+    echo "[*] Checking InstaLogger daemon status..."
     if [ -f "$PID_FILE" ]; then
         PID=$(cat "$PID_FILE")
         if kill -0 "$PID" 2>/dev/null; then
-            echo "[!] Instalogger is already running (PID: $PID)."
+            echo "[!] InstaLogger is already running (PID: $PID)."
             exit 0
         else
             rm -f "$PID_FILE"
@@ -70,12 +103,11 @@ start_daemon() {
 
     BIN=$(find_binary)
     if [ -z "$BIN" ]; then
-        echo "[!] Binary not found. Building project first..."
-        if [ -f "$BASE_DIR/scripts/build.sh" ]; then
-            bash "$BASE_DIR/scripts/build.sh"
-            BIN=$(find_binary)
-        else
-            echo "[-] Error: Neither binary nor build script was found. Please compile the backend."
+        echo "[!] Binary not found. Compiling backend..."
+        build_backend
+        BIN=$(find_binary)
+        if [ -z "$BIN" ]; then
+            echo "[-] Error: Compiled binary could not be located."
             exit 1
         fi
     fi
@@ -85,7 +117,7 @@ start_daemon() {
         termux-wake-lock || true
     fi
 
-    echo "[+] Starting Instalogger daemon in background..."
+    echo "[+] Starting InstaLogger daemon in background..."
     cd "$BASE_DIR"
     if command -v setsid >/dev/null 2>&1; then
         setsid "$BIN" < /dev/null >> "$LOG_FILE" 2>&1 &
@@ -95,21 +127,42 @@ start_daemon() {
     NEW_PID=$!
     disown "$NEW_PID" 2>/dev/null || true
     echo "$NEW_PID" > "$PID_FILE"
-    echo "[OK] Instalogger daemon started (PID: $NEW_PID)."
-    echo "[*] Web dashboard: http://localhost:3000"
-    echo "[*] Logs: $LOG_FILE"
+
+    # Wait up to 10s for /api/health readiness and detect early crashes
+    local ready=0
+    for _ in $(seq 1 20); do
+        if ! kill -0 "$NEW_PID" 2>/dev/null; then
+            echo "[-] Daemon exited prematurely! Recent log lines:"
+            tail -n 25 "$LOG_FILE" 2>/dev/null || true
+            rm -f "$PID_FILE"
+            exit 1
+        fi
+        if command -v curl >/dev/null 2>&1 && curl -sf -m 1 "$API_BASE/health" >/dev/null 2>&1; then
+            ready=1
+            break
+        fi
+        sleep 0.5
+    done
+
+    if [ "$ready" -eq 1 ]; then
+        echo "[OK] InstaLogger daemon is healthy (PID: $NEW_PID)."
+    else
+        echo "[OK] InstaLogger daemon started (PID: $NEW_PID); API still warming up."
+    fi
+    echo "[*] Web dashboard: ${API_BASE%/api}"
+    echo "[*] Logs: $LOG_FILE (JSONL: $JSONL_LOG_FILE)"
 }
 
 stop_daemon() {
-    echo "[*] Stopping Instalogger daemon..."
+    echo "[*] Stopping InstaLogger daemon..."
     if [ ! -f "$PID_FILE" ]; then
-        echo "[-] Instalogger is not running (PID file not found)."
+        echo "[-] InstaLogger is not running (PID file not found)."
     else
         PID=$(cat "$PID_FILE")
         if kill -0 "$PID" 2>/dev/null; then
             kill "$PID" 2>/dev/null || true
             echo "[+] Sent termination signal to PID $PID. Waiting..."
-            for _ in {1..10}; do
+            for _ in $(seq 1 10); do
                 if ! kill -0 "$PID" 2>/dev/null; then
                     break
                 fi
@@ -136,7 +189,7 @@ check_status() {
     if [ -f "$PID_FILE" ]; then
         PID=$(cat "$PID_FILE")
         if kill -0 "$PID" 2>/dev/null; then
-            echo "[OK] Instalogger is Running (PID: $PID)"
+            echo "[OK] InstaLogger is Running (PID: $PID)"
             if command -v curl >/dev/null 2>&1; then
                 HEALTH=$(curl -s -m 2 "$API_BASE/health" 2>/dev/null || echo "API unreachable")
                 echo "[*] Health Check: $HEALTH"
@@ -147,16 +200,109 @@ check_status() {
             return 1
         fi
     else
-        echo "[-] Instalogger is Stopped."
+        echo "[-] InstaLogger is Stopped."
         return 2
     fi
 }
 
 show_logs() {
-    if [ -f "$LOG_FILE" ]; then
-        tail -n 50 -f "$LOG_FILE"
+    shift || true
+    local lines=80
+    local follow=1
+    local use_jsonl=0
+    local level=""
+    local tag=""
+    local grep_q=""
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -n|--lines)
+                lines="${2:-80}"
+                shift 2
+                ;;
+            --no-follow)
+                follow=0
+                shift
+                ;;
+            --jsonl)
+                use_jsonl=1
+                shift
+                ;;
+            --level)
+                level="${2:-}"
+                shift 2
+                ;;
+            --tag)
+                tag="${2:-}"
+                shift 2
+                ;;
+            --grep)
+                grep_q="${2:-}"
+                shift 2
+                ;;
+            *)
+                shift
+                ;;
+        esac
+    done
+
+    local target_file="$LOG_FILE"
+    if [ "$use_jsonl" -eq 1 ] || { [ ! -s "$LOG_FILE" ] && [ -s "$JSONL_LOG_FILE" ]; }; then
+        target_file="$JSONL_LOG_FILE"
+    fi
+
+    if [ ! -f "$target_file" ]; then
+        echo "[-] Log file not found at $target_file"
+        return 1
+    fi
+
+    if [ -n "$level" ] || [ -n "$tag" ] || [ -n "$grep_q" ] || [ "$target_file" = "$JSONL_LOG_FILE" ]; then
+        python3 - "$target_file" "$lines" "$level" "$tag" "$grep_q" <<'PYLOG'
+import json, sys
+path, lines, lvl, tag, q = sys.argv[1], int(sys.argv[2]), sys.argv[3].upper(), sys.argv[4].lower(), sys.argv[5].lower()
+with open(path, "r", encoding="utf-8", errors="replace") as f:
+    raw = f.readlines()
+out = []
+for line in raw:
+    s = line.strip()
+    if not s:
+        continue
+    if s.startswith("{"):
+        try:
+            obj = json.loads(s)
+            e_lvl = str(obj.get("level", "I")).upper()
+            e_tag = str(obj.get("tag", ""))
+            e_msg = str(obj.get("message", ""))
+            e_ts = str(obj.get("timestamp", ""))
+            if lvl and e_lvl != lvl[:1]:
+                continue
+            if tag and e_tag.lower() != tag:
+                continue
+            if q and q not in e_msg.lower() and q not in e_tag.lower():
+                continue
+            out.append(f"{e_ts} [{e_lvl}] [{e_tag}] {e_msg}")
+            continue
+        except Exception:
+            pass
+    if lvl and lvl not in s.upper():
+        continue
+    if tag and tag not in s.lower():
+        continue
+    if q and q not in s.lower():
+        continue
+    out.append(s)
+for line in out[-lines:]:
+    print(line)
+PYLOG
+        if [ "$follow" -eq 1 ]; then
+            tail -n 0 -f "$target_file"
+        fi
     else
-        echo "[-] Log file not found at $LOG_FILE"
+        if [ "$follow" -eq 1 ]; then
+            tail -n "$lines" -f "$target_file"
+        else
+            tail -n "$lines" "$target_file"
+        fi
     fi
 }
 
@@ -176,13 +322,14 @@ base_dir = sys.argv[2]
 cmd = sys.argv[3] if len(sys.argv) > 3 else ""
 args = sys.argv[4:]
 
-def req(method, path, body=None, timeout=60):
+_AUTH_TOKEN = os.environ.get("INSTALOGGER_TOKEN", "").strip()
+
+def _raw_req(method, path, body=None, timeout=60, token=None):
     url = f"{api_base}{path}"
     data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {"Accept": "application/json"}
     if data is not None:
         headers["Content-Type"] = "application/json"
-    token = os.environ.get("INSTALOGGER_TOKEN")
     if token:
         headers["x-auth-token"] = token
     r = urllib.request.Request(url, data=data, headers=headers, method=method)
@@ -203,7 +350,33 @@ def req(method, path, body=None, timeout=60):
         print(f"[ERR] Cannot reach InstaLogger daemon at {api_base}: {e}", file=sys.stderr)
         sys.exit(1)
 
+def ensure_auth():
+    global _AUTH_TOKEN
+    if _AUTH_TOKEN:
+        return
+    pin = os.environ.get("INSTALOGGER_PIN", "").strip()
+    if pin:
+        code, res = _raw_req("POST", "/auth/unlock", {"pin": pin}, timeout=10)
+        if code == 200 and isinstance(res, dict) and res.get("token"):
+            _AUTH_TOKEN = str(res["token"])
+
+def req(method, path, body=None, timeout=60):
+    global _AUTH_TOKEN
+    ensure_auth()
+    code, res = _raw_req(method, path, body=body, timeout=timeout, token=_AUTH_TOKEN or None)
+    if code == 401:
+        pin = os.environ.get("INSTALOGGER_PIN", "").strip()
+        if pin:
+            ucode, ures = _raw_req("POST", "/auth/unlock", {"pin": pin}, timeout=10)
+            if ucode == 200 and isinstance(ures, dict) and ures.get("token"):
+                _AUTH_TOKEN = str(ures["token"])
+                return _raw_req(method, path, body=body, timeout=timeout, token=_AUTH_TOKEN)
+        print("[ERR] HTTP 401 Unauthorized. Set INSTALOGGER_PIN or INSTALOGGER_TOKEN in your environment.", file=sys.stderr)
+        sys.exit(1)
+    return code, res
+
 def fmt_bytes(b):
+    b = int(b or 0)
     if b < 1024:
         return f"{b} B"
     if b < 1024 * 1024:
@@ -211,6 +384,13 @@ def fmt_bytes(b):
     if b < 1024 * 1024 * 1024:
         return f"{b/(1024*1024):.1f} MB"
     return f"{b/(1024*1024*1024):.2f} GB"
+
+def flag_val(flag, default=None):
+    if flag in args:
+        idx = args.index(flag)
+        if idx + 1 < len(args):
+            return args[idx + 1]
+    return default
 
 def resolve_target(key):
     _, data = req("GET", "/targets")
@@ -267,12 +447,12 @@ elif cmd == "check":
     if args[0] == "all":
         _, data = req("GET", "/targets")
         for t in data.get("targets", []):
-            code, res = req("POST", f"/targets/{t['id']}/check")
-            print(f"@{t['username']}: HTTP {code} {res.get('status', res)}")
+            code, res = req("POST", f"/targets/{urllib.parse.quote(t['id'])}/check-now")
+            print(f"@{t['username']}: HTTP {code} {res.get('status', res) if isinstance(res, dict) else res}")
     else:
         t = resolve_target(args[0])
         tid = t["id"] if t else args[0]
-        code, data = req("POST", f"/targets/{urllib.parse.quote(tid)}/check")
+        code, data = req("POST", f"/targets/{urllib.parse.quote(tid)}/check-now")
         print(json.dumps(data, indent=2, ensure_ascii=False))
         sys.exit(0 if code == 200 else 1)
 
@@ -282,7 +462,7 @@ elif cmd == "sync":
         sys.exit(1)
     t = resolve_target(args[0])
     tid = t["id"] if t else args[0]
-    code, data = req("POST", f"/targets/{urllib.parse.quote(tid)}/archive", timeout=180)
+    code, data = req("POST", f"/targets/{urllib.parse.quote(tid)}/sync-media", timeout=180)
     print(json.dumps(data, indent=2, ensure_ascii=False))
     sys.exit(0 if code == 200 else 1)
 
@@ -293,7 +473,7 @@ elif cmd == "followers":
     t = resolve_target(args[0])
     tid = t["id"] if t else args[0]
     if "--sync" in args[1:]:
-        code, res = req("POST", f"/targets/{urllib.parse.quote(tid)}/relationships/sync", timeout=180)
+        code, res = req("POST", f"/targets/{urllib.parse.quote(tid)}/sync-relationships", timeout=180)
         print(f"[SYNC] HTTP {code}: {res}")
     code, data = req("GET", f"/targets/{urllib.parse.quote(tid)}/relationships")
     if code != 200:
@@ -308,19 +488,68 @@ elif cmd == "followers":
     if len(followers) > 20:
         print(f"  ... and {len(followers) - 20} more")
 
-elif cmd == "comments":
-    if len(args) < 2:
-        print("Usage: ./instalogger comments <id|username> <shortcode> [--sync] [--export json|csv|txt|md]")
+elif cmd == "pool":
+    if not args:
+        print("Usage: ./instalogger pool <id|username> [--mode MODE] [--fixed N] [--percent F] [--flush]")
         sys.exit(1)
     t = resolve_target(args[0])
     tid = t["id"] if t else args[0]
+    if "--flush" in args[1:]:
+        code, res = req("POST", f"/targets/{urllib.parse.quote(tid)}/pool/flush")
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        sys.exit(0 if code == 200 else 1)
+    payload = {}
+    if flag_val("--mode"):
+        payload["mode"] = flag_val("--mode")
+    if flag_val("--fixed"):
+        payload["fixed_threshold"] = int(flag_val("--fixed"))
+    if flag_val("--percent"):
+        payload["percent_threshold"] = float(flag_val("--percent"))
+    if payload:
+        code, res = req("POST", f"/targets/{urllib.parse.quote(tid)}/pool", payload)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        code, res = req("GET", f"/targets/{urllib.parse.quote(tid)}/pool")
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+
+elif cmd == "comments":
+    if not args:
+        print("Usage: ./instalogger comments <id|user> <shortcode> [--sync] [--limit N] [--export json|csv|txt|md]")
+        print("       ./instalogger comments <id|user> --archive-all [--limit N] | --archive-status | --archive-cancel")
+        sys.exit(1)
+    t = resolve_target(args[0])
+    tid = t["id"] if t else args[0]
+    if "--archive-all" in args[1:]:
+        lim = int(flag_val("--limit", "500"))
+        code, res = req("POST", f"/targets/{urllib.parse.quote(tid)}/comments/archive-all", {"limit_per_post": lim})
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        sys.exit(0 if code == 200 else 1)
+    if "--archive-status" in args[1:]:
+        code, res = req("GET", f"/targets/{urllib.parse.quote(tid)}/comments/archive-status")
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        sys.exit(0 if code == 200 else 1)
+    if "--archive-cancel" in args[1:]:
+        code, res = req("POST", f"/targets/{urllib.parse.quote(tid)}/comments/archive-cancel")
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        sys.exit(0 if code == 200 else 1)
+    if len(args) < 2:
+        print("Usage: ./instalogger comments <id|user> <shortcode> [--sync] [--limit N] [--export json|csv|txt|md]")
+        sys.exit(1)
     shortcode = args[1]
     if "--sync" in args[2:]:
-        code, res = req("POST", f"/targets/{urllib.parse.quote(tid)}/posts/{urllib.parse.quote(shortcode)}/comments/sync", timeout=120)
-        print(f"[SYNC] HTTP {code}: {res}")
+        lim = flag_val("--limit")
+        qs = f"?limit={urllib.parse.quote(str(lim))}" if lim else ""
+        code, res = req("POST", f"/targets/{urllib.parse.quote(tid)}/posts/{urllib.parse.quote(shortcode)}/comments/sync{qs}", timeout=180)
+        if isinstance(res, dict):
+            print(f"[SYNC] HTTP {code}: count={res.get('count')} source={res.get('source')} deleted={res.get('deleted_count', 0)}")
+            if res.get("error_message"):
+                print(f"[WARN] {res['error_message']}")
+            if res.get("diagnostics"):
+                print(f"[DIAG] {' | '.join(res['diagnostics'])}")
+        else:
+            print(f"[SYNC] HTTP {code}: {res}")
     if "--export" in args[2:]:
-        idx = args.index("--export")
-        fmt = args[idx + 1] if idx + 1 < len(args) else "json"
+        fmt = flag_val("--export", "json")
         code, data = req("GET", f"/targets/{urllib.parse.quote(tid)}/posts/{urllib.parse.quote(shortcode)}/comments/export?format={urllib.parse.quote(fmt)}")
         print(data if isinstance(data, str) else json.dumps(data, indent=2, ensure_ascii=False))
     else:
@@ -330,40 +559,199 @@ elif cmd == "comments":
             sys.exit(1)
         comments = data.get("comments", [])
         print(f"Comments ({len(comments)}):")
-        for c in comments[:30]:
-            print(f"  @{c.get('author_username')} [{c.get('like_count',0)} likes]: {c.get('text')}")
+        for c in comments[:40]:
+            del_tag = " [DELETED]" if c.get("is_deleted") else ""
+            gif_tag = " [GIF]" if c.get("media_url") else ""
+            print(f"  @{c.get('author_username')}{del_tag}{gif_tag} [{c.get('like_count',0)} likes]: {c.get('text')}")
+
+elif cmd == "reposts":
+    if "--cache-stats" in args:
+        _, res = req("GET", "/reposts/cache")
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        sys.exit(0)
+    if "--clear-cache" in args:
+        _, res = req("POST", "/reposts/cache/clear")
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        sys.exit(0)
+    if not args:
+        print("Usage: ./instalogger reposts <id|user> [--sync] [--cache-stats] [--clear-cache]")
+        sys.exit(1)
+    t = resolve_target(args[0])
+    tid = t["id"] if t else args[0]
+    if "--sync" in args[1:]:
+        code, res = req("POST", f"/targets/{urllib.parse.quote(tid)}/reposts/sync", timeout=180)
+        print(f"[SYNC] HTTP {code}: {res}")
+    _, data = req("GET", f"/targets/{urllib.parse.quote(tid)}/reposts")
+    print(json.dumps(data, indent=2, ensure_ascii=False))
+
+elif cmd == "downloads":
+    if "--pause-all" in args:
+        _, res = req("POST", "/downloads/pause-all")
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif "--resume-all" in args:
+        _, res = req("POST", "/downloads/resume-all")
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif "--clear-completed" in args:
+        _, res = req("POST", "/downloads/clear-completed")
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif flag_val("--retry"):
+        did = flag_val("--retry")
+        _, res = req("POST", f"/downloads/{urllib.parse.quote(did)}/retry")
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        _, data = req("GET", "/downloads")
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+
+elif cmd == "notifications":
+    if "--read-all" in args:
+        _, res = req("POST", "/notifications/read-all")
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif "--clear" in args:
+        _, res = req("DELETE", "/notifications")
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        _, data = req("GET", "/notifications")
+        notifs = data.get("notifications", []) if isinstance(data, dict) else []
+        print(f"Notifications ({len(notifs)}):")
+        for n in notifs[:30]:
+            mark = " " if n.get("is_read") else "*"
+            print(f"  [{mark}] #{n.get('id')} {n.get('title')} — {n.get('body')}")
+
+elif cmd == "dev-logs":
+    if "--clear" in args:
+        _, res = req("DELETE", "/dev-logs")
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        sys.exit(0)
+    if flag_val("--set-limit") is not None or flag_val("--set-min-level") is not None:
+        cfg = {}
+        if flag_val("--set-limit") is not None:
+            cfg["max_entries"] = int(flag_val("--set-limit"))
+        if flag_val("--set-min-level") is not None:
+            cfg["min_level"] = flag_val("--set-min-level")
+        _, res = req("POST", "/dev-logs/config", cfg)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        sys.exit(0)
+    params = {}
+    for k, f in (("level", "--level"), ("tag", "--tag"), ("q", "--q"), ("limit", "--limit")):
+        v = flag_val(f)
+        if v is not None:
+            params[k] = v
+    if flag_val("--export") is not None:
+        params["format"] = flag_val("--export", "txt")
+        qs = urllib.parse.urlencode(params)
+        _, data = req("GET", f"/dev-logs/export?{qs}")
+        print(data if isinstance(data, str) else json.dumps(data, indent=2, ensure_ascii=False))
+        sys.exit(0)
+    qs = ("?" + urllib.parse.urlencode(params)) if params else ""
+    code, data = req("GET", f"/dev-logs{qs}")
+    if code != 200:
+        print(f"[ERR] HTTP {code}: {data}")
+        sys.exit(1)
+    cfg = data.get("config", {})
+    logs = data.get("logs", [])
+    print(f"DevLogs: {len(logs)} entries (limit={cfg.get('max_entries')}, min_level={cfg.get('min_level')})")
+    for e in logs[-100:]:
+        print(f"{e.get('timestamp')} [{e.get('level')}] [{e.get('tag')}] {e.get('message')}")
 
 elif cmd == "storage":
     if "--clean-logs" in args:
-        code, res = req("POST", "/storage/cleanup", {"scope": "logs"})
+        _, res = req("POST", "/storage/cleanup", {"scope": "logs"})
         print(json.dumps(res, indent=2, ensure_ascii=False))
     elif "--prune-orphans" in args:
-        code, res = req("POST", "/storage/cleanup", {"scope": "orphans"})
+        _, res = req("POST", "/storage/cleanup", {"scope": "orphans"})
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif "--clean-comment-cache" in args:
+        _, res = req("POST", "/storage/cleanup", {"scope": "comment_media_cache"})
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif "--clean-target" in args:
+        idx = args.index("--clean-target")
+        if idx + 2 >= len(args):
+            print("Usage: ./instalogger storage --clean-target <id|user> <target_media|target_posts|target_reels|target_stories|target_highlights|target_avatars|target_comments|target_reposts|target_followers>")
+            sys.exit(1)
+        t = resolve_target(args[idx + 1])
+        tid = t["id"] if t else args[idx + 1]
+        scope = args[idx + 2]
+        _, res = req("POST", "/storage/cleanup", {"scope": scope, "target_id": tid})
         print(json.dumps(res, indent=2, ensure_ascii=False))
     else:
         code, data = req("GET", "/storage")
         if code != 200:
             print(f"[ERR] HTTP {code}: {data}")
             sys.exit(1)
-        print(f"Total storage : {fmt_bytes(data.get('total_bytes', 0))}")
-        print(f"  Database    : {fmt_bytes(data.get('db_bytes', 0))}")
-        print(f"  Archives    : {fmt_bytes(data.get('archives_bytes', 0))}")
-        print(f"  Logs        : {fmt_bytes(data.get('logs_bytes', 0))}")
-        print(f"  Orphans     : {data.get('orphan_dirs', 0)} dirs ({fmt_bytes(data.get('orphan_bytes', 0))})")
+        print(f"Total storage    : {fmt_bytes(data.get('total_bytes', 0))}")
+        print(f"  Database       : {fmt_bytes(data.get('db_bytes', 0))}")
+        print(f"  Archives       : {fmt_bytes(data.get('archives_bytes', 0))}")
+        print(f"  Repost Cache   : {fmt_bytes(data.get('repost_cache_bytes', 0))}")
+        print(f"  Comment GIFs   : {fmt_bytes(data.get('comment_cache_bytes', 0))} ({data.get('comment_cache_files', 0)} files)")
+        print(f"  Logs           : {fmt_bytes(data.get('logs_bytes', 0))}")
+        print(f"  Orphans        : {data.get('orphan_dirs', 0)} dirs ({fmt_bytes(data.get('orphan_bytes', 0))})")
         for p in data.get("targets", []):
-            print(f"  - @{p.get('username'):<20} {fmt_bytes(p.get('total_bytes', 0)):>10} ({p.get('file_count', 0)} files)")
+            print(
+                f"  - @{p.get('username'):<20} {fmt_bytes(p.get('total_bytes', 0)):>10} "
+                f"({p.get('file_count', 0)} files, {p.get('comments_count', 0)} comments, {p.get('reposts_count', 0)} reposts)"
+            )
+
+elif cmd == "settings":
+    if "--set" in args:
+        payload = {}
+        for item in args[args.index("--set") + 1:]:
+            if "=" not in item:
+                continue
+            k, v = item.split("=", 1)
+            if v.lower() in ("true", "false"):
+                payload[k] = v.lower() == "true"
+            else:
+                try:
+                    payload[k] = int(v)
+                except ValueError:
+                    try:
+                        payload[k] = float(v)
+                    except ValueError:
+                        payload[k] = v
+        code, res = req("POST", "/settings", payload)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        sys.exit(0 if code == 200 else 1)
+    else:
+        _, data = req("GET", "/settings")
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+
+elif cmd == "providers":
+    if "--reset" in args:
+        _, res = req("POST", "/providers/health/reset")
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        _, data = req("GET", "/providers/health")
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+
+elif cmd == "backup":
+    if flag_val("--export"):
+        out_path = flag_val("--export")
+        _, data = req("GET", "/backup/export", timeout=120)
+        with open(out_path, "w", encoding="utf-8") as f:
+            f.write(data if isinstance(data, str) else json.dumps(data, indent=2, ensure_ascii=False))
+        print(f"[OK] Backup written to {out_path}")
+    elif flag_val("--import"):
+        in_path = flag_val("--import")
+        with open(in_path, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+        code, res = req("POST", "/backup/import", payload, timeout=120)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        sys.exit(0 if code == 200 else 1)
+    else:
+        print("Usage: ./instalogger backup --export <file.json> | --import <file.json>")
+        sys.exit(1)
 
 elif cmd == "doctor":
     print("InstaLogger System Diagnostics")
     print("-" * 44)
     print(f"Python3      : {sys.version.split()[0]}")
-    for mod in ("PIL", "sqlite3"):
+    for mod in ("PIL", "sqlite3", "requests"):
         try:
             __import__(mod)
-            print(f"Python {mod:<6}: OK")
+            print(f"Python {mod:<8}: OK")
         except Exception:
-            print(f"Python {mod:<6}: MISSING")
-    for tool in ("yt-dlp", "ffmpeg", "gallery-dl", "curl"):
+            print(f"Python {mod:<8}: MISSING")
+    for tool in ("yt-dlp", "ffmpeg", "gallery-dl", "curl", "cargo"):
         path = shutil.which(tool)
         print(f"Binary {tool:<10}: {'OK (' + path + ')' if path else 'not installed'}")
     db_path = os.path.join(base_dir, "data", "instalogger.db")
@@ -389,7 +777,7 @@ PYEOF
 
 update_project() {
     local check_only=0
-    if [ "$2" = "--check" ]; then
+    if [ "${2:-}" = "--check" ]; then
         check_only=1
     fi
 
@@ -408,21 +796,6 @@ update_project() {
     echo "[*] Local HEAD   : $local_sha"
     echo "[*] origin/main  : $remote_sha ($behind_count commit(s) behind)"
 
-    # Also query latest GitHub Release manifest
-    python3 - <<'PYEOF'
-import json, urllib.request
-try:
-    req = urllib.request.Request(
-        "https://github.com/ramilseferov/instalogger/releases/latest/download/update-manifest.json",
-        headers={"User-Agent": "InstaLogger-CLI-Updater/1.0"}
-    )
-    with urllib.request.urlopen(req, timeout=8) as r:
-        m = json.loads(r.read().decode("utf-8"))
-        print(f"[*] GitHub APK   : {m.get('tag')} ({m.get('apk', {}).get('url')})")
-except Exception:
-    pass
-PYEOF
-
     if [ "$behind_count" -eq 0 ]; then
         echo "[OK] Local repository is already up to date."
         return 0
@@ -440,13 +813,7 @@ PYEOF
     if [ -d "$BASE_DIR/web" ] && command -v npm >/dev/null 2>&1; then
         (cd "$BASE_DIR/web" && npm run build)
     fi
-    if [ -d "$BASE_DIR/backend" ] && command -v cargo >/dev/null 2>&1; then
-        (cd "$BASE_DIR/backend" && cargo build --release)
-        if [ -f "$BIN_RELEASE" ]; then
-            cp -f "$BIN_RELEASE" "$HOME_BIN.new" && chmod +x "$HOME_BIN.new" && mv -f "$HOME_BIN.new" "$HOME_BIN"
-            echo "[OK] Installed updated binary to $HOME_BIN"
-        fi
-    fi
+    build_backend
 
     if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
         echo "[+] Restarting InstaLogger daemon..."
@@ -457,7 +824,7 @@ PYEOF
     echo "[OK] InstaLogger update complete ($local_sha -> $remote_sha)."
 }
 
-case "$1" in
+case "${1:-}" in
     start)
         start_daemon
         ;;
@@ -473,12 +840,12 @@ case "$1" in
         check_status
         ;;
     logs)
-        show_logs
+        show_logs "$@"
         ;;
     update)
         update_project "$@"
         ;;
-    targets|add|remove|check|sync|followers|comments|storage|doctor)
+    targets|add|remove|check|sync|followers|pool|comments|reposts|downloads|notifications|dev-logs|storage|settings|providers|backup|doctor)
         cli_python "$@"
         ;;
     --help|-h|"")

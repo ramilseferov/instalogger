@@ -4,8 +4,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::{Arc, Mutex};
 
 use crate::models::{
-    ArchivedMedia, ChangeLog, FollowerAudit, FollowerHistoryPoint, MediaAsset, NotificationRecord,
-    NotificationRule, PostComment, ProviderHealth, RelationshipUser, RepostRecord, Target,
+    ArchivedMedia, ChangeLog, CommentTracker, FollowerAudit, FollowerHistoryPoint, MediaAsset,
+    NotificationRecord, NotificationRule, PostComment, ProviderHealth, RelationshipUser,
+    RepostRecord, Target,
 };
 
 #[derive(Clone)]
@@ -237,6 +238,15 @@ impl Database {
                 last_accessed_at INTEGER
             );
 
+            CREATE TABLE IF NOT EXISTS comment_trackers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                target_id TEXT,
+                tracked_username TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                enabled BOOLEAN NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_change_logs_target ON change_logs(target_id, timestamp DESC);
             CREATE INDEX IF NOT EXISTS idx_archived_media_target ON archived_media(target_id, posted_at DESC);
             CREATE INDEX IF NOT EXISTS idx_archived_media_type ON archived_media(target_id, media_type);
@@ -250,7 +260,8 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_target_reposts_target ON target_reposts(target_id, is_vanished, reposted_at DESC);
             CREATE INDEX IF NOT EXISTS idx_target_reposts_shortcode ON target_reposts(original_shortcode);
             CREATE INDEX IF NOT EXISTS idx_target_reposts_cache_lru ON target_reposts(last_accessed_at ASC);
-            CREATE INDEX IF NOT EXISTS idx_comment_media_lru ON comment_media_assets(last_accessed_at ASC);",
+            CREATE INDEX IF NOT EXISTS idx_comment_media_lru ON comment_media_assets(last_accessed_at ASC);
+            CREATE INDEX IF NOT EXISTS idx_comment_trackers_user ON comment_trackers(tracked_username);",
         )?;
         let _ = conn.execute("ALTER TABLE targets ADD COLUMN avatar_hash TEXT", []);
         let _ = conn.execute("ALTER TABLE targets ADD COLUMN profile_hash TEXT", []);
@@ -264,6 +275,10 @@ impl Database {
         let _ = conn.execute("ALTER TABLE post_comments ADD COLUMN media_width INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE post_comments ADD COLUMN media_height INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE post_comments ADD COLUMN media_title TEXT", []);
+        let _ = conn.execute("ALTER TABLE post_comments ADD COLUMN is_deleted BOOLEAN NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE post_comments ADD COLUMN deleted_at TEXT", []);
+        let _ = conn.execute("ALTER TABLE post_comments ADD COLUMN first_seen_at TEXT", []);
+        let _ = conn.execute("ALTER TABLE post_comments ADD COLUMN last_seen_at TEXT", []);
         Ok(())
     }
 
@@ -993,6 +1008,7 @@ impl Database {
         if comments.is_empty() {
             return Ok(());
         }
+        let now_iso = Utc::now().to_rfc3339();
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         {
@@ -1000,8 +1016,9 @@ impl Database {
                 "INSERT INTO post_comments (
                     id, post_id, target_id, parent_comment_id, author_username, author_full_name,
                     is_verified, text, like_count, reply_count, created_at, collection_status,
-                    media_key, media_type, media_url, media_preview_url, media_width, media_height, media_title
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+                    media_key, media_type, media_url, media_preview_url, media_width, media_height, media_title,
+                    is_deleted, deleted_at, first_seen_at, last_seen_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, 0, NULL, ?20, ?21)
                  ON CONFLICT(id) DO UPDATE SET
                    text = excluded.text,
                    like_count = excluded.like_count,
@@ -1013,9 +1030,15 @@ impl Database {
                    media_preview_url = COALESCE(excluded.media_preview_url, post_comments.media_preview_url),
                    media_width = CASE WHEN excluded.media_width > 0 THEN excluded.media_width ELSE post_comments.media_width END,
                    media_height = CASE WHEN excluded.media_height > 0 THEN excluded.media_height ELSE post_comments.media_height END,
-                   media_title = COALESCE(excluded.media_title, post_comments.media_title)",
+                   media_title = COALESCE(excluded.media_title, post_comments.media_title),
+                   is_deleted = 0,
+                   deleted_at = NULL,
+                   first_seen_at = COALESCE(post_comments.first_seen_at, excluded.first_seen_at),
+                   last_seen_at = excluded.last_seen_at",
             )?;
             for c in comments {
+                let first_seen = c.first_seen_at.as_deref().unwrap_or(&now_iso);
+                let last_seen = c.last_seen_at.as_deref().unwrap_or(&now_iso);
                 stmt.execute(params![
                     c.id,
                     c.post_id,
@@ -1036,11 +1059,47 @@ impl Database {
                     c.media_width,
                     c.media_height,
                     c.media_title,
+                    first_seen,
+                    last_seen,
                 ])?;
             }
         }
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn mark_missing_comments_deleted(&self, post_id: &str, seen_ids: &[String]) -> Result<usize> {
+        let now_iso = Utc::now().to_rfc3339();
+        let seen_set: std::collections::HashSet<&str> = seen_ids.iter().map(|s| s.as_str()).collect();
+        let mut conn = self.conn.lock().unwrap();
+        let existing: Vec<String> = {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM post_comments WHERE post_id = ?1 AND COALESCE(is_deleted, 0) = 0",
+            )?;
+            let rows = stmt
+                .query_map(params![post_id], |r| r.get::<_, String>(0))?
+                .filter_map(|r| r.ok())
+                .collect();
+            rows
+        };
+        let to_mark: Vec<String> = existing
+            .into_iter()
+            .filter(|id| !seen_set.contains(id.as_str()))
+            .collect();
+        if to_mark.is_empty() {
+            return Ok(0);
+        }
+        let tx = conn.transaction()?;
+        {
+            let mut upd = tx.prepare(
+                "UPDATE post_comments SET is_deleted = 1, deleted_at = ?1 WHERE id = ?2",
+            )?;
+            for id in &to_mark {
+                upd.execute(params![now_iso, id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(to_mark.len())
     }
 
     pub fn list_post_comments(&self, post_id: &str) -> Result<Vec<PostComment>> {
@@ -1049,8 +1108,9 @@ impl Database {
             "SELECT id, post_id, target_id, parent_comment_id, author_username, author_full_name,
                     is_verified, text, like_count, reply_count, created_at, collection_status,
                     media_key, media_type, media_url, media_preview_url,
-                    COALESCE(media_width, 0), COALESCE(media_height, 0), media_title
-             FROM post_comments WHERE post_id = ?1 ORDER BY like_count DESC, created_at DESC",
+                    COALESCE(media_width, 0), COALESCE(media_height, 0), media_title,
+                    COALESCE(is_deleted, 0), deleted_at, first_seen_at, last_seen_at
+             FROM post_comments WHERE post_id = ?1 ORDER BY is_deleted ASC, like_count DESC, created_at DESC",
         )?;
         let rows = stmt.query_map(params![post_id], |row| {
             Ok(PostComment {
@@ -1073,6 +1133,10 @@ impl Database {
                 media_width: row.get(16)?,
                 media_height: row.get(17)?,
                 media_title: row.get(18)?,
+                is_deleted: row.get(19)?,
+                deleted_at: row.get(20)?,
+                first_seen_at: row.get(21)?,
+                last_seen_at: row.get(22)?,
             })
         })?;
         let mut out = Vec::new();
@@ -1080,6 +1144,78 @@ impl Database {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    pub fn list_comment_trackers(&self) -> Result<Vec<CommentTracker>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, target_id, tracked_username, note, enabled, created_at
+             FROM comment_trackers ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(CommentTracker {
+                id: row.get(0)?,
+                target_id: row.get(1)?,
+                tracked_username: row.get(2)?,
+                note: row.get(3)?,
+                enabled: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn add_comment_tracker(
+        &self,
+        target_id: Option<&str>,
+        tracked_username: &str,
+        note: &str,
+    ) -> Result<CommentTracker> {
+        let clean_user = tracked_username.trim().trim_start_matches('@').to_lowercase();
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO comment_trackers (target_id, tracked_username, note, enabled, created_at)
+             VALUES (?1, ?2, ?3, 1, ?4)",
+            params![target_id, clean_user, note.trim(), now],
+        )?;
+        let id = conn.last_insert_rowid();
+        Ok(CommentTracker {
+            id,
+            target_id: target_id.map(|s| s.to_string()),
+            tracked_username: clean_user,
+            note: note.trim().to_string(),
+            enabled: true,
+            created_at: now,
+        })
+    }
+
+    pub fn delete_comment_tracker(&self, id: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM comment_trackers WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn set_comment_tracker_enabled(&self, id: i64, enabled: bool) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE comment_trackers SET enabled = ?1 WHERE id = ?2",
+            params![enabled, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_all_comment_media_cache(&self) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE comment_media_assets SET cache_relative_path = NULL, cache_size_bytes = 0",
+            [],
+        )?;
+        Ok(())
     }
 
     /// Silently records deduplicated GIF/sticker metadata from comments without downloading binaries.
@@ -1476,6 +1612,58 @@ impl Database {
         conn.execute("DELETE FROM media_assets WHERE target_id = ?1", params![target_id])?;
         conn.execute("DELETE FROM archived_media WHERE target_id = ?1", params![target_id])?;
         Ok(())
+    }
+
+    pub fn delete_media_by_target_and_type(&self, target_id: &str, media_type: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM media_assets WHERE target_id = ?1 AND media_id IN (SELECT id FROM archived_media WHERE target_id = ?1 AND media_type = ?2)",
+            params![target_id, media_type],
+        )?;
+        conn.execute(
+            "DELETE FROM archived_media WHERE target_id = ?1 AND media_type = ?2",
+            params![target_id, media_type],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_comments_by_target(&self, target_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM post_comments WHERE target_id = ?1", params![target_id])?;
+        Ok(())
+    }
+
+    pub fn delete_reposts_by_target(&self, target_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM target_reposts WHERE target_id = ?1", params![target_id])?;
+        Ok(())
+    }
+
+    pub fn delete_relationships_by_target(&self, target_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM target_relationships WHERE target_id = ?1", params![target_id])?;
+        conn.execute("DELETE FROM follower_audits WHERE target_id = ?1", params![target_id])?;
+        Ok(())
+    }
+
+    pub fn count_comments_by_target(&self, target_id: &str) -> i64 {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM post_comments WHERE target_id = ?1",
+            params![target_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0)
+    }
+
+    pub fn count_reposts_by_target(&self, target_id: &str) -> i64 {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM target_reposts WHERE target_id = ?1",
+            params![target_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0)
     }
 
     // --- Reposts Archiving & Smart Cache ---

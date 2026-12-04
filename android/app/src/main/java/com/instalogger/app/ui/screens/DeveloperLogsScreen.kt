@@ -3,11 +3,11 @@ package com.instalogger.app.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -34,7 +34,9 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerticalAlignBottom
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -53,18 +55,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
 import com.instalogger.app.ui.animation.bouncyClickable
 import com.instalogger.app.ui.components.InstaLoggerTopBar
 import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.ShapeTokens
-import com.instalogger.app.ui.theme.StatusAmber
 import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.ui.theme.StatusRed
 import com.instalogger.app.util.AppLogger
 import com.instalogger.app.util.DevLogEntry
 import com.instalogger.app.util.LogLevel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -75,33 +79,46 @@ fun DeveloperLogsScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val app = context.applicationContext as InstaLoggerApp
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val allLogs by AppLogger.logs.collectAsStateWithLifecycle()
+    val logMaxEntries by app.settingsManager.logMaxEntries.collectAsStateWithLifecycle()
+    val logMinLevel by app.settingsManager.logMinLevel.collectAsStateWithLifecycle()
+    val captureStacks by app.settingsManager.logCaptureStackTraces.collectAsStateWithLifecycle()
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
 
     var selectedLevel by remember { mutableStateOf<LogLevel?>(null) }
+    var selectedTag by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var autoScroll by remember { mutableStateOf(true) }
+    var showConfigPanel by remember { mutableStateOf(false) }
+    var showExportMenu by remember { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
-    val filteredLogs = remember(allLogs, selectedLevel, searchQuery) {
+    val availableTags = remember(allLogs) {
+        allLogs.map { it.tag }.distinct().sorted()
+    }
+
+    val filteredLogs = remember(allLogs, selectedLevel, selectedTag, searchQuery) {
         val q = searchQuery.trim()
         allLogs.filter { entry ->
             val levelOk = selectedLevel == null || entry.level == selectedLevel
+            val tagOk = selectedTag == null || entry.tag == selectedTag
             val queryOk = q.isEmpty() ||
                 entry.tag.contains(q, ignoreCase = true) ||
-                entry.message.contains(q, ignoreCase = true)
-            levelOk && queryOk
+                entry.message.contains(q, ignoreCase = true) ||
+                (entry.stackTrace?.contains(q, ignoreCase = true) == true)
+            levelOk && tagOk && queryOk
         }
     }
 
     val errorCount = remember(allLogs) { allLogs.count { it.level == LogLevel.ERROR } }
     val warnCount = remember(allLogs) { allLogs.count { it.level == LogLevel.WARN } }
 
-    LaunchedEffect(selectedLevel, searchQuery) {
+    LaunchedEffect(selectedLevel, selectedTag, searchQuery) {
         if (filteredLogs.isNotEmpty()) {
             listState.scrollToItem(if (autoScroll) filteredLogs.lastIndex else 0)
         }
@@ -119,6 +136,25 @@ fun DeveloperLogsScreen(
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         scope.launch {
             snackbarHostState.showSnackbar(context.getString(R.string.dev_logs_copied))
+        }
+    }
+
+    fun shareExport(asJsonl: Boolean) {
+        scope.launch {
+            val uri = withContext(Dispatchers.IO) {
+                AppLogger.exportLogsToShareUri(context, filteredLogs, asJsonl = asJsonl)
+            }
+            if (uri == null) {
+                snackbarHostState.showSnackbar(context.getString(R.string.dev_logs_export_failed))
+                return@launch
+            }
+            val mime = if (asJsonl) "application/x-ndjson" else "text/plain"
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, context.getString(R.string.dev_logs_export_btn)))
         }
     }
 
@@ -149,12 +185,29 @@ fun DeveloperLogsScreen(
                     )
 
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         modifier = Modifier.padding(end = 10.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(36.dp)
+                                .clip(btnShape)
+                                .background(if (showConfigPanel) AccentBlue.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .border(ShapeTokens.BorderSubtle, MaterialTheme.colorScheme.outlineVariant, btnShape)
+                                .bouncyClickable(pressScale = 0.90f) { showConfigPanel = !showConfigPanel },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = stringResource(R.string.dev_logs_config_title),
+                                tint = if (showConfigPanel) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
                                 .clip(btnShape)
                                 .background(autoScrollBg)
                                 .border(ShapeTokens.BorderSubtle, MaterialTheme.colorScheme.outlineVariant, btnShape)
@@ -170,32 +223,61 @@ fun DeveloperLogsScreen(
                                 imageVector = Icons.Default.VerticalAlignBottom,
                                 contentDescription = null,
                                 tint = autoScrollTint,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(17.dp)
                             )
+                        }
+
+                        Box {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(btnShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    .border(ShapeTokens.BorderSubtle, MaterialTheme.colorScheme.outlineVariant, btnShape)
+                                    .bouncyClickable(pressScale = 0.90f, enabled = filteredLogs.isNotEmpty()) {
+                                        showExportMenu = true
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = stringResource(R.string.dev_logs_export_btn),
+                                    tint = if (filteredLogs.isNotEmpty()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showExportMenu,
+                                onDismissRequest = { showExportMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.dev_logs_export_txt)) },
+                                    onClick = {
+                                        showExportMenu = false
+                                        shareExport(asJsonl = false)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.dev_logs_export_jsonl)) },
+                                    onClick = {
+                                        showExportMenu = false
+                                        shareExport(asJsonl = true)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.dev_logs_copy_all)) },
+                                    leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    onClick = {
+                                        showExportMenu = false
+                                        copyToClipboard("InstaLogger Logs", AppLogger.formatDump(filteredLogs))
+                                    }
+                                )
+                            }
                         }
 
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(btnShape)
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                .border(ShapeTokens.BorderSubtle, MaterialTheme.colorScheme.outlineVariant, btnShape)
-                                .bouncyClickable(pressScale = 0.90f, enabled = filteredLogs.isNotEmpty()) {
-                                    copyToClipboard("InstaLogger Logs", AppLogger.formatDump(filteredLogs))
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ContentCopy,
-                                contentDescription = stringResource(R.string.dev_logs_copy_all),
-                                tint = if (filteredLogs.isNotEmpty()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
+                                .size(36.dp)
                                 .clip(btnShape)
                                 .background(
                                     if (allLogs.isNotEmpty()) errorTint.copy(alpha = 0.12f)
@@ -215,7 +297,7 @@ fun DeveloperLogsScreen(
                                 imageVector = Icons.Default.DeleteOutline,
                                 contentDescription = stringResource(R.string.dev_logs_clear),
                                 tint = if (allLogs.isNotEmpty()) errorTint else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(17.dp)
                             )
                         }
                     }
@@ -229,6 +311,102 @@ fun DeveloperLogsScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            AnimatedVisibility(visible = showConfigPanel) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    shape = ShapeTokens.LargeShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(ShapeTokens.BorderSubtle, AccentBlue.copy(alpha = 0.30f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.dev_logs_limit_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            AppLogger.LIMIT_PRESETS.forEach { preset ->
+                                val selected = logMaxEntries == preset
+                                val label = when (preset) {
+                                    0 -> stringResource(R.string.dev_logs_limit_unlimited)
+                                    1500 -> "1.5K"
+                                    else -> "${preset / 1000}K"
+                                }
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        app.settingsManager.setLogMaxEntries(preset)
+                                    },
+                                    label = { Text(label, fontSize = 11.5.sp) }
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = stringResource(R.string.dev_logs_min_level_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            LogLevel.entries.forEach { lvl ->
+                                FilterChip(
+                                    selected = logMinLevel == lvl,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        app.settingsManager.setLogMinLevel(lvl)
+                                    },
+                                    label = { Text(lvl.name, fontSize = 11.5.sp) }
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.dev_logs_stack_traces_title),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = stringResource(R.string.dev_logs_stack_traces_desc),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = captureStacks,
+                                onCheckedChange = { app.settingsManager.setLogCaptureStackTraces(it) }
+                            )
+                        }
+                    }
+                }
+            }
+
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -244,20 +422,37 @@ fun DeveloperLogsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Lock,
-                            contentDescription = null,
-                            tint = StatusGreen,
-                            modifier = Modifier.size(14.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = StatusGreen,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.dev_logs_encrypted_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        val limitBadge = if (logMaxEntries <= 0) "∞" else "${logMaxEntries}"
                         Text(
-                            text = stringResource(R.string.dev_logs_encrypted_badge),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "${logMinLevel.code}+ · max $limitBadge",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.5.sp,
+                            color = AccentBlue,
+                            fontWeight = FontWeight.Bold
                         )
                     }
 
@@ -365,6 +560,60 @@ fun DeveloperLogsScreen(
                             }
                         }
                     }
+
+                    if (availableTags.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val allTagsActive = selectedTag == null
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (allTagsActive) AccentBlue.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(
+                                    if (allTagsActive) 1.2.dp else 0.75.dp,
+                                    if (allTagsActive) AccentBlue else MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { selectedTag = null }
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.dev_logs_all_tags),
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (allTagsActive) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (allTagsActive) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                            availableTags.forEach { tag ->
+                                val active = selectedTag == tag
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (active) AccentBlue.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(
+                                        if (active) 1.2.dp else 0.75.dp,
+                                        if (active) AccentBlue else MaterialTheme.colorScheme.outlineVariant
+                                    ),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { selectedTag = if (active) null else tag }
+                                ) {
+                                    Text(
+                                        text = tag,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (active) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -410,7 +659,7 @@ fun DeveloperLogsScreen(
                         }
                     }
                 } else {
-                    key(selectedLevel) {
+                    key(selectedLevel, selectedTag) {
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
@@ -556,6 +805,18 @@ private fun CleanLogEntryCard(
                 lineHeight = 16.sp,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
             )
+
+            if (!entry.stackTrace.isNullOrBlank()) {
+                Text(
+                    text = entry.stackTrace,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    lineHeight = 14.sp,
+                    color = levelColor.copy(alpha = 0.85f),
+                    maxLines = 8,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

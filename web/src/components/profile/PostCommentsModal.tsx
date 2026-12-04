@@ -3,7 +3,7 @@ import { api } from '../../api/client';
 import { PostComment } from '../../types';
 import { useI18n } from '../../i18n';
 import { Button } from '../common/Button';
-import { X, RefreshCw, Search, Heart, Download, MessageSquare, BadgeCheck, Maximize2 } from 'lucide-react';
+import { X, RefreshCw, Search, Heart, Download, MessageSquare, BadgeCheck, Maximize2, AlertTriangle } from 'lucide-react';
 
 interface PostCommentsModalProps {
   isOpen: boolean;
@@ -11,6 +11,8 @@ interface PostCommentsModalProps {
   shortcode: string;
   onClose: () => void;
 }
+
+const SYNC_LIMITS = [200, 500, 1000, 2000];
 
 export const PostCommentsModal: React.FC<PostCommentsModalProps> = ({
   isOpen,
@@ -22,6 +24,12 @@ export const PostCommentsModal: React.FC<PostCommentsModalProps> = ({
   const [comments, setComments] = useState<PostComment[]>([]);
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [syncLimit, setSyncLimit] = useState<number>(500);
+  const [syncMeta, setSyncMeta] = useState<{
+    source?: string | null;
+    diagnostics?: string[];
+    deletedDetected?: number;
+  } | null>(null);
   const [query, setQuery] = useState('');
   const [sortBy, setSortBy] = useState<'likes' | 'newest'>('likes');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -55,8 +63,16 @@ export const PostCommentsModal: React.FC<PostCommentsModalProps> = ({
     setSyncing(true);
     setErrorMsg(null);
     try {
-      const list = await api.syncPostComments(targetId, shortcode);
-      setComments(list);
+      const res = await api.syncPostCommentsDetailed(targetId, shortcode, syncLimit);
+      setComments(res.comments);
+      setSyncMeta({
+        source: res.source,
+        diagnostics: res.diagnostics,
+        deletedDetected: res.deleted_detected,
+      });
+      if (res.error_message) {
+        setErrorMsg(res.error_message);
+      }
     } catch (e: any) {
       setErrorMsg(e?.message || t.toast_check_failed);
     } finally {
@@ -66,6 +82,7 @@ export const PostCommentsModal: React.FC<PostCommentsModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    setSyncMeta(null);
     loadComments();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -126,10 +143,26 @@ export const PostCommentsModal: React.FC<PostCommentsModalProps> = ({
               <h2 className="text-sm font-semibold text-[var(--text-primary)] truncate">
                 {t.comments_title} ({comments.length})
               </h2>
-              <p className="text-xs font-mono text-[var(--text-muted)] truncate">/p/{shortcode}</p>
+              <p className="text-xs font-mono text-[var(--text-muted)] truncate">
+                /p/{shortcode}
+                {syncMeta?.source ? ` · ${syncMeta.source}` : ''}
+                {syncMeta?.deletedDetected ? ` · ${syncMeta.deletedDetected} deleted` : ''}
+              </p>
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            <select
+              value={syncLimit}
+              onChange={(e) => setSyncLimit(Number(e.target.value))}
+              aria-label="Comment sync limit"
+              className="h-8 px-2 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-secondary)] focus:outline-none"
+            >
+              {SYNC_LIMITS.map((n) => (
+                <option key={n} value={n}>
+                  max {n}
+                </option>
+              ))}
+            </select>
             <Button
               type="button"
               size="sm"
@@ -187,8 +220,16 @@ export const PostCommentsModal: React.FC<PostCommentsModalProps> = ({
           )}
 
           {errorMsg && (
-            <div className="rounded-xl px-3 py-2 bg-rose-500/10 border border-rose-500/20 text-xs text-rose-600 dark:text-rose-400">
-              {errorMsg}
+            <div className="rounded-xl px-3 py-2.5 bg-amber-500/10 border border-amber-500/25 text-xs text-amber-700 dark:text-amber-300 space-y-1">
+              <div className="flex items-start gap-2">
+                <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                <span className="leading-relaxed">{errorMsg}</span>
+              </div>
+              {syncMeta?.diagnostics && syncMeta.diagnostics.length > 0 && (
+                <div className="pl-5 text-[10px] font-mono opacity-80 break-all">
+                  {syncMeta.diagnostics.slice(-4).join(' | ')}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -211,19 +252,34 @@ export const PostCommentsModal: React.FC<PostCommentsModalProps> = ({
             threads.map(({ comment, replies }) => (
               <div
                 key={comment.id}
-                className="rounded-xl p-3 bg-[var(--bg-subtle)]/70 border border-[var(--border-subtle)] space-y-2"
+                className={`rounded-xl p-3 border space-y-2 ${
+                  comment.is_deleted
+                    ? 'bg-rose-500/5 border-rose-500/25 opacity-85'
+                    : 'bg-[var(--bg-subtle)]/70 border-[var(--border-subtle)]'
+                }`}
               >
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
                     <span>@{comment.author_username}</span>
                     {comment.is_verified && <BadgeCheck size={13} className="text-[#0C7FF2]" />}
+                    {comment.is_deleted && (
+                      <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[10px] font-semibold">
+                        DELETED
+                      </span>
+                    )}
                   </div>
                   <span className="inline-flex items-center gap-1 text-[11px] tabular-nums text-[var(--text-muted)]">
                     <Heart size={11} /> {comment.like_count}
                   </span>
                 </div>
                 {comment.text && (
-                  <p className="text-xs text-[var(--text-secondary)] whitespace-pre-wrap leading-relaxed">
+                  <p
+                    className={`text-xs whitespace-pre-wrap leading-relaxed ${
+                      comment.is_deleted
+                        ? 'text-[var(--text-muted)] line-through'
+                        : 'text-[var(--text-secondary)]'
+                    }`}
+                  >
                     {comment.text}
                   </p>
                 )}
@@ -257,9 +313,18 @@ export const PostCommentsModal: React.FC<PostCommentsModalProps> = ({
                   <div className="pl-3 border-l-2 border-[var(--border-strong)] space-y-2 pt-1">
                     {replies.map((r) => (
                       <div key={r.id} className="text-xs space-y-1">
-                        <div>
-                          <span className="font-semibold text-[var(--text-primary)]">@{r.author_username} </span>
-                          {r.text && <span className="text-[var(--text-secondary)]">{r.text}</span>}
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="font-semibold text-[var(--text-primary)]">@{r.author_username}</span>
+                          {r.is_deleted && (
+                            <span className="px-1 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[9px] font-semibold">
+                              DELETED
+                            </span>
+                          )}
+                          {r.text && (
+                            <span className={r.is_deleted ? 'text-[var(--text-muted)] line-through' : 'text-[var(--text-secondary)]'}>
+                              {r.text}
+                            </span>
+                          )}
                         </div>
                         {getCommentMediaSrc(r) && (
                           <button

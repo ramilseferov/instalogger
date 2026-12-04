@@ -23,11 +23,17 @@ pub struct TargetStorageBreakdown {
     pub highlights_bytes: u64,
     pub avatars_bytes: u64,
     pub file_count: usize,
+    pub comments_count: i64,
+    pub reposts_count: i64,
 }
 
 #[derive(Deserialize)]
 pub struct CleanupPayload {
-    pub scope: String, // logs | target_media | orphans
+    /// Supported scopes:
+    /// logs | orphans | comment_media_cache | target_media | target_posts | target_reels
+    /// | target_stories | target_highlights | target_avatars | target_comments
+    /// | target_reposts | target_followers
+    pub scope: String,
     pub target_id: Option<String>,
 }
 
@@ -59,11 +65,15 @@ pub async fn get_storage_overview(State(state): State<Arc<AppState>>) -> impl In
             .map(|m| m.len())
             .unwrap_or(0);
     let (logs_bytes, _) = dir_size_and_count(FsPath::new("logs"));
+    let (repost_cache_bytes, _) = dir_size_and_count(FsPath::new("archives/_repost_cache"));
+    let (comment_cache_bytes, comment_cache_files) =
+        dir_size_and_count(FsPath::new("archives/_comment_media_cache"));
 
     let mut per_target = Vec::new();
     let mut archives_total_bytes = 0u64;
     let mut known_dirs = HashSet::new();
     known_dirs.insert("_repost_cache".to_string());
+    known_dirs.insert("_comment_media_cache".to_string());
 
     for t in &targets {
         let safe_id = t.id.replace('/', "").replace('\\', "").replace("..", "");
@@ -88,6 +98,8 @@ pub async fn get_storage_overview(State(state): State<Arc<AppState>>) -> impl In
             highlights_bytes,
             avatars_bytes,
             file_count,
+            comments_count: state.db.count_comments_by_target(&t.id),
+            reposts_count: state.db.count_reposts_by_target(&t.id),
         });
     }
 
@@ -111,15 +123,31 @@ pub async fn get_storage_overview(State(state): State<Arc<AppState>>) -> impl In
         StatusCode::OK,
         Json(json!({
             "status": "ok",
-            "total_bytes": db_bytes + logs_bytes + archives_total_bytes + orphan_bytes,
+            "total_bytes": db_bytes + logs_bytes + archives_total_bytes + repost_cache_bytes + comment_cache_bytes + orphan_bytes,
             "db_bytes": db_bytes,
             "logs_bytes": logs_bytes,
             "archives_bytes": archives_total_bytes,
+            "repost_cache_bytes": repost_cache_bytes,
+            "comment_cache_bytes": comment_cache_bytes,
+            "comment_cache_files": comment_cache_files,
             "orphan_bytes": orphan_bytes,
             "orphan_dirs": orphan_dirs,
             "targets": per_target
         })),
     )
+}
+
+fn require_target_id(target_id: Option<String>) -> Result<(String, String), (StatusCode, Json<serde_json::Value>)> {
+    match target_id {
+        Some(tid) if !tid.trim().is_empty() => {
+            let safe = tid.replace('/', "").replace('\\', "").replace("..", "");
+            Ok((tid, safe))
+        }
+        _ => Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "status": "error", "message": "target_id required" })),
+        )),
+    }
 }
 
 pub async fn cleanup_storage(
@@ -129,23 +157,104 @@ pub async fn cleanup_storage(
     match payload.scope.as_str() {
         "logs" => {
             let _ = std::fs::write("logs/instalogger.log", "");
-            crate::api::dev_logs::push_dev_log("I", "Storage", "Cleared runtime log file");
+            let _ = std::fs::write("logs/dev_logs.jsonl", "");
+            let _ = std::fs::remove_file("logs/dev_logs.jsonl.1");
+            crate::api::dev_logs::push_dev_log("I", "Storage", "Cleared runtime and JSONL log files");
+            (StatusCode::OK, Json(json!({ "status": "ok" })))
+        }
+        "comment_media_cache" => {
+            let _ = std::fs::remove_dir_all("archives/_comment_media_cache");
+            let _ = state.db.clear_all_comment_media_cache();
+            crate::api::dev_logs::push_dev_log("I", "Storage", "Cleared deduplicated comment GIF/media cache");
             (StatusCode::OK, Json(json!({ "status": "ok" })))
         }
         "target_media" => {
-            let Some(tid) = payload.target_id else {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({ "status": "error", "message": "target_id required" })),
-                );
+            let (tid, safe_id) = match require_target_id(payload.target_id) {
+                Ok(v) => v,
+                Err(resp) => return resp,
             };
-            let safe_id = tid.replace('/', "").replace('\\', "").replace("..", "");
             for sub in ["posts", "reels", "stories", "highlights"] {
                 let p = format!("archives/{}/{}", safe_id, sub);
                 let _ = std::fs::remove_dir_all(&p);
             }
             let _ = state.db.delete_media_by_target(&tid);
-            crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared archived media for {}", safe_id));
+            crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared all archived media for {}", safe_id));
+            (StatusCode::OK, Json(json!({ "status": "ok" })))
+        }
+        "target_posts" => {
+            let (tid, safe_id) = match require_target_id(payload.target_id) {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let _ = std::fs::remove_dir_all(format!("archives/{}/posts", safe_id));
+            let _ = state.db.delete_media_by_target_and_type(&tid, "post");
+            crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared archived posts for {}", safe_id));
+            (StatusCode::OK, Json(json!({ "status": "ok" })))
+        }
+        "target_reels" => {
+            let (tid, safe_id) = match require_target_id(payload.target_id) {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let _ = std::fs::remove_dir_all(format!("archives/{}/reels", safe_id));
+            let _ = state.db.delete_media_by_target_and_type(&tid, "reel");
+            crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared archived reels for {}", safe_id));
+            (StatusCode::OK, Json(json!({ "status": "ok" })))
+        }
+        "target_stories" => {
+            let (tid, safe_id) = match require_target_id(payload.target_id) {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let _ = std::fs::remove_dir_all(format!("archives/{}/stories", safe_id));
+            let _ = state.db.delete_media_by_target_and_type(&tid, "story");
+            crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared archived stories for {}", safe_id));
+            (StatusCode::OK, Json(json!({ "status": "ok" })))
+        }
+        "target_highlights" => {
+            let (tid, safe_id) = match require_target_id(payload.target_id) {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let _ = std::fs::remove_dir_all(format!("archives/{}/highlights", safe_id));
+            let _ = state.db.delete_media_by_target_and_type(&tid, "highlight");
+            crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared archived highlights for {}", safe_id));
+            (StatusCode::OK, Json(json!({ "status": "ok" })))
+        }
+        "target_avatars" => {
+            let (_tid, safe_id) = match require_target_id(payload.target_id) {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let _ = std::fs::remove_dir_all(format!("archives/{}/profile", safe_id));
+            crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared avatar history for {}", safe_id));
+            (StatusCode::OK, Json(json!({ "status": "ok" })))
+        }
+        "target_comments" => {
+            let (tid, safe_id) = match require_target_id(payload.target_id) {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let _ = state.db.delete_comments_by_target(&tid);
+            crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared archived comments for {}", safe_id));
+            (StatusCode::OK, Json(json!({ "status": "ok" })))
+        }
+        "target_reposts" => {
+            let (tid, safe_id) = match require_target_id(payload.target_id) {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let _ = state.db.delete_reposts_by_target(&tid);
+            crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared repost records for {}", safe_id));
+            (StatusCode::OK, Json(json!({ "status": "ok" })))
+        }
+        "target_followers" => {
+            let (tid, safe_id) = match require_target_id(payload.target_id) {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let _ = state.db.delete_relationships_by_target(&tid);
+            crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared follower/following snapshots for {}", safe_id));
             (StatusCode::OK, Json(json!({ "status": "ok" })))
         }
         "orphans" => {
@@ -155,6 +264,7 @@ pub async fn cleanup_storage(
                 .map(|t| t.id.replace('/', "").replace('\\', "").replace("..", ""))
                 .collect();
             known.insert("_repost_cache".to_string());
+            known.insert("_comment_media_cache".to_string());
             let mut removed = 0usize;
             if let Ok(entries) = std::fs::read_dir("archives") {
                 for entry in entries.flatten() {

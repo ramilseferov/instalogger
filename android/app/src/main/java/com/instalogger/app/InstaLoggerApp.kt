@@ -160,10 +160,15 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
         super.onCreate()
 
         LanguageManager.init(this)
-        AppLogger.init(this)
+        settingsManager = AppSettingsManager.getInstance(this)
+        AppLogger.init(
+            context = this,
+            initialMaxEntries = settingsManager.logMaxEntries.value,
+            initialMinLevel = settingsManager.logMinLevel.value,
+            initialCaptureStackTraces = settingsManager.logCaptureStackTraces.value
+        )
         appLockManager = AppLockManager.getInstance(this)
         vaultStorageManager = VaultStorageManager.getInstance(this)
-        settingsManager = AppSettingsManager.getInstance(this)
         database = AppDatabase.getInstance(this)
         sessionManager = SessionManager(this)
         instagramEngine = InstagramEngine(this)
