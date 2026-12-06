@@ -951,7 +951,7 @@ private fun DownloadQueueCard(
         is PostDownloadState.Merging -> stringResource(R.string.download_stage_merging)
         is PostDownloadState.Encrypting -> stringResource(R.string.download_stage_encrypting)
         is PostDownloadState.Paused -> stringResource(R.string.download_stage_paused)
-        is PostDownloadState.Completed -> stringResource(R.string.download_stage_completed, state.providerId)
+        is PostDownloadState.Completed -> stringResource(R.string.download_stage_completed)
         is PostDownloadState.Cancelled -> stringResource(R.string.download_stage_cancelled)
         is PostDownloadState.Failed -> stringResource(R.string.download_stage_failed, state.message)
         is PostDownloadState.Idle -> ""
@@ -1065,21 +1065,6 @@ private fun DownloadQueueCard(
                                 .background(catColor.copy(alpha = 0.14f))
                                 .padding(horizontal = 5.dp, vertical = 1.dp)
                         )
-                        if (!item.providerName.isNullOrBlank()) {
-                            Text(
-                                text = item.providerName,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = accentColor,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(accentColor.copy(alpha = 0.13f))
-                                    .padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
-                        }
                     }
 
                     Text(

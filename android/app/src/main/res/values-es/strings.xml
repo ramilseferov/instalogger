@@ -313,7 +313,7 @@
     <string name="download_stage_downloading">Descargando %1$d%%</string>
     <string name="download_stage_merging">Combinando video y audio (FFmpeg)…</string>
     <string name="download_stage_encrypting">Verificando SHA-256 y cifrando…</string>
-    <string name="download_stage_completed">Archivado (%1$s)</string>
+    <string name="download_stage_completed">Archivado</string>
     <string name="download_stage_failed">Descarga fallida: %1$s</string>
     <string name="download_stage_cancelled">Descarga cancelada</string>
     <string name="msg_ytdlp_updated">yt-dlp: %1$s</string>

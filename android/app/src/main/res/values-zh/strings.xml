@@ -313,7 +313,7 @@
     <string name="download_stage_downloading">下载中 %1$d%%</string>
     <string name="download_stage_merging">正在合并音视频 (FFmpeg)…</string>
     <string name="download_stage_encrypting">校验 SHA-256 并加密中…</string>
-    <string name="download_stage_completed">已归档 (%1$s)</string>
+    <string name="download_stage_completed">已归档</string>
     <string name="download_stage_failed">下载失败：%1$s</string>
     <string name="download_stage_cancelled">下载已取消</string>
     <string name="msg_ytdlp_updated">yt-dlp：%1$s</string>

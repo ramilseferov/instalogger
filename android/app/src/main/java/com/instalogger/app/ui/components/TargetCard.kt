@@ -290,8 +290,13 @@ fun TargetCard(
                                 )
                             }
                             if (target.apiGatewayPolicy != "GLOBAL") {
+                                val apiLabel = when (target.apiGatewayPolicy.uppercase()) {
+                                    "OFF" -> stringResource(R.string.gateway_mode_off)
+                                    "PRIORITY" -> stringResource(R.string.gateway_mode_priority)
+                                    else -> stringResource(R.string.gateway_mode_fallback)
+                                }
                                 StatusBadge(
-                                    text = "API:${target.apiGatewayPolicy.lowercase()}",
+                                    text = apiLabel,
                                     containerColor = AccentBlue.copy(alpha = 0.12f),
                                     contentColor = AccentBlue,
                                     borderColor = AccentBlue.copy(alpha = 0.28f)

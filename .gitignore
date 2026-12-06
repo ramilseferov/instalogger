@@ -5,6 +5,8 @@ web/node_modules/
 web/dist/
 run/*.pid
 logs/*.log
+logs/*.jsonl
+backend/logs/
 *.log
 *.apk
 !builds/

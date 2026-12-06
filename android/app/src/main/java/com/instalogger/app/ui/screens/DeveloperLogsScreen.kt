@@ -32,7 +32,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Terminal
@@ -98,9 +97,6 @@ fun DeveloperLogsScreen(
     var showExportMenu by remember { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    val gwState by app.relayGatewayManager.state.collectAsStateWithLifecycle()
-    val activeDlCount by app.mediaDownloadOrchestrator.activeDownloadCount.collectAsStateWithLifecycle()
-    val queuedDlCount by app.mediaDownloadOrchestrator.queuedDownloadCount.collectAsStateWithLifecycle()
 
     val availableTags = remember(allLogs) {
         allLogs.map { it.tag }.distinct().sorted()
@@ -443,91 +439,6 @@ fun DeveloperLogsScreen(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = null,
-                                tint = StatusGreen,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.dev_logs_encrypted_badge),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        val limitBadge = if (logMaxEntries <= 0) "∞" else "${logMaxEntries}"
-                        Text(
-                            text = "${logMinLevel.code}+ · max $limitBadge",
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 10.5.sp,
-                            color = AccentBlue,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    // Live telemetry summary strip (Session, Cloud API usage, Downloads)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val sessionOk = remember { app.sessionManager.hasSession() }
-                        Surface(
-                            shape = RoundedCornerShape(7.dp),
-                            color = (if (sessionOk) StatusGreen else warnTint).copy(alpha = 0.13f)
-                        ) {
-                            Text(
-                                text = if (sessionOk) "Session: ON" else "Session: OFF",
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (sessionOk) StatusGreen else warnTint,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(7.dp),
-                            color = AccentBlue.copy(alpha = 0.12f)
-                        ) {
-                            Text(
-                                text = "API: ${gwState.mode.key} (${gwState.todayUsed}d / ${gwState.monthlyUsed}/${gwState.monthlyLimit}m)",
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = AccentBlue,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(7.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh
-                        ) {
-                            Text(
-                                text = "DL: $activeDlCount/$queuedDlCount",
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
@@ -863,7 +774,7 @@ private fun CleanLogEntryCard(
     modifier: Modifier = Modifier
 ) {
     val timeStr = remember(entry.timestampMs) {
-        SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date(entry.timestampMs))
+        SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(entry.timestampMs))
     }
 
     Surface(
@@ -932,12 +843,11 @@ private fun CleanLogEntryCard(
                     }
                 }
                 Text(
-                    text = if (entry.threadName.isNotBlank()) "${entry.threadName} · $timeStr" else timeStr,
+                    text = timeStr,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 10.sp,
+                    fontSize = 10.5.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 1
                 )
             }
 
