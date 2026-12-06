@@ -110,7 +110,7 @@ export const RepostsGallery: React.FC<RepostsGalleryProps> = ({
         {[1, 2, 3, 4, 5, 6].map((idx) => (
           <div
             key={idx}
-            className="aspect-[4/5] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] animate-pulse"
+            className="aspect-[4/5] rounded-2xl border border-[var(--border-subtle)] skeleton-box"
           />
         ))}
       </div>

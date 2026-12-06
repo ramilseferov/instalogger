@@ -237,11 +237,7 @@ class InstaLoggerForegroundService : Service() {
                             liveTargets.map { target ->
                                 async {
                                     targetSem.withPermit {
-                                        val intervalMs = if (target.isTurbo) {
-                                            minOf(target.checkIntervalSeconds.coerceAtLeast(30L), 60L) * 1000L
-                                        } else {
-                                            target.checkIntervalSeconds.coerceAtLeast(30L) * 1000L
-                                        }
+                                        val intervalMs = target.effectiveCheckIntervalSeconds() * 1000L
                                         val lastCheck = target.lastCheckedAt ?: 0L
                                         val backoffUntil = failureBackoffUntilMs[target.username] ?: 0L
 

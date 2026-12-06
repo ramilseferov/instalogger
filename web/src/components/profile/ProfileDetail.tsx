@@ -47,6 +47,7 @@ import {
 
 interface ProfileDetailProps {
   target: Target;
+  initialTab?: 'gallery' | 'reposts' | 'timeline';
   onBack: () => void;
   onOpenSettings: () => void;
   onOpenDownloads?: () => void;
@@ -55,13 +56,14 @@ interface ProfileDetailProps {
 
 export const ProfileDetail: React.FC<ProfileDetailProps> = ({
   target,
+  initialTab = 'gallery',
   onBack,
   onOpenSettings,
   onOpenDownloads,
   onTargetUpdated,
 }) => {
   const { t } = useI18n();
-  const [activeTab, setActiveTab] = useState<'gallery' | 'reposts' | 'timeline'>('gallery');
+  const [activeTab, setActiveTab] = useState<'gallery' | 'reposts' | 'timeline'>(initialTab);
   const [logs, setLogs] = useState<ChangeLog[]>([]);
   const [media, setMedia] = useState<ArchivedMedia[]>([]);
   const [reposts, setReposts] = useState<RepostRecord[]>([]);
@@ -126,6 +128,10 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
       setLoadingData(false);
     }
   }, [target.id, showToast, t.toast_check_failed]);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [target.id, initialTab]);
 
   useEffect(() => {
     setLoadingData(true);
@@ -312,9 +318,9 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
     ((target.latest_story_at || 0) > 0 || target.media_count > 12 || media.filter((m) => m.media_type === 'highlight').length === 0);
 
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)] pb-20">
-      <header className="sticky top-0 z-30 bg-[var(--bg-canvas)]/90 backdrop-blur-md border-b border-[var(--border-subtle)]">
-        <div className="max-w-3xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+    <div className="pb-20">
+      <header className="sticky top-14 lg:top-0 z-20 bg-[var(--bg-canvas)]/92 backdrop-blur-md border-b border-[var(--border-subtle)]">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -398,7 +404,7 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
         </div>
       </header>
 
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 pt-5 space-y-5">
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-5">
         {feedback && (
           <div
             role="status"
@@ -490,6 +496,15 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
                   @{target.username}
                 </h2>
                 <StatusBadge status={target.is_private ? 'private' : 'public'} />
+                {activeStories.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveStoryGroup({ title: t.active_stories, items: activeStories })}
+                    className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-pink-500/12 text-pink-600 dark:text-pink-400 border border-pink-500/25 hover:bg-pink-500/20 transition-colors duration-150"
+                  >
+                    {t.story_badge} ({activeStories.length})
+                  </button>
+                )}
                 {pool && pool.override_mode !== 'GLOBAL' && (
                   <button
                     type="button"

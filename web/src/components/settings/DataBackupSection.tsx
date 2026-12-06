@@ -713,7 +713,7 @@ export const DataBackupSection: React.FC<DataBackupSectionProps> = ({
                 fileInputRef.current?.click();
               }
             }}
-            className={`rounded-xl border-2 border-dashed p-5 text-center transition-all cursor-pointer ${
+            className={`rounded-xl border-2 border-dashed p-5 text-center transition-colors cursor-pointer ${
               dragActive
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
                 : 'border-[var(--border-strong)] bg-[var(--bg-subtle)]/40 hover:border-[var(--accent)]/60 hover:bg-[var(--bg-subtle)]/75'

@@ -23,7 +23,6 @@ import {
   Send,
   Key,
   CheckCircle2,
-  ArrowLeft,
   SlidersHorizontal,
   Terminal,
   AlertCircle,
@@ -47,7 +46,7 @@ import {
 } from 'lucide-react';
 
 interface SettingsViewProps {
-  onBack: () => void;
+  onBack?: () => void;
   onOpenDevLogs: () => void;
   onOpenDownloads?: () => void;
   onOpenStorage?: () => void;
@@ -76,7 +75,6 @@ const DEFAULT_RULE = (scopeKey: string): NotificationRule => ({
 });
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
-  onBack,
   onOpenDevLogs,
   onOpenDownloads,
   onOpenStorage,
@@ -289,17 +287,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     {
       mode: 'dark',
       label: t.theme_dark,
-      icon: <Moon size={14} strokeWidth={1.75} />,
-      previewBg: 'bg-[#0D0F12]',
-      previewCard: 'bg-[#171B21] border-white/10',
-      previewBar: 'bg-slate-600',
+      icon: <Moon size={14} strokeWidth={1.6} />,
+      previewBg: 'bg-[#141415]',
+      previewCard: 'bg-[#19191b] border-white/10',
+      previewBar: 'bg-zinc-600',
     },
     {
       mode: 'system',
       label: t.theme_system,
-      icon: <Monitor size={14} strokeWidth={1.75} />,
-      previewBg: 'bg-gradient-to-r from-[#F4F5F7] from-50% to-[#0D0F12] to-50%',
-      previewCard: 'bg-white/80 dark:bg-[#171B21]/90 border-slate-300/60 dark:border-white/10',
+      icon: <Monitor size={14} strokeWidth={1.6} />,
+      previewBg: 'bg-gradient-to-r from-[#FAFAFA] from-50% to-[#141415] to-50%',
+      previewCard: 'bg-white/85 dark:bg-[#19191b]/90 border-zinc-300/60 dark:border-white/10',
       previewBar: 'bg-[#0C7FF2]',
     },
   ];
@@ -339,36 +337,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   );
 
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)] pb-20">
-      <header className="sticky top-0 z-30 bg-[var(--bg-canvas)]/90 backdrop-blur-md border-b border-[var(--border-subtle)]">
-        <div className="max-w-3xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={onBack}
-              className="w-9 h-9 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] flex items-center justify-center active:scale-95 transition-[color,border-color,transform] duration-150 shrink-0"
-              aria-label={t.back}
-            >
-              <ArrowLeft size={16} strokeWidth={1.75} />
-            </button>
-            <div className="min-w-0">
-              <h1 className="text-base font-semibold text-[var(--text-primary)] truncate">
-                {t.settings}
-              </h1>
-              <p className="text-xs text-[var(--text-muted)] truncate">{t.settings_subtitle}</p>
-            </div>
-          </div>
-
-          {saved && (
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-lg border border-emerald-500/20 animate-toast shrink-0">
-              <CheckCircle2 size={14} strokeWidth={1.75} />
-              {t.saved}
-            </span>
-          )}
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-20 space-y-6">
+      {/* Page Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-5 border-b border-[var(--border-subtle)]">
+        <div className="min-w-0">
+          <h1 className="text-xl font-semibold tracking-tight text-[var(--text-primary)] truncate">
+            {t.settings}
+          </h1>
+          <p className="text-xs text-[var(--text-muted)] mt-1 truncate">{t.settings_subtitle}</p>
         </div>
-      </header>
 
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 pt-6 space-y-6">
+        {saved && (
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-3 py-1.5 rounded-lg border border-emerald-500/20 animate-toast shrink-0 self-start sm:self-auto">
+            <CheckCircle2 size={14} strokeWidth={1.6} />
+            {t.saved}
+          </span>
+        )}
+      </div>
+
+      <div className="space-y-6">
         {errorMsg && (
           <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-600 dark:text-rose-400 flex items-center gap-2.5 animate-toast">
             <AlertCircle size={15} strokeWidth={1.75} className="shrink-0" />

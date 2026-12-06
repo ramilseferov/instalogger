@@ -18,6 +18,7 @@ import { SkeletonPostGrid } from '../common/Skeleton';
 import { Button } from '../common/Button';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { useI18n } from '../../i18n';
+import { normalizeEpochMs } from '../../utils/eventVisuals';
 
 interface MediaGalleryProps {
   media: ArchivedMedia[];
@@ -51,8 +52,8 @@ function getTilePreviewUrl(item: ArchivedMedia): string {
 
 function isStoryStillActive(item: ArchivedMedia): boolean {
   if (item.is_vanished || item.media_type !== 'story') return false;
-  const postedMs = Date.parse(item.posted_at);
-  if (Number.isNaN(postedMs)) return false;
+  const postedMs = normalizeEpochMs(item.posted_at);
+  if (postedMs <= 0) return false;
   return Date.now() - postedMs < 24 * 60 * 60 * 1000;
 }
 
@@ -82,7 +83,7 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
     () =>
       media
         .filter((m) => m.media_type === 'story')
-        .sort((a, b) => Date.parse(b.posted_at) - Date.parse(a.posted_at)),
+        .sort((a, b) => normalizeEpochMs(b.posted_at) - normalizeEpochMs(a.posted_at)),
     [media]
   );
 
@@ -237,12 +238,18 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
                       <div className="min-w-0">
                         <div className="flex items-center gap-1 text-[var(--text-secondary)] tabular-nums truncate">
                           <Clock size={10} />
-                          {new Date(item.posted_at).toLocaleString(undefined, {
-                            day: '2-digit',
-                            month: '2-digit',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
+                          {(() => {
+                            const ms = normalizeEpochMs(item.posted_at);
+                            return ms > 0
+                              ? new Date(ms).toLocaleString(undefined, {
+                                  day: '2-digit',
+                                  month: '2-digit',
+                                  year: '2-digit',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })
+                              : '—';
+                          })()}
                         </div>
                         <div className="font-mono text-[10px] text-[var(--text-muted)] tabular-nums">
                           {formatBytes(item.file_size_bytes)}

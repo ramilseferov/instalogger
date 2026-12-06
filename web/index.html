@@ -5,7 +5,14 @@
     <link rel="icon" type="image/svg+xml" href="/instalogger-icon.svg" />
     <link rel="apple-touch-icon" href="/instalogger-icon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>InstaLogger</title>
+    <meta name="color-scheme" content="light dark" />
+    <title>InstaLogger — Profile Telemetry & Archive Console</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
     <script>
       (function () {
         try {
@@ -14,6 +21,8 @@
           if (dark) {
             document.documentElement.classList.add('dark');
             document.documentElement.style.colorScheme = 'dark';
+          } else {
+            document.documentElement.style.colorScheme = 'light';
           }
         } catch (e) {}
       })();

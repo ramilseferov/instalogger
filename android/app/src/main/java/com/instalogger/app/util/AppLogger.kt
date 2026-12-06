@@ -323,7 +323,8 @@ object AppLogger {
             sb.append("TrackedTargets (").append(targets.size).append("): ")
                 .append(
                     targets.joinToString("; ") { t ->
-                        "@${t.username}[active=${t.isActive},priv=${t.isPrivate},int=${if (t.isTurbo) "15s(T)" else "${t.checkIntervalSeconds}s"},api=${t.apiGatewayPolicy},S=${t.syncStories}/H=${t.syncHighlights}/P=${t.syncPosts}]"
+                        val effInt = t.effectiveCheckIntervalSeconds()
+                        "@${t.username}[active=${t.isActive},priv=${t.isPrivate},int=${effInt}s${if (t.isTurbo) "(T)" else ""},api=${t.apiGatewayPolicy},S=${t.syncStories}/H=${t.syncHighlights}/P=${t.syncPosts}]"
                     }
                 )
                 .append("\n")

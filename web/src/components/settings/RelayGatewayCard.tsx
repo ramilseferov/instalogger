@@ -165,12 +165,12 @@ export const RelayGatewayCard: React.FC = () => {
   const modeDescriptions: Record<RelayGatewayMode, string> = isAz
     ? {
         off: 'Yalnız birbaşa sorğular işləyir. Bulud API çağırılmır.',
-        fallback: 'Sessiya olmadıqda və ya birbaşa sorğu bloklandıqda avtomatik işə düşür.',
+        fallback: 'Əvvəlcə pulsuz birbaşa sorğular yoxlanır; yalnız bloklandıqda və ya cavab alınmadıqda Bulud API işə düşür.',
         priority: 'Açıq profillər, hekayələr və rəylər üçün əvvəlcə Bulud API istifadə olunur.',
       }
     : {
         off: 'Direct requests only. Cloud API Gateway will not be called.',
-        fallback: 'Activates automatically without a session or when direct scraping fails.',
+        fallback: 'Tries free direct requests first; calls Cloud API only when blocked or unavailable.',
         priority: 'Uses Cloud API Gateway first for public profiles, stories, and comments.',
       };
 
@@ -225,7 +225,7 @@ export const RelayGatewayCard: React.FC = () => {
             </div>
             <div className="h-1.5 w-full rounded-full bg-[var(--border-subtle)] overflow-hidden">
               <div
-                className={`h-full rounded-full transition-all duration-500 ease-out ${
+                className={`h-full rounded-full transition-[width] duration-500 ease-out ${
                   usagePct >= 92 ? 'bg-red-500' : usagePct >= 75 ? 'bg-amber-500' : 'bg-[#0C7FF2]'
                 }`}
                 style={{ width: `${Math.max(config.monthly_used > 0 ? 3 : 0, usagePct)}%` }}
@@ -307,7 +307,7 @@ export const RelayGatewayCard: React.FC = () => {
 
           {testResult && (
             <div
-              className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs border transition-all ${
+              className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs border transition-colors ${
                 testResult.ok
                   ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
                   : 'bg-red-500/10 text-red-700 dark:text-red-300 border-red-500/25'
@@ -356,7 +356,7 @@ export const RelayGatewayCard: React.FC = () => {
                   type="button"
                   disabled={saving}
                   onClick={() => applyUpdate({ mode })}
-                  className={`py-1.5 px-2.5 rounded-lg text-xs font-medium transition-all duration-150 ${
+                  className={`py-1.5 px-2.5 rounded-lg text-xs font-medium transition-[background-color,color,box-shadow] duration-150 ${
                     active
                       ? 'bg-[#0C7FF2] text-white shadow-sm'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -384,7 +384,7 @@ export const RelayGatewayCard: React.FC = () => {
                   type="button"
                   disabled={saving}
                   onClick={() => applyUpdate({ plan: p.id })}
-                  className={`px-3 py-1.5 rounded-xl border text-xs font-medium transition-all duration-150 ${
+                  className={`px-3 py-1.5 rounded-xl border text-xs font-medium transition-[border-color,background-color,color] duration-150 ${
                     active
                       ? 'border-[#0C7FF2] bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
                       : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-secondary)] hover:border-[var(--border-strong)]'

@@ -34,7 +34,7 @@ export function SegmentedControl<T extends string>({
     >
       <div
         aria-hidden="true"
-        className="absolute top-1 bottom-1 left-1 rounded-lg bg-[var(--accent-soft)] border-[1.5px] border-[#0C7FF2] shadow-[0_1px_2px_rgba(12,127,242,0.12)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] pointer-events-none"
+        className="absolute top-1 bottom-1 left-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[var(--shadow-card)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] pointer-events-none"
         style={{
           width: `calc((100% - 8px) / ${count})`,
           transform: `translate3d(${activeIdx * 100}%, 0, 0)`,
@@ -51,14 +51,18 @@ export function SegmentedControl<T extends string>({
             onClick={() => onChange(opt.value)}
             className={`relative z-10 flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg text-xs transition-colors duration-150 ${
               selected
-                ? 'font-semibold text-[#0C7FF2] dark:text-[#58A6FF]'
-                : 'font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+                ? 'font-medium text-[var(--text-primary)]'
+                : 'font-normal text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
             }`}
           >
-            {opt.icon && <span className="shrink-0">{opt.icon}</span>}
+            {opt.icon && (
+              <span className={`shrink-0 ${selected ? 'text-[var(--accent)]' : ''}`}>{opt.icon}</span>
+            )}
             <span className="truncate">{opt.label}</span>
             {typeof opt.count === 'number' && (
-              <span className="tabular-nums text-[11px] opacity-75">({opt.count})</span>
+              <span className="font-mono tabular-nums text-[11px] text-[var(--text-muted)]">
+                {opt.count}
+              </span>
             )}
           </button>
         );

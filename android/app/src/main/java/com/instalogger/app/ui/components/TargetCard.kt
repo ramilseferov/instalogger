@@ -275,7 +275,7 @@ fun TargetCard(
                                 )
                             } else {
                                 val intervalLabel = remember(target.isTurbo, target.checkIntervalSeconds) {
-                                    val sec = if (target.isTurbo) minOf(target.checkIntervalSeconds.coerceAtLeast(30L), 60L) else target.checkIntervalSeconds.coerceAtLeast(30L)
+                                    val sec = target.effectiveCheckIntervalSeconds()
                                     when {
                                         sec >= 3600L -> "${sec / 3600L}h"
                                         sec >= 60L -> "${sec / 60L}m"

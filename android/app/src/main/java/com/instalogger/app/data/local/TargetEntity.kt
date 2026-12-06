@@ -59,6 +59,9 @@ data class TargetEntity(
             return ms > 0L && (System.currentTimeMillis() - ms) in (-5L * 60_000L) until ACTIVE_STORY_WINDOW_MS
         }
 
+    fun effectiveCheckIntervalSeconds(): Long =
+        if (isTurbo) minOf(checkIntervalSeconds.coerceAtLeast(30L), 60L) else checkIntervalSeconds.coerceAtLeast(30L)
+
     fun followerPoolState(): PoolMetricState = PoolMetricState(
         baseline = poolFollowerBaseline,
         startedAt = poolFollowerStartedAt,

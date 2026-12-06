@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { ArchivedMedia } from '../../types';
 import { X, ChevronLeft, ChevronRight, Trash2, EyeOff } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { normalizeEpochMs } from '../../utils/eventVisuals';
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '';
@@ -76,6 +77,17 @@ export const InstagramStoryViewerModal: React.FC<InstagramStoryViewerModalProps>
   if (!currentItem) return null;
 
   const isVideo = /\.mp4$/i.test(currentItem.relative_file_path);
+  const postedMs = normalizeEpochMs(currentItem.posted_at);
+  const postedLabel =
+    postedMs > 0
+      ? new Date(postedMs).toLocaleString(undefined, {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : '';
   const mediaSrc = currentItem.relative_file_path.startsWith('/')
     ? currentItem.relative_file_path
     : `/${currentItem.relative_file_path}`;
@@ -90,7 +102,7 @@ export const InstagramStoryViewerModal: React.FC<InstagramStoryViewerModalProps>
           {items.map((_, idx) => (
             <div key={idx} className="h-1 flex-1 bg-white/30 rounded-full overflow-hidden">
               <div
-                className="h-full bg-white transition-all duration-75 ease-linear rounded-full"
+                className="h-full bg-white transition-[width] duration-75 ease-linear rounded-full"
                 style={{
                   width:
                     idx < currentIndex
@@ -113,6 +125,11 @@ export const InstagramStoryViewerModal: React.FC<InstagramStoryViewerModalProps>
             <span className="text-xs text-white/80 font-medium tabular-nums">
               {currentIndex + 1} / {items.length}
             </span>
+            {postedLabel && (
+              <span className="text-[11px] font-mono text-white/85 bg-black/45 px-2 py-0.5 rounded-full tabular-nums">
+                {postedLabel}
+              </span>
+            )}
             {currentItem.file_size_bytes > 0 && (
               <span className="text-[11px] font-mono text-white/80 bg-black/45 px-2 py-0.5 rounded-full tabular-nums">
                 {formatBytes(currentItem.file_size_bytes)}
@@ -204,7 +221,7 @@ export const InstagramStoryViewerModal: React.FC<InstagramStoryViewerModalProps>
         {currentIndex > 0 && (
           <button
             onClick={handlePrev}
-            className="absolute left-2 top-1/2 -translate-y-1/2 z-30 p-2 rounded-full bg-black/40 hover:bg-black/70 text-white transition-all hidden sm:flex"
+            className="absolute left-2 top-1/2 -translate-y-1/2 z-30 p-2 rounded-full bg-black/40 hover:bg-black/70 text-white transition-colors hidden sm:flex"
           >
             <ChevronLeft size={24} />
           </button>
@@ -212,7 +229,7 @@ export const InstagramStoryViewerModal: React.FC<InstagramStoryViewerModalProps>
         {currentIndex < items.length - 1 && (
           <button
             onClick={handleNext}
-            className="absolute right-2 top-1/2 -translate-y-1/2 z-30 p-2 rounded-full bg-black/40 hover:bg-black/70 text-white transition-all hidden sm:flex"
+            className="absolute right-2 top-1/2 -translate-y-1/2 z-30 p-2 rounded-full bg-black/40 hover:bg-black/70 text-white transition-colors hidden sm:flex"
           >
             <ChevronRight size={24} />
           </button>

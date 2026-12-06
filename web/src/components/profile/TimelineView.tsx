@@ -1,19 +1,51 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { ChangeLog } from '../../types';
-import { Lock, Unlock, AlertCircle, Clock } from 'lucide-react';
+import { ArrowRight, Clock, Lock, Unlock, ExternalLink } from 'lucide-react';
 import { useI18n, getLocaleTag } from '../../i18n';
+import { EventIconBadge } from '../common/EventIconBadge';
+import {
+  resolveEventVisual,
+  TONE_CLASSES,
+  formatRelativeTime,
+  normalizeEpochMs,
+  EventCategory,
+} from '../../utils/eventVisuals';
 
 interface TimelineViewProps {
   logs: ChangeLog[];
 }
 
+type TimelineFilter = 'all' | EventCategory;
+
 export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
   const { language, t } = useI18n();
+  const locale = getLocaleTag(language);
+  const [filter, setFilter] = useState<TimelineFilter>('all');
+
+  const enriched = useMemo(
+    () =>
+      logs.map((log) => ({
+        log,
+        spec: resolveEventVisual(log.event_type, language, {
+          oldValue: log.old_value,
+          newValue: log.new_value,
+        }),
+        tsMs: normalizeEpochMs(log.timestamp),
+      })),
+    [logs, language]
+  );
+
+  const visible = useMemo(() => {
+    if (filter === 'all') return enriched;
+    return enriched.filter((e) => e.spec.category === filter);
+  }, [enriched, filter]);
 
   if (logs.length === 0) {
     return (
-      <div className="py-12 px-6 text-center bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-subtle)] space-y-2">
-        <Clock className="w-8 h-8 text-[var(--text-muted)] mx-auto" strokeWidth={1.5} />
+      <div className="py-14 px-6 text-center bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-subtle)] space-y-2.5">
+        <div className="w-10 h-10 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] flex items-center justify-center mx-auto">
+          <Clock size={18} strokeWidth={1.5} className="text-[var(--text-muted)]" />
+        </div>
         <p className="text-sm font-medium text-[var(--text-primary)]">{t.timeline_empty_title}</p>
         <p className="text-xs text-[var(--text-muted)] max-w-sm mx-auto">{t.timeline_empty_desc}</p>
       </div>
@@ -27,19 +59,21 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
     return (
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <span className="font-medium text-[var(--text-primary)]">{label}</span>
-        <span className="font-mono tabular-nums text-[var(--text-muted)]">{oldNum.toLocaleString()}</span>
-        <span className="text-[var(--text-muted)]">-&gt;</span>
+        <span className="font-mono tabular-nums text-[var(--text-muted)]">
+          {oldNum.toLocaleString()}
+        </span>
+        <ArrowRight size={12} strokeWidth={1.6} className="text-[var(--text-muted)]" />
         <span className="font-mono tabular-nums font-medium text-[var(--text-primary)]">
           {newNum.toLocaleString()}
         </span>
         <span
-          className={`px-2 py-0.5 rounded-md text-[11px] font-medium tabular-nums ${
+          className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-medium tabular-nums ${
             diff > 0
-              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
-              : 'bg-rose-500/12 text-rose-600 dark:text-rose-400'
+              ? 'bg-emerald-500/12 text-emerald-700 dark:text-[#4cc38a]'
+              : 'bg-rose-500/12 text-rose-600 dark:text-[#f87171]'
           }`}
         >
-          {diff > 0 ? `+${diff}` : diff}
+          {diff > 0 ? `+${diff.toLocaleString()}` : diff.toLocaleString()}
         </span>
       </div>
     );
@@ -52,13 +86,13 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
         return (
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span
-              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg font-medium ${
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-medium border ${
                 isNowPublic
-                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
-                  : 'bg-amber-500/12 text-amber-700 dark:text-amber-400'
+                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-[#4cc38a] border-emerald-500/20'
+                  : 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/20'
               }`}
             >
-              {isNowPublic ? <Unlock size={12} strokeWidth={1.75} /> : <Lock size={12} strokeWidth={1.75} />}
+              {isNowPublic ? <Unlock size={12} strokeWidth={1.6} /> : <Lock size={12} strokeWidth={1.6} />}
               {isNowPublic ? t.event_privacy_opened : t.event_privacy_closed}
             </span>
             <span className="text-[var(--text-secondary)]">
@@ -72,11 +106,11 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
           <div className="space-y-1.5 text-xs">
             <div className="font-medium text-[var(--text-primary)]">{t.event_username_changed}</div>
             <div className="flex flex-wrap items-center gap-2 text-[var(--text-secondary)]">
-              <span className="line-through bg-[var(--bg-subtle)] px-2 py-0.5 rounded font-mono">
+              <span className="line-through bg-[var(--bg-subtle)] px-2 py-0.5 rounded-md font-mono">
                 @{log.old_value}
               </span>
-              <span>-&gt;</span>
-              <span className="font-medium text-[#0C7FF2] dark:text-[#58A6FF] bg-[var(--accent-soft)] px-2 py-0.5 rounded font-mono">
+              <ArrowRight size={12} strokeWidth={1.6} className="text-[var(--text-muted)]" />
+              <span className="font-medium text-[var(--accent)] bg-[var(--accent-soft)] px-2 py-0.5 rounded-md font-mono">
                 @{log.new_value}
               </span>
             </div>
@@ -88,7 +122,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
             <div className="font-medium text-[var(--text-primary)]">{t.event_fullname_changed}</div>
             <div className="flex flex-wrap items-center gap-2 text-[var(--text-secondary)]">
               <span className="line-through">{log.old_value || `(${t.empty_value})`}</span>
-              <span>-&gt;</span>
+              <ArrowRight size={12} strokeWidth={1.6} className="text-[var(--text-muted)]" />
               <span className="font-medium text-[var(--text-primary)]">{log.new_value}</span>
             </div>
           </div>
@@ -97,7 +131,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
         return (
           <div className="space-y-1.5 text-xs">
             <div className="font-medium text-[var(--text-primary)]">{t.event_bio_changed}</div>
-            <div className="p-2.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-[var(--text-secondary)] whitespace-pre-line">
+            <div className="p-3 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-[var(--text-secondary)] whitespace-pre-line leading-relaxed">
               {log.new_value || `(${t.deleted_value})`}
             </div>
           </div>
@@ -109,11 +143,11 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
           <div className="space-y-2 text-xs">
             <div className="font-medium text-[var(--text-primary)]">{t.event_avatar_changed}</div>
             <div className="flex items-center gap-3 bg-[var(--bg-subtle)] p-2.5 rounded-xl border border-[var(--border-subtle)] w-fit">
-              <div className="w-11 h-11 rounded-full overflow-hidden border border-[var(--border-strong)] opacity-60">
+              <div className="w-11 h-11 rounded-full overflow-hidden border border-[var(--border-strong)] opacity-65">
                 <img src={oldSrc} alt="" className="w-full h-full object-cover" />
               </div>
-              <span className="text-[var(--text-muted)]">-&gt;</span>
-              <div className="w-11 h-11 rounded-full overflow-hidden border-2 border-[#0C7FF2]">
+              <ArrowRight size={14} strokeWidth={1.6} className="text-[var(--text-muted)]" />
+              <div className="w-11 h-11 rounded-full overflow-hidden border-2 border-[var(--accent)]">
                 <img src={newSrc} alt="" className="w-full h-full object-cover" />
               </div>
             </div>
@@ -132,8 +166,8 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
           ? (relPath.startsWith('/') ? relPath : `/${relPath}`).replace(/\.mp4$/i, '_thumb.jpg')
           : '';
         return (
-          <div className="rounded-xl bg-rose-500/10 border border-rose-500/20 p-3 flex items-start gap-3">
-            {cleanPath ? (
+          <div className="rounded-xl bg-rose-500/[0.07] border border-rose-500/20 p-3 flex items-start gap-3">
+            {cleanPath && (
               <img
                 src={cleanPath}
                 alt={shortcode || ''}
@@ -142,16 +176,14 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
                   (e.currentTarget as HTMLImageElement).style.display = 'none';
                 }}
               />
-            ) : (
-              <AlertCircle size={16} strokeWidth={1.75} className="text-rose-500 shrink-0 mt-0.5" />
             )}
             <div className="min-w-0 space-y-1 text-xs">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-semibold text-rose-600 dark:text-rose-400">
+                <span className="font-medium text-rose-600 dark:text-[#f87171]">
                   {t.event_post_vanished}
                 </span>
                 {shortcode && (
-                  <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300">
+                  <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-rose-500/12 text-rose-700 dark:text-rose-300">
                     /p/{shortcode}
                   </span>
                 )}
@@ -185,22 +217,12 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
             ? t.event_repost_added
             : t.event_repost_vanished;
         return (
-          <div
-            className={`rounded-xl border p-3 text-xs space-y-1 ${
-              isVanished
-                ? 'bg-rose-500/10 border-rose-500/20'
-                : 'bg-[var(--accent-soft)] border-[#0C7FF2]/25'
-            }`}
-          >
-            <div
-              className={`font-semibold ${
-                isVanished ? 'text-rose-600 dark:text-rose-400' : 'text-[#0C7FF2] dark:text-[#58A6FF]'
-              }`}
-            >
+          <div className="space-y-1 text-xs">
+            <div className={`font-medium ${isVanished ? 'text-rose-600 dark:text-[#f87171]' : 'text-[var(--text-primary)]'}`}>
               {label}
             </div>
             {(log.new_value || log.old_value) && (
-              <p className="text-[var(--text-secondary)]">{log.new_value || log.old_value}</p>
+              <p className="text-[var(--text-secondary)] leading-relaxed">{log.new_value || log.old_value}</p>
             )}
           </div>
         );
@@ -224,8 +246,8 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
             <span
               className={`px-2 py-0.5 rounded-md font-medium ${
                 isGain
-                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
-                  : 'bg-rose-500/12 text-rose-600 dark:text-rose-400'
+                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-[#4cc38a]'
+                  : 'bg-rose-500/12 text-rose-600 dark:text-[#f87171]'
               }`}
             >
               {label}
@@ -235,9 +257,10 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
                 href={`https://www.instagram.com/${userRef}/`}
                 target="_blank"
                 rel="noreferrer"
-                className="font-mono font-semibold text-[#0C7FF2] dark:text-[#58A6FF] hover:underline"
+                className="inline-flex items-center gap-1 font-mono font-medium text-[var(--accent)] hover:underline"
               >
                 @{userRef}
+                <ExternalLink size={11} strokeWidth={1.6} />
               </a>
             )}
           </div>
@@ -253,11 +276,10 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
     }
   };
 
-  const locale = getLocaleTag(language);
-
-  const formatTimestamp = (ts: string) => {
+  const formatExact = (tsMs: number, fallback: string) => {
+    if (!tsMs) return fallback;
     try {
-      return new Date(ts).toLocaleString(locale, {
+      return new Date(tsMs).toLocaleString(locale, {
         day: '2-digit',
         month: '2-digit',
         year: 'numeric',
@@ -265,26 +287,80 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
         minute: '2-digit',
       });
     } catch {
-      return ts;
+      return fallback;
     }
   };
 
+  const filterChips: Array<{ id: TimelineFilter; label: string }> = [
+    { id: 'all', label: t.all },
+    {
+      id: 'activity',
+      label: language === 'az' ? 'Fəaliyyət' : language === 'ru' ? 'Активность' : language === 'tr' ? 'Etkinlik' : 'Activity',
+    },
+    {
+      id: 'profile',
+      label: language === 'az' ? 'Profil' : language === 'ru' ? 'Профиль' : language === 'tr' ? 'Profil' : 'Profile',
+    },
+    {
+      id: 'privacy',
+      label: language === 'az' ? 'Gizlilik' : language === 'ru' ? 'Приватность' : language === 'tr' ? 'Gizlilik' : 'Privacy',
+    },
+  ];
+
   return (
-    <div className="relative pl-6 space-y-3 before:absolute before:left-2 before:top-3 before:bottom-3 before:w-px before:bg-[var(--border-strong)]">
-      {logs.map((log, idx) => (
-        <div
-          key={log.id}
-          className={`relative animate-card-enter stagger-${Math.min((idx % 5) + 1, 5)}`}
-        >
-          <div className="absolute -left-[1.35rem] top-4 w-3 h-3 rounded-full bg-[var(--bg-surface)] border-2 border-[#0C7FF2]" />
-          <div className="bg-[var(--bg-surface)] rounded-2xl p-4 border border-[var(--border-subtle)] space-y-2">
-            <div className="text-[11px] font-mono tabular-nums text-[var(--text-muted)]">
-              {formatTimestamp(log.timestamp)}
+    <div className="space-y-4">
+      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        {filterChips.map((chip) => {
+          const active = filter === chip.id;
+          const cnt = chip.id === 'all' ? enriched.length : enriched.filter((e) => e.spec.category === chip.id).length;
+          return (
+            <button
+              key={chip.id}
+              type="button"
+              onClick={() => setFilter(chip.id)}
+              className={`h-8 px-3 rounded-lg text-xs inline-flex items-center gap-1.5 border shrink-0 transition-colors duration-150 ${
+                active
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-strong)] font-medium'
+                  : 'bg-transparent text-[var(--text-secondary)] border-transparent hover:bg-[var(--bg-subtle)]/70'
+              }`}
+            >
+              <span>{chip.label}</span>
+              <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">{cnt}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="space-y-2.5">
+        {visible.map(({ log, spec, tsMs }, idx) => {
+          const tone = TONE_CLASSES[spec.tone];
+          return (
+            <div
+              key={log.id}
+              className={`cv-auto bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-subtle)] overflow-hidden flex items-stretch animate-card-enter stagger-${Math.min((idx % 5) + 1, 5)}`}
+            >
+              <div className={`w-[3px] shrink-0 ${tone.bar} opacity-75`} />
+              <div className="flex-1 min-w-0 p-4 flex items-start gap-3.5">
+                <EventIconBadge spec={spec} highlighted size="sm" />
+                <div className="flex-1 min-w-0 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium border ${tone.badge}`}>
+                      {spec.badgeText}
+                    </span>
+                    <span
+                      title={formatExact(tsMs, log.timestamp)}
+                      className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]"
+                    >
+                      {formatRelativeTime(tsMs || log.timestamp, language)} · {formatExact(tsMs, log.timestamp)}
+                    </span>
+                  </div>
+                  {renderEventDetails(log)}
+                </div>
+              </div>
             </div>
-            {renderEventDetails(log)}
-          </div>
-        </div>
-      ))}
+          );
+        })}
+      </div>
     </div>
   );
 };

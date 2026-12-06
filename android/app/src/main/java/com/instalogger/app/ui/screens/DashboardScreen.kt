@@ -114,7 +114,7 @@ fun DashboardScreen(
             val now = System.currentTimeMillis()
             val current = app.database.targetDao().getActiveTargets().filter { !app.profileInspector.isTargetDeleted(it.username) }
             for (t in current) {
-                val intervalMs = if (t.isTurbo) 15_000L else (t.checkIntervalSeconds.coerceAtLeast(15L) * 1000L)
+                val intervalMs = t.effectiveCheckIntervalSeconds() * 1000L
                 val lastAt = t.lastCheckedAt ?: 0L
                 if (now - lastAt >= intervalMs) {
                     try {
