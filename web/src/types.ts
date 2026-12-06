@@ -415,4 +415,51 @@ export interface RepostCacheStats {
   retention_days: number;
 }
 
+export type RelayGatewayMode = 'off' | 'fallback' | 'priority';
+export type RelayGatewayPlan = 'free' | 'pro' | 'ultra' | 'mega';
+
+export interface RelayGatewayFeatures {
+  stories: boolean;
+  comments: boolean;
+  profiles: boolean;
+  audience: boolean;
+}
+
+export interface RelayGatewayConfig {
+  has_key: boolean;
+  key_masked: string;
+  mode: RelayGatewayMode;
+  plan: RelayGatewayPlan;
+  base_url: string;
+  monthly_used: number;
+  monthly_limit: number;
+  usage_month: string;
+  is_operational: boolean;
+  features: RelayGatewayFeatures;
+  last_status: string;
+  last_error: string | null;
+  last_latency_ms: number;
+  last_checked_at: string | null;
+}
+
+export interface RelayGatewayTestResult {
+  ok: boolean;
+  status: string;
+  http_code: number;
+  latency_ms: number;
+  message: string;
+  sample_username?: string | null;
+}
+
+export interface RelayGatewayUpdatePayload {
+  api_key?: string;
+  clear_api_key?: boolean;
+  mode?: RelayGatewayMode;
+  plan?: RelayGatewayPlan;
+  base_url?: string;
+  features?: Partial<RelayGatewayFeatures>;
+  reset_usage?: boolean;
+}
+
+
 

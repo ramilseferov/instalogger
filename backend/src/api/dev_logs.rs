@@ -171,7 +171,7 @@ fn append_to_jsonl_sink(entry: &DevLogEntry) {
     }
 }
 
-/// Redacts session cookies and signed CDN query parameters so secrets never leak to UI logs.
+/// Redacts session cookies, Bearer tokens, API keys, and signed CDN query parameters so secrets never leak to UI logs.
 pub fn redact_secrets(raw: &str) -> String {
     let mut out = raw.to_string();
     for key in [
@@ -183,14 +183,19 @@ pub fn redact_secrets(raw: &str) -> String {
         "oe=",
         "token=",
         "authorization=",
+        "Authorization:",
         "password=",
+        "relay_api_key=",
+        "api_key=",
+        "Bearer ",
+        "bearer ",
     ] {
         let mut search_from = 0usize;
         while let Some(pos) = out[search_from..].find(key) {
             let start = search_from + pos + key.len();
             let end = out[start..]
                 .find(|c: char| {
-                    c == ';' || c == '&' || c == ' ' || c == '"' || c == '\'' || c == '\n'
+                    c == ';' || c == '&' || c == ' ' || c == '"' || c == '\'' || c == '\n' || c == '\r'
                 })
                 .map(|rel| start + rel)
                 .unwrap_or(out.len());

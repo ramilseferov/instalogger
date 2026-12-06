@@ -3,6 +3,7 @@ pub mod backup;
 pub mod comments;
 pub mod dev_logs;
 pub mod downloads;
+pub mod gateway;
 pub mod media;
 pub mod notifications;
 pub mod reposts;
@@ -122,6 +123,11 @@ pub fn create_router(db: Database, scheduler: Arc<Scheduler>) -> Router {
             get(settings::get_settings).post(settings::update_settings),
         )
         .route("/settings/session-export", get(settings::export_session_cookie))
+        .route(
+            "/gateway",
+            get(gateway::get_gateway).post(gateway::update_gateway),
+        )
+        .route("/gateway/test", post(gateway::test_gateway))
         .route("/backup/export", get(backup::export_backup))
         .route("/backup/import", post(backup::import_backup))
         .route(

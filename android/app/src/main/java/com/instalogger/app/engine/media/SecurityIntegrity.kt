@@ -16,15 +16,19 @@ data class ValidatedMediaFile(
 
 object LogSanitizer {
     private val SENSITIVE_COOKIE_REGEX = Regex(
-        "(?i)(sessionid|csrftoken|ds_user_id|rur|mid|ig_did|shbid|shbts|authorization|cookie)\\s*[:=]\\s*[^;\\s,\"'&]+"
+        "(?i)(sessionid|csrftoken|ds_user_id|rur|mid|ig_did|shbid|shbts|authorization|cookie|relay_api_key|api_key)\\s*[:=]\\s*[^;\\s,\"'&]+"
+    )
+    private val SENSITIVE_BEARER_REGEX = Regex(
+        "(?i)\\bBearer\\s+[A-Za-z0-9._\\-+/=]{6,}"
     )
     private val SENSITIVE_QUERY_REGEX = Regex(
-        "(?i)([?&](?:oe|oh|_nc_sid|ccb|efg|signature|token|access_token)=)[^&\\s\"']+"
+        "(?i)([?&](?:oe|oh|_nc_sid|ccb|efg|signature|token|access_token|api_key)=)[^&\\s\"']+"
     )
 
     fun redact(raw: String?): String {
         if (raw.isNullOrBlank()) return ""
-        val cookiesRedacted = SENSITIVE_COOKIE_REGEX.replace(raw) { match ->
+        val bearerRedacted = SENSITIVE_BEARER_REGEX.replace(raw, "Bearer [REDACTED]")
+        val cookiesRedacted = SENSITIVE_COOKIE_REGEX.replace(bearerRedacted) { match ->
             "${match.groupValues[1]}=[REDACTED]"
         }
         return SENSITIVE_QUERY_REGEX.replace(cookiesRedacted) { match ->

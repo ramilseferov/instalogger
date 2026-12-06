@@ -168,7 +168,9 @@ fun FollowerAuditBottomSheet(
         withContext(Dispatchers.IO) {
             loadListsFromDisk()
         }
-        if (followersList.isEmpty() && followingList.isEmpty() && app.sessionManager.hasSession()) {
+        val canFetchAudience = app.sessionManager.hasSession() ||
+            app.relayGatewayManager.isOperational(com.instalogger.app.engine.gateway.GatewayFeature.AUDIENCE)
+        if (followersList.isEmpty() && followingList.isEmpty() && canFetchAudience) {
             triggerLiveFollowerFetch()
         }
     }

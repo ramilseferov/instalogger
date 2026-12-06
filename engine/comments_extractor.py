@@ -30,6 +30,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
+try:
+    from engine.relay_gateway import get_relay_gateway
+except ImportError:
+    from relay_gateway import get_relay_gateway
+
 def emit_engine_log(level: str, tag: str, message: str) -> None:
     try:
         payload = json.dumps(
@@ -1054,6 +1059,47 @@ def extract_comments_with_meta(
         records.append(rec)
         return True
 
+    def _apply_gateway_comments(tier_label: str) -> Optional[Dict[str, Any]]:
+        nonlocal source, saw_explicit_end, saw_rate_limit
+        gw = get_relay_gateway()
+        st, gw_items, gw_meta = gw.fetch_comments(clean_code)
+        diagnostics.append(f"{tier_label}:{st}({len(gw_items)})")
+        if st == "RATE_LIMITED":
+            saw_rate_limit = True
+            return None
+        if st not in ("SUCCESS", "EMPTY", "PARTIAL"):
+            return None
+        source = "cloud_gateway"
+        if not gw_meta.get("has_next_page"):
+            saw_explicit_end = True
+        col_status = "partial" if gw_meta.get("has_next_page") else "complete"
+        for item in gw_items:
+            add_record(
+                CommentRecord(
+                    comment_id=str(item.get("comment_id") or ""),
+                    shortcode=clean_code,
+                    media_id=media_id,
+                    parent_comment_id=item.get("parent_comment_id"),
+                    author_username=str(item.get("author_username") or "instagram_user"),
+                    author_id=str(item.get("author_id") or ""),
+                    author_full_name=str(item.get("author_full_name") or ""),
+                    is_verified=bool(item.get("is_verified", False)),
+                    text=str(item.get("text") or ""),
+                    created_at=_iso_from_ts(item.get("created_at_sec") or 0),
+                    like_count=int(item.get("like_count") or 0),
+                    reply_count=int(item.get("reply_count") or 0),
+                    collection_status=col_status,
+                )
+            )
+        emit_engine_log("I", "CommentsPy", f"{clean_code} DONE via cloud_gateway: {len(records)} comments ({st})")
+        return {"comments": records, "source": source, "diagnostics": diagnostics, "error_message": None}
+
+    gw = get_relay_gateway()
+    if gw.should_try_first("comments", has_session):
+        gw_out = _apply_gateway_comments("T0_gateway")
+        if gw_out is not None:
+            return gw_out
+
     # Tier 1: REST v1 comments + child_comments (runs both with session AND with guest cookies)
     if media_id:
         min_id: Optional[str] = None
@@ -1432,6 +1478,11 @@ def extract_comments_with_meta(
     ):
         source = "playwright"
         return {"comments": records, "source": source, "diagnostics": diagnostics, "error_message": None}
+
+    if not records and not gw.should_try_first("comments", has_session) and gw.should_try_as_fallback("comments"):
+        gw_out = _apply_gateway_comments("T7_gateway")
+        if gw_out is not None:
+            return gw_out
 
     diag_str = " | ".join(diagnostics)
     error_message: Optional[str] = None

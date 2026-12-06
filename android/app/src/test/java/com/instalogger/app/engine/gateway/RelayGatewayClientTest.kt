@@ -1,0 +1,240 @@
+package com.instalogger.app.engine.gateway
+
+import com.google.gson.JsonParser
+import com.instalogger.app.engine.media.LogSanitizer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RelayGatewayClientTest {
+
+    @Test
+    fun parseStoriesEnvelope_handlesObservedSchemaAndAudioAndPagination() {
+        val json = """
+            {
+              "result": {
+                "items": [
+                  {
+                    "id": "3880123456789012345",
+                    "type": "video",
+                    "url": "https://cdn.example.net/story1.mp4",
+                    "thumbnailUrl": "https://cdn.example.net/story1.jpg",
+                    "takenAt": 1775001122,
+                    "duration": 14.8,
+                    "audio": { "url": "https://cdn.example.net/story1_audio.m4a" }
+                  },
+                  {
+                    "id": "3880123456789012346",
+                    "type": "image",
+                    "url": "https://cdn.example.net/story2.jpg",
+                    "takenAt": 1775001200
+                  }
+                ],
+                "pageInfo": { "hasNextPage": false }
+              }
+            }
+        """.trimIndent()
+
+        val root = JsonParser.parseString(json).asJsonObject
+        val result = RelayGatewayClient.parseStoriesEnvelope(root, latencyMs = 120L, httpCode = 200)
+
+        assertEquals(GatewayCallStatus.SUCCESS, result.status)
+        assertTrue(result.status.isAuthoritative)
+        assertFalse(result.hasNextPage)
+        assertEquals(2, result.data.size)
+
+        val first = result.data[0]
+        assertEquals("3880123456789012345", first.id)
+        assertEquals("video", first.mediaType)
+        assertEquals("https://cdn.example.net/story1.mp4", first.mediaUrl)
+        assertEquals("https://cdn.example.net/story1.jpg", first.thumbnailUrl)
+        assertEquals("https://cdn.example.net/story1_audio.m4a", first.audioUrl)
+        assertEquals(1775001122L, first.takenAtSec)
+
+        val second = result.data[1]
+        assertEquals("image", second.mediaType)
+        assertEquals("https://cdn.example.net/story2.jpg", second.mediaUrl)
+    }
+
+    @Test
+    fun parseStoriesEnvelope_marksEmptyAndPartialCorrectly() {
+        val emptyRoot = JsonParser.parseString("""{"result": {"items": []}}""").asJsonObject
+        val emptyRes = RelayGatewayClient.parseStoriesEnvelope(emptyRoot)
+        assertEquals(GatewayCallStatus.EMPTY, emptyRes.status)
+        assertTrue(emptyRes.status.isAuthoritative)
+        assertTrue(emptyRes.data.isEmpty())
+
+        val partialRoot = JsonParser.parseString(
+            """{"result": {"items": [{"id": "99", "type": "image", "url": "https://cdn.example.net/a.jpg"}], "pageInfo": {"hasNextPage": true}}}"""
+        ).asJsonObject
+        val partialRes = RelayGatewayClient.parseStoriesEnvelope(partialRoot)
+        assertEquals(GatewayCallStatus.PARTIAL, partialRes.status)
+        assertFalse(partialRes.status.isAuthoritative)
+        assertTrue(partialRes.hasNextPage)
+        assertEquals(1, partialRes.data.size)
+    }
+
+    @Test
+    fun parseHighlightsEnvelope_preservesHighlightPrefix() {
+        val json = """
+            {
+              "result": {
+                "items": [
+                  {
+                    "id": "highlight:17898029584289730",
+                    "title": "Travel",
+                    "coverUrl": "https://cdn.example.net/hl1.jpg",
+                    "mediaCount": 6
+                  },
+                  {
+                    "highlightId": "17898029584289731",
+                    "title": "Archive",
+                    "coverUrl": "https://cdn.example.net/hl2.jpg",
+                    "mediaCount": 3
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val root = JsonParser.parseString(json).asJsonObject
+        val result = RelayGatewayClient.parseHighlightsEnvelope(root)
+
+        assertEquals(GatewayCallStatus.SUCCESS, result.status)
+        assertEquals(2, result.data.size)
+        assertEquals("highlight:17898029584289730", result.data[0].id)
+        assertEquals("highlight:17898029584289731", result.data[1].id)
+        assertEquals("Travel", result.data[0].title)
+        assertEquals(6, result.data[0].mediaCount)
+    }
+
+    @Test
+    fun parseUserInfo_posts_comments_and_followers_parseCleanly() {
+        val userRoot = JsonParser.parseString(
+            """
+            {
+              "result": {
+                "user": {
+                  "userId": "25025320",
+                  "username": "sample_account",
+                  "fullName": "Sample Creator",
+                  "biography": "Public bio",
+                  "avatarUrl": "https://cdn.example.net/avatar.jpg",
+                  "followersCount": 12345,
+                  "followingsCount": 67,
+                  "postsCount": 89,
+                  "isPrivate": false
+                }
+              }
+            }
+            """.trimIndent()
+        ).asJsonObject
+        val profile = RelayGatewayClient.parseUserInfo(userRoot, "fallback_user")
+        assertNotNull(profile)
+        assertEquals("25025320", profile!!.instagramId)
+        assertEquals("sample_account", profile.username)
+        assertEquals(12345L, profile.followersCount)
+        assertEquals(67L, profile.followingCount)
+        assertEquals(89L, profile.mediaCount)
+        assertFalse(profile.isPrivate)
+
+        val postsRoot = JsonParser.parseString(
+            """
+            {
+              "result": {
+                "items": [
+                  {
+                    "id": "1001",
+                    "shortcode": "CxYz123AbC",
+                    "type": "carousel",
+                    "caption": "Hello world",
+                    "likesCount": 420,
+                    "commentsCount": 12,
+                    "takenAt": 1775000000,
+                    "children": [
+                      {"type": "image", "url": "https://cdn.example.net/s1.jpg", "width": 1080, "height": 1080},
+                      {"type": "video", "videoUrl": "https://cdn.example.net/s2.mp4", "thumbnailUrl": "https://cdn.example.net/s2.jpg"}
+                    ]
+                  }
+                ]
+              }
+            }
+            """.trimIndent()
+        ).asJsonObject
+        val postsRes = RelayGatewayClient.parsePostsEnvelope(postsRoot)
+        assertEquals(GatewayCallStatus.SUCCESS, postsRes.status)
+        assertEquals(1, postsRes.data.size)
+        assertEquals("carousel", postsRes.data[0].mediaType)
+        assertEquals(2, postsRes.data[0].slides.size)
+        assertEquals("https://cdn.example.net/s2.mp4", postsRes.data[0].slides[1].videoUrl)
+
+        val commentsRoot = JsonParser.parseString(
+            """
+            {
+              "result": {
+                "items": [
+                  {
+                    "id": "1800123456",
+                    "text": "Great shot!",
+                    "createdAt": 1775005555,
+                    "likesCount": 4,
+                    "user": {"username": "alice", "avatarUrl": "https://cdn.example.net/alice.jpg"}
+                  }
+                ]
+              }
+            }
+            """.trimIndent()
+        ).asJsonObject
+        val commentsRes = RelayGatewayClient.parseCommentsEnvelope(commentsRoot)
+        assertEquals(GatewayCallStatus.SUCCESS, commentsRes.status)
+        assertEquals(1, commentsRes.data.size)
+        assertEquals("alice", commentsRes.data[0].authorUsername)
+        assertEquals("Great shot!", commentsRes.data[0].text)
+
+        val followersRoot = JsonParser.parseString(
+            """
+            {
+              "result": {
+                "items": [
+                  {"userId": "555", "username": "bob", "fullName": "Bob", "isVerified": true}
+                ]
+              }
+            }
+            """.trimIndent()
+        ).asJsonObject
+        val followersRes = RelayGatewayClient.parseUsersEnvelope(followersRoot)
+        assertEquals(GatewayCallStatus.SUCCESS, followersRes.status)
+        assertEquals(1, followersRes.data.size)
+        assertEquals("bob", followersRes.data[0].username)
+        assertTrue(followersRes.data[0].isVerified)
+    }
+
+    @Test
+    fun validateBaseUrl_rejectsInsecureAndPrivateEndpoints() {
+        assertNull(RelayGatewayManager.validateBaseUrl("https://api.example.com/v1/relay"))
+        assertNotNull(RelayGatewayManager.validateBaseUrl("http://api.example.com/v1/relay"))
+        assertNotNull(RelayGatewayManager.validateBaseUrl("https://localhost/api"))
+        assertNotNull(RelayGatewayManager.validateBaseUrl("https://127.0.0.1/api"))
+        assertNotNull(RelayGatewayManager.validateBaseUrl("https://10.0.0.1/api"))
+        assertNotNull(RelayGatewayManager.validateBaseUrl("https://192.168.1.5/api"))
+        assertNotNull(RelayGatewayManager.validateBaseUrl("https://169.254.169.254/latest/meta-data"))
+        assertNotNull(RelayGatewayManager.validateBaseUrl("https://[::1]/api"))
+        assertNotNull(RelayGatewayManager.validateBaseUrl("https://user:pass@api.example.com/v1"))
+    }
+
+    @Test
+    fun maskApiKey_andLogSanitizer_protectSecrets() {
+        assertEquals("", RelayGatewayManager.maskApiKey(""))
+        assertEquals("••••", RelayGatewayManager.maskApiKey("abcd"))
+        assertEquals("••••9z8y", RelayGatewayManager.maskApiKey("sk_live_secret_token_9z8y"))
+
+        val rawLog = "Authorization: Bearer super_secret_token_12345 relay_api_key=abc999 api_key=xyz777"
+        val redacted = LogSanitizer.redact(rawLog)
+        assertFalse(redacted.contains("super_secret_token_12345"))
+        assertFalse(redacted.contains("abc999"))
+        assertFalse(redacted.contains("xyz777"))
+    }
+}

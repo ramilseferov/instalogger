@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
@@ -69,6 +70,7 @@ sealed class Screen(val route: String, @StringRes val titleRes: Int, val icon: I
     object Session : Screen("session", R.string.nav_session, Icons.Default.AccountCircle)
     object Settings : Screen("settings", R.string.nav_settings, Icons.Default.Settings)
     object DeveloperLogs : Screen("developer_logs", R.string.dev_logs_title, Icons.Default.Terminal)
+    object RelayGateway : Screen("relay_gateway", R.string.gateway_title, Icons.Default.CloudDone)
     object TargetDetail : Screen("target/{username}?tab={tab}", R.string.target_detail_title, Icons.Default.Dashboard) {
         fun createRoute(username: String, initialTab: Int = 0) = "target/$username?tab=$initialTab"
     }
@@ -343,6 +345,9 @@ class MainActivity : FragmentActivity() {
                                                             isActiveTab = isSelected && isOnMainTabs,
                                                             onOpenDeveloperLogs = {
                                                                 navController.navigate(Screen.DeveloperLogs.route)
+                                                            },
+                                                            onOpenRelayGateway = {
+                                                                navController.navigate(Screen.RelayGateway.route)
                                                             }
                                                         )
                                                     }
@@ -352,6 +357,11 @@ class MainActivity : FragmentActivity() {
                                         }
                                         composable(Screen.DeveloperLogs.route) {
                                             DeveloperLogsScreen(
+                                                onBack = { navController.popBackStack() }
+                                            )
+                                        }
+                                        composable(Screen.RelayGateway.route) {
+                                            RelayGatewayScreen(
                                                 onBack = { navController.popBackStack() }
                                             )
                                         }

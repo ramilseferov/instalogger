@@ -20,9 +20,11 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 try:
     from engine.instagram_client import InstagramClient, parse_cookie_text
     from engine.providers import PythonProviderOrchestrator
+    from engine.relay_gateway import get_relay_gateway
 except ImportError:
     from instagram_client import InstagramClient, parse_cookie_text
     from providers import PythonProviderOrchestrator
+    from relay_gateway import get_relay_gateway
 
 
 def emit_engine_log(level: str, tag: str, message: str) -> None:
@@ -1209,6 +1211,12 @@ def action_resolve_repost_media(
         }))
 
 
+def action_test_relay_gateway(probe_username: str = "instagram"):
+    gw = get_relay_gateway()
+    report = gw.test_connection(probe_username=probe_username or "instagram")
+    print(json.dumps(report, ensure_ascii=False))
+
+
 def main():
     parser = argparse.ArgumentParser(description="Instalogger Python Scraping & Archival Worker")
     subparsers = parser.add_subparsers(dest="action", required=True)
@@ -1274,6 +1282,9 @@ def main():
     p_rep_res.add_argument("--should-cache", default="true", help="Whether to save into repost cache")
     p_rep_res.add_argument("--quality", default="BEST", help="Video quality preset")
 
+    p_gw_test = subparsers.add_parser("test_relay_gateway")
+    p_gw_test.add_argument("--probe", default="instagram", help="Public username for connectivity probe")
+
     args = parser.parse_args()
 
     if args.action == "check_profile":
@@ -1321,6 +1332,8 @@ def main():
             should_cache=str(args.should_cache).lower() != "false",
             quality=args.quality,
         )
+    elif args.action == "test_relay_gateway":
+        action_test_relay_gateway(args.probe)
 
 
 if __name__ == "__main__":

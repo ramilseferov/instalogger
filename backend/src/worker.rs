@@ -110,6 +110,20 @@ pub struct HydrateSingleResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelayGatewayTestResult {
+    pub ok: bool,
+    pub status: String,
+    #[serde(default)]
+    pub http_code: i64,
+    #[serde(default)]
+    pub latency_ms: i64,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub sample_username: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RelationshipsResult {
     pub status: String,
     #[serde(default)]
@@ -603,6 +617,33 @@ impl WorkerBridge {
         }
         let parsed: ResolveRepostMediaResult = serde_json::from_str(last_line)
             .map_err(|e| anyhow!("Invalid resolve_repost_media JSON: {}", e))?;
+        Ok(parsed)
+    }
+
+    pub async fn test_relay_gateway(&self, probe: &str) -> Result<RelayGatewayTestResult> {
+        let mut cmd = Command::new(&self.python_bin);
+        cmd.arg(&self.script_path)
+            .arg("test_relay_gateway")
+            .arg("--probe")
+            .arg(probe);
+        let output = cmd.output().await?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Self::forward_worker_stderr("test_relay_gateway", &stderr);
+        let last_line = stdout
+            .lines()
+            .rev()
+            .find(|l| l.trim().starts_with('{'))
+            .unwrap_or("");
+        if !output.status.success() || last_line.is_empty() {
+            return Err(anyhow!(
+                "Worker test_relay_gateway failed (exit {:?}): {}",
+                output.status.code(),
+                stderr.trim()
+            ));
+        }
+        let parsed: RelayGatewayTestResult = serde_json::from_str(last_line)
+            .map_err(|e| anyhow!("Invalid test_relay_gateway JSON: {}", e))?;
         Ok(parsed)
     }
 }

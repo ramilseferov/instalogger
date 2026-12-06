@@ -1726,7 +1726,7 @@ class ProfileInspector(
                 reportedTotalCount in 1..1500 -> (reportedTotalCount.toInt() + 50).coerceAtLeast(150)
                 else -> 1200
             }
-            val fetchResult = instagramEngine.fetchFollowersListDetailed(targetId, cookie, limit = fetchLimit)
+            val fetchResult = instagramEngine.fetchFollowersListDetailed(targetId, cookie, limit = fetchLimit, username = username)
             val freshUsers = fetchResult.users
             if (freshUsers.isEmpty() || fetchResult.rateLimited) return
 
@@ -1908,7 +1908,7 @@ class ProfileInspector(
                 reportedTotalCount in 1..1500 -> (reportedTotalCount.toInt() + 50).coerceAtLeast(150)
                 else -> 1200
             }
-            val fetchResult = instagramEngine.fetchFollowingListDetailed(targetId, cookie, limit = fetchLimit)
+            val fetchResult = instagramEngine.fetchFollowingListDetailed(targetId, cookie, limit = fetchLimit, username = username)
             val freshUsers = fetchResult.users
             if (freshUsers.isEmpty() || fetchResult.rateLimited) return
 
@@ -3204,11 +3204,10 @@ class ProfileInspector(
             }
         }
 
-        // Detect early-deleted active stories ONLY when authenticated, authoritative,
+        // Detect early-deleted active stories ONLY when authoritative (authenticated session or clean Cloud API Gateway),
         // NOT contradicted by latestStoryAt, and missing across 3 consecutive authoritative scans.
-        val hasSession = !cookie.isNullOrBlank()
         val contradictedByProfile = freshStories.isEmpty() && profileIndicatesActiveStory
-        if (hasSession && feedResult.authoritative && !contradictedByProfile && existingStories.isNotEmpty()) {
+        if (feedResult.authoritative && !contradictedByProfile && existingStories.isNotEmpty()) {
             val liveNormIds = freshStories.map { normalizeMediaId(it.id) }.toHashSet()
             for (nid in liveNormIds) {
                 missingHighlightItemStrikes.remove("active_story:$cleanUser:$nid")

@@ -113,7 +113,8 @@ import java.util.*
 @Composable
 fun SettingsScreen(
     isActiveTab: Boolean = true,
-    onOpenDeveloperLogs: () -> Unit = {}
+    onOpenDeveloperLogs: () -> Unit = {},
+    onOpenRelayGateway: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as InstaLoggerApp
@@ -143,6 +144,7 @@ fun SettingsScreen(
     val updateAutoDownloadWifi by app.settingsManager.updateAutoDownloadWifi.collectAsStateWithLifecycle()
     val updateChannel by app.settingsManager.updateChannel.collectAsStateWithLifecycle()
     val updateState by app.updateManager.state.collectAsStateWithLifecycle()
+    val relayGatewayState by app.relayGatewayManager.state.collectAsStateWithLifecycle()
     val availableUpdate by app.updateManager.availableRelease.collectAsStateWithLifecycle()
     val lastUpdateCheckMs by app.updateManager.lastCheckedAtMs.collectAsStateWithLifecycle()
     val providerHealthList by app.providerHealthTracker.healthFlow.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -1468,6 +1470,36 @@ fun SettingsScreen(
                                 )
                             }
                         }
+
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 62.dp, end = 16.dp),
+                            thickness = 0.7.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        )
+
+                        // Cloud API Gateway Hub Row
+                        val gatewayBadgeText = when {
+                            !relayGatewayState.hasKey -> stringResource(R.string.gateway_status_off)
+                            relayGatewayState.mode == com.instalogger.app.engine.gateway.GatewayRoutingMode.OFF ->
+                                stringResource(R.string.gateway_status_off)
+                            else -> "${relayGatewayState.monthlyUsed}/${relayGatewayState.plan.shortLabel}"
+                        }
+                        val gatewayBadgeColor = when {
+                            !relayGatewayState.hasKey ||
+                                relayGatewayState.mode == com.instalogger.app.engine.gateway.GatewayRoutingMode.OFF ->
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            relayGatewayState.isQuotaExceeded || relayGatewayState.lastStatus == "auth_error" -> StatusRed
+                            else -> StatusGreen
+                        }
+                        SettingsHubRow(
+                            icon = Icons.Default.CloudDone,
+                            iconTint = if (relayGatewayState.isOperational) StatusGreen else AccentBlue,
+                            title = stringResource(R.string.gateway_title),
+                            subtitle = stringResource(R.string.gateway_subtitle),
+                            badgeText = gatewayBadgeText,
+                            badgeColor = gatewayBadgeColor,
+                            onClick = onOpenRelayGateway
+                        )
 
                         HorizontalDivider(
                             modifier = Modifier.padding(start = 62.dp, end = 16.dp),

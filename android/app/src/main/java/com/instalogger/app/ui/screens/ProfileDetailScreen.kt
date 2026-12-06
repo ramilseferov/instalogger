@@ -1535,7 +1535,9 @@ fun ProfileDetailScreen(
                                                     scope.launch {
                                                         try {
                                                             val (storiesFound, hlItemsFound) = app.profileInspector.syncStoriesAndHighlightsNow(username)
-                                                            if (storiesFound == 0 && hlItemsFound == 0 && !app.sessionManager.hasSession()) {
+                                                            val hasStoryAccess = app.sessionManager.hasSession() ||
+                                                                app.relayGatewayManager.isOperational(com.instalogger.app.engine.gateway.GatewayFeature.STORIES_AND_HIGHLIGHTS)
+                                                            if (storiesFound == 0 && hlItemsFound == 0 && !hasStoryAccess) {
                                                                 snackbarHostState.showSnackbar(
                                                                     context.getString(R.string.highlight_session_required_desc)
                                                                 )

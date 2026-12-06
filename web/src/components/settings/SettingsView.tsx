@@ -16,6 +16,7 @@ import { SegmentedControl } from '../common/SegmentedControl';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { DataBackupSection } from './DataBackupSection';
 import { RepostSettingsSection } from './RepostSettingsSection';
+import { RelayGatewayCard } from './RelayGatewayCard';
 import { useI18n, Language, SUPPORTED_LANGUAGES, normalizeLanguage } from '../../i18n';
 import {
   Bell,
@@ -482,6 +483,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </Card>
         </section>
+
+        {/* Cloud API Gateway */}
+        <RelayGatewayCard />
 
         {/* Section 2: Instagram Session */}
         <section className="space-y-2.5">

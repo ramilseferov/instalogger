@@ -144,6 +144,7 @@ pub async fn get_settings(State(state): State<Arc<AppState>>) -> impl IntoRespon
                 "log_min_level": state.db.get_setting("log_min_level").unwrap_or(None).unwrap_or_else(|| crate::api::dev_logs::current_min_level().to_string()),
                 "comment_archive_concurrency": get_i64("comment_archive_concurrency", 2),
                 "comment_archive_max_per_post": get_i64("comment_archive_max_per_post", 500),
+                "relay_gateway": crate::api::gateway::build_gateway_snapshot(&state.db),
             }
         })),
     )

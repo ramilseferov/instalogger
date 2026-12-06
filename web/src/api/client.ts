@@ -25,6 +25,9 @@ import {
   RepostRecord,
   RepostOpenResult,
   RepostCacheStats,
+  RelayGatewayConfig,
+  RelayGatewayTestResult,
+  RelayGatewayUpdatePayload,
 } from '../types';
 
 const BASE_URL = '/api';
@@ -231,6 +234,32 @@ export const api = {
       body: JSON.stringify(payload),
     });
     await parseJsonOrThrow(res);
+  },
+
+  async getGatewayStatus(): Promise<RelayGatewayConfig> {
+    const res = await fetch(`${BASE_URL}/gateway`);
+    const data = await parseJsonOrThrow(res);
+    return data.gateway;
+  },
+
+  async updateGatewayConfig(payload: RelayGatewayUpdatePayload): Promise<RelayGatewayConfig> {
+    const res = await fetch(`${BASE_URL}/gateway`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await parseJsonOrThrow(res);
+    return data.gateway;
+  },
+
+  async testGateway(probeUsername?: string): Promise<{ result: RelayGatewayTestResult; gateway: RelayGatewayConfig }> {
+    const res = await fetch(`${BASE_URL}/gateway/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(probeUsername ? { probe_username: probeUsername } : {}),
+    });
+    const data = await parseJsonOrThrow(res);
+    return { result: data.result, gateway: data.gateway };
   },
 
   async getDevLogs(): Promise<DevLogEntry[]> {

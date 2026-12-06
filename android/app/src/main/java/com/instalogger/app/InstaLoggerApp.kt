@@ -17,6 +17,8 @@ import com.instalogger.app.data.repository.NotificationRepository
 import com.instalogger.app.engine.InstagramEngine
 import com.instalogger.app.engine.ProfileInspector
 import com.instalogger.app.engine.SessionManager
+import com.instalogger.app.engine.gateway.RelayGatewayClient
+import com.instalogger.app.engine.gateway.RelayGatewayManager
 import com.instalogger.app.engine.media.DaemonBridgeProvider
 import com.instalogger.app.engine.media.MediaDownloadOrchestrator
 import com.instalogger.app.engine.media.NativeGraphProvider
@@ -62,6 +64,12 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
         private set
 
     lateinit var sessionManager: SessionManager
+        private set
+
+    lateinit var relayGatewayManager: RelayGatewayManager
+        private set
+
+    lateinit var relayGatewayClient: RelayGatewayClient
         private set
 
     lateinit var instagramEngine: InstagramEngine
@@ -171,7 +179,9 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
         vaultStorageManager = VaultStorageManager.getInstance(this)
         database = AppDatabase.getInstance(this)
         sessionManager = SessionManager(this)
-        instagramEngine = InstagramEngine(this)
+        relayGatewayManager = RelayGatewayManager(this)
+        relayGatewayClient = RelayGatewayClient(relayGatewayManager)
+        instagramEngine = InstagramEngine(this, relayGatewayClient)
         notificationRepository = NotificationRepository(database.notificationDao())
 
         ytDlpProvider = YtDlpEmbeddedProvider(this)

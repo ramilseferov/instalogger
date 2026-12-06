@@ -191,6 +191,7 @@ InstaLogger Windows Controller
   .\instalogger.ps1 comments <id|username> <shortcode> [--sync] [--limit N]
   .\instalogger.ps1 dev-logs [--level D|I|W|E] [--set-limit N] [--clear]
   .\instalogger.ps1 storage [--clean-logs | --prune-orphans | --clean-comment-cache]
+  .\instalogger.ps1 gateway [--set-key | --clear-key | --mode off|fallback|priority | --plan free|pro|ultra|mega | --url <https://...> | --reset-usage | --test]
   .\instalogger.ps1 settings | downloads | notifications | providers | doctor
 "@ -ForegroundColor Cyan
 }
@@ -262,6 +263,65 @@ switch ($Command.ToLower()) {
         } else {
             (Invoke-InstaApi -Method Get -Path "/storage") | ConvertTo-Json -Depth 6
         }
+    }
+    "gateway" {
+        $payload = @{}
+        if ($RestArgs -contains "--set-key") {
+            $sec = Read-Host "Cloud API Gateway key" -AsSecureString
+            $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+            try {
+                $plainKey = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr).Trim()
+            } finally {
+                [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+            }
+            if ([string]::IsNullOrWhiteSpace($plainKey)) {
+                Write-Host "[-] Empty API key provided." -ForegroundColor Red
+                exit 1
+            }
+            $payload["api_key"] = $plainKey
+        }
+        if ($RestArgs -contains "--clear-key") { $payload["clear_api_key"] = $true }
+        if ($RestArgs -contains "--mode") {
+            $idx = [Array]::IndexOf($RestArgs, "--mode")
+            if ($idx + 1 -lt $RestArgs.Count) { $payload["mode"] = $RestArgs[$idx + 1].ToLower() }
+        }
+        if ($RestArgs -contains "--plan") {
+            $idx = [Array]::IndexOf($RestArgs, "--plan")
+            if ($idx + 1 -lt $RestArgs.Count) { $payload["plan"] = $RestArgs[$idx + 1].ToLower() }
+        }
+        if ($RestArgs -contains "--url") {
+            $idx = [Array]::IndexOf($RestArgs, "--url")
+            if ($idx + 1 -lt $RestArgs.Count) { $payload["base_url"] = $RestArgs[$idx + 1] }
+        }
+        if ($RestArgs -contains "--reset-usage") { $payload["reset_usage"] = $true }
+
+        $feats = @{}
+        for ($i = 0; $i -lt $RestArgs.Count; $i++) {
+            if (($RestArgs[$i] -eq "--enable" -or $RestArgs[$i] -eq "--disable") -and ($i + 1 -lt $RestArgs.Count)) {
+                $scope = $RestArgs[$i + 1].ToLower()
+                $feats[$scope] = ($RestArgs[$i] -eq "--enable")
+            }
+        }
+        if ($feats.Count -gt 0) { $payload["features"] = $feats }
+
+        if ($payload.Count -gt 0) {
+            $upd = Invoke-InstaApi -Method Post -Path "/gateway" -Body $payload
+            if (-not ($RestArgs -contains "--test")) {
+                $upd.gateway | ConvertTo-Json -Depth 6
+                break
+            }
+        }
+        if ($RestArgs -contains "--test") {
+            $probe = "instagram"
+            if ($RestArgs -contains "--probe") {
+                $idx = [Array]::IndexOf($RestArgs, "--probe")
+                if ($idx + 1 -lt $RestArgs.Count) { $probe = $RestArgs[$idx + 1].TrimStart('@') }
+            }
+            $res = Invoke-InstaApi -Method Post -Path "/gateway/test" -Body @{ probe_username = $probe } -TimeoutSec 45
+            $res | ConvertTo-Json -Depth 6
+            break
+        }
+        (Invoke-InstaApi -Method Get -Path "/gateway").gateway | ConvertTo-Json -Depth 6
     }
     "settings"      { (Invoke-InstaApi -Method Get -Path "/settings") | ConvertTo-Json -Depth 6 }
     "downloads"     { (Invoke-InstaApi -Method Get -Path "/downloads") | ConvertTo-Json -Depth 6 }

@@ -5,6 +5,9 @@ import android.util.Log
 import com.google.gson.Gson
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
+import com.instalogger.app.engine.gateway.GatewayCallStatus
+import com.instalogger.app.engine.gateway.GatewayFeature
+import com.instalogger.app.engine.gateway.RelayGatewayClient
 import com.instalogger.app.engine.media.CarouselSlideHint
 import com.instalogger.app.engine.media.ExtractedPostMetadata
 import com.instalogger.app.util.AppLogger
@@ -132,7 +135,10 @@ data class CommentFetchResult(
     val errorMessage: String? = null
 )
 
-class InstagramEngine(private val context: Context? = null) {
+class InstagramEngine(
+    private val context: Context? = null,
+    private val relayGatewayClient: RelayGatewayClient? = null
+) {
 
     private val headlessScraper: HeadlessInstagramScraper? = context?.let { HeadlessInstagramScraper(it) }
     private val guestCookieLock = Any()
@@ -377,6 +383,16 @@ class InstagramEngine(private val context: Context? = null) {
         val cleanUsername = username.trim().trimStart('@')
         val hasSession = !cookieString.isNullOrBlank()
         val nowMs = System.currentTimeMillis()
+        val gw = relayGatewayClient
+
+        // 0. Cloud API Gateway priority path (when PRIORITY mode or sessionless FALLBACK)
+        if (gw != null && gw.manager.shouldTryFirst(GatewayFeature.PROFILES_AND_MEDIA, hasSession)) {
+            val gwRes = gw.fetchUserInfo(cleanUsername)
+            if (gwRes.status == GatewayCallStatus.SUCCESS && gwRes.data != null) {
+                AppLogger.i(TAG, "fetchProfile(@$cleanUsername) CloudGateway OK: pk=${gwRes.data.instagramId} followers=${gwRes.data.followersCount} posts=${gwRes.data.mediaCount}")
+                return Result.success(gwRes.data)
+            }
+        }
 
         // 1. First attempt: ZERO-LOGIN Anonymous Desktop SSR HTML (NEVER sends session cookie,
         AppLogger.i(TAG, "fetchProfile(@$cleanUsername) start (hasSession=$hasSession)")
@@ -467,6 +483,16 @@ class InstagramEngine(private val context: Context? = null) {
 
         if (bestSnapshot != null) {
             return Result.success(bestSnapshot)
+        }
+
+        if (gw != null && !gw.manager.shouldTryFirst(GatewayFeature.PROFILES_AND_MEDIA, hasSession) &&
+            gw.manager.shouldTryAsFallback(GatewayFeature.PROFILES_AND_MEDIA)
+        ) {
+            val gwRes = gw.fetchUserInfo(cleanUsername)
+            if (gwRes.status == GatewayCallStatus.SUCCESS && gwRes.data != null) {
+                AppLogger.i(TAG, "fetchProfile(@$cleanUsername) CloudGateway-Fallback OK: pk=${gwRes.data.instagramId} followers=${gwRes.data.followersCount}")
+                return Result.success(gwRes.data)
+            }
         }
 
         AppLogger.e(TAG, "fetchProfile(@$cleanUsername) FAILED: all tiers exhausted")
@@ -1252,12 +1278,64 @@ class InstagramEngine(private val context: Context? = null) {
         return FriendshipListResult(seen.values.toList(), reachedEnd = gqlReachedEnd)
     }
 
-    fun fetchFollowersListDetailed(userId: String, cookieString: String?, limit: Int = 1200): FriendshipListResult {
-        return fetchFriendshipListPaginatedDetailed(userId, "followers", cookieString, limit)
+    fun fetchFollowersListDetailed(
+        userId: String,
+        cookieString: String?,
+        limit: Int = 1200,
+        username: String? = null
+    ): FriendshipListResult {
+        val hasSession = !cookieString.isNullOrBlank()
+        val cleanUser = username?.trim()?.trimStart('@').orEmpty()
+        val gw = relayGatewayClient
+        if (gw != null && cleanUser.isNotBlank() && gw.manager.shouldTryFirst(GatewayFeature.AUDIENCE, hasSession)) {
+            val res = gw.fetchFollowers(cleanUser)
+            if (res.status.hasUsableData || res.status == GatewayCallStatus.EMPTY) {
+                AppLogger.i(TAG, "fetchFollowers(@$cleanUser) CloudGateway OK (${res.data.size} users, partial=${res.hasNextPage})")
+                return FriendshipListResult(res.data.take(limit), reachedEnd = !res.hasNextPage)
+            }
+        }
+        val direct = fetchFriendshipListPaginatedDetailed(userId, "followers", cookieString, limit)
+        if (direct.users.isNotEmpty() || gw == null || cleanUser.isBlank()) return direct
+        if (!gw.manager.shouldTryFirst(GatewayFeature.AUDIENCE, hasSession) &&
+            gw.manager.shouldTryAsFallback(GatewayFeature.AUDIENCE)
+        ) {
+            val res = gw.fetchFollowers(cleanUser)
+            if (res.status.hasUsableData) {
+                AppLogger.i(TAG, "fetchFollowers(@$cleanUser) CloudGateway-Fallback OK (${res.data.size} users)")
+                return FriendshipListResult(res.data.take(limit), reachedEnd = !res.hasNextPage)
+            }
+        }
+        return direct
     }
 
-    fun fetchFollowingListDetailed(userId: String, cookieString: String?, limit: Int = 1200): FriendshipListResult {
-        return fetchFriendshipListPaginatedDetailed(userId, "following", cookieString, limit)
+    fun fetchFollowingListDetailed(
+        userId: String,
+        cookieString: String?,
+        limit: Int = 1200,
+        username: String? = null
+    ): FriendshipListResult {
+        val hasSession = !cookieString.isNullOrBlank()
+        val cleanUser = username?.trim()?.trimStart('@').orEmpty()
+        val gw = relayGatewayClient
+        if (gw != null && cleanUser.isNotBlank() && gw.manager.shouldTryFirst(GatewayFeature.AUDIENCE, hasSession)) {
+            val res = gw.fetchFollowings(cleanUser)
+            if (res.status.hasUsableData || res.status == GatewayCallStatus.EMPTY) {
+                AppLogger.i(TAG, "fetchFollowing(@$cleanUser) CloudGateway OK (${res.data.size} users, partial=${res.hasNextPage})")
+                return FriendshipListResult(res.data.take(limit), reachedEnd = !res.hasNextPage)
+            }
+        }
+        val direct = fetchFriendshipListPaginatedDetailed(userId, "following", cookieString, limit)
+        if (direct.users.isNotEmpty() || gw == null || cleanUser.isBlank()) return direct
+        if (!gw.manager.shouldTryFirst(GatewayFeature.AUDIENCE, hasSession) &&
+            gw.manager.shouldTryAsFallback(GatewayFeature.AUDIENCE)
+        ) {
+            val res = gw.fetchFollowings(cleanUser)
+            if (res.status.hasUsableData) {
+                AppLogger.i(TAG, "fetchFollowing(@$cleanUser) CloudGateway-Fallback OK (${res.data.size} users)")
+                return FriendshipListResult(res.data.take(limit), reachedEnd = !res.hasNextPage)
+            }
+        }
+        return direct
     }
 
     fun fetchFollowersList(userId: String, cookieString: String?, limit: Int = 500): List<InstagramUserSummary> {
@@ -1418,6 +1496,18 @@ class InstagramEngine(private val context: Context? = null) {
         val cleanUser = username?.trim()?.trimStart('@')?.lowercase().orEmpty()
         val hasSession = !cookieString.isNullOrBlank()
         val nowMs = System.currentTimeMillis()
+        val gw = relayGatewayClient
+
+        // Cloud API Gateway priority path for public highlights
+        if (!isPrivate && cleanUser.isNotBlank() && gw != null &&
+            gw.manager.shouldTryFirst(GatewayFeature.STORIES_AND_HIGHLIGHTS, hasSession)
+        ) {
+            val gwRes = gw.fetchHighlights(cleanUser)
+            if (gwRes.status.isAuthoritative || gwRes.status == GatewayCallStatus.PARTIAL) {
+                AppLogger.i(TAG, "fetchUserHighlights(@$cleanUser) CloudGateway OK (${gwRes.data.size} trays, status=${gwRes.status})")
+                return HighlightTrayResult(gwRes.data, authoritative = gwRes.status.isAuthoritative)
+            }
+        }
 
         // Fast-path: highlights captured during recent WebView profile scrape
         if (cleanUser.isNotBlank()) {
@@ -1645,6 +1735,16 @@ class InstagramEngine(private val context: Context? = null) {
             }
         } catch (e: Exception) {
             Log.w(TAG, "Highlights GraphQL query failed for user $userId: ${e.message}")
+        }
+        if (list.isEmpty() && !isPrivate && cleanUser.isNotBlank() && gw != null &&
+            !gw.manager.shouldTryFirst(GatewayFeature.STORIES_AND_HIGHLIGHTS, hasSession) &&
+            gw.manager.shouldTryAsFallback(GatewayFeature.STORIES_AND_HIGHLIGHTS)
+        ) {
+            val gwRes = gw.fetchHighlights(cleanUser)
+            if (gwRes.status.isAuthoritative || gwRes.status == GatewayCallStatus.PARTIAL) {
+                AppLogger.i(TAG, "fetchUserHighlights(@$cleanUser) CloudGateway-Fallback OK (${gwRes.data.size} trays)")
+                return HighlightTrayResult(gwRes.data, authoritative = gwRes.status.isAuthoritative)
+            }
         }
         return HighlightTrayResult(list, authoritative = list.isNotEmpty())
     }
@@ -1901,8 +2001,17 @@ class InstagramEngine(private val context: Context? = null) {
         val reelKey = "highlight:$numericId"
         val hasSession = !cookieString.isNullOrBlank()
         val cleanUser = username?.trim()?.trimStart('@')?.lowercase().orEmpty()
+        val gw = relayGatewayClient
 
         AppLogger.i(TAG, "fetchHighlightStories($highlightId) start (hasSession=$hasSession)")
+
+        if (gw != null && gw.manager.shouldTryFirst(GatewayFeature.STORIES_AND_HIGHLIGHTS, hasSession)) {
+            val gwRes = gw.fetchHighlightStories(reelKey)
+            if (gwRes.status.hasUsableData || gwRes.status == GatewayCallStatus.EMPTY) {
+                AppLogger.i(TAG, "fetchHighlightStories($highlightId) CloudGateway OK (${gwRes.data.size} items, status=${gwRes.status})")
+                return gwRes.data
+            }
+        }
 
         // Tier 1: Mobile Private API (i.instagram.com) + Web v1 REST reels_media
         val nowMs = System.currentTimeMillis()
@@ -2082,6 +2191,16 @@ class InstagramEngine(private val context: Context? = null) {
         } catch (e: Exception) {
             Log.w(TAG, "Highlight stories GraphQL query failed for $highlightId: ${e.message}")
         }
+        if (list.isEmpty() && gw != null &&
+            !gw.manager.shouldTryFirst(GatewayFeature.STORIES_AND_HIGHLIGHTS, hasSession) &&
+            gw.manager.shouldTryAsFallback(GatewayFeature.STORIES_AND_HIGHLIGHTS)
+        ) {
+            val gwRes = gw.fetchHighlightStories(reelKey)
+            if (gwRes.status.hasUsableData) {
+                AppLogger.i(TAG, "fetchHighlightStories($highlightId) CloudGateway-Fallback OK (${gwRes.data.size} items)")
+                return gwRes.data
+            }
+        }
         return list
     }
 
@@ -2260,7 +2379,26 @@ class InstagramEngine(private val context: Context? = null) {
             }
         }
 
+        val gw = relayGatewayClient
         AppLogger.i(TAG, "fetchActiveUserStories(@$cleanUser, uid=$resolvedUserId) start (hasSession=$hasSession)")
+
+        // Tier 0: Cloud API Gateway (enables reliable sessionless active story notifications)
+        if (gw != null && gw.manager.shouldTryFirst(GatewayFeature.STORIES_AND_HIGHLIGHTS, hasSession)) {
+            val gwRes = gw.fetchStories(cleanUser)
+            if (gwRes.status.isAuthoritative || gwRes.status == GatewayCallStatus.PARTIAL) {
+                val mapped = gwRes.data.map { item ->
+                    InstagramHighlightItem(
+                        id = item.id,
+                        highlightId = virtualHighlightId,
+                        mediaType = item.mediaType,
+                        mediaUrl = item.mediaUrl,
+                        takenAt = item.takenAtSec
+                    )
+                }
+                AppLogger.i(TAG, "fetchActiveUserStories(@$cleanUser) CloudGateway OK (${mapped.size} items, status=${gwRes.status})")
+                return StoryFeedResult(mapped, authoritative = gwRes.status.isAuthoritative)
+            }
+        }
 
         // Tier 1A & 1B: Mobile API (i.instagram.com) + Web v1 REST endpoints (supports both authenticated and guest cookies)
         val nowMs = System.currentTimeMillis()
@@ -2437,6 +2575,26 @@ class InstagramEngine(private val context: Context? = null) {
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "GraphQL active stories fallback failed for @$cleanUser: ${e.message}")
+            }
+        }
+
+        if (gw != null &&
+            !gw.manager.shouldTryFirst(GatewayFeature.STORIES_AND_HIGHLIGHTS, hasSession) &&
+            gw.manager.shouldTryAsFallback(GatewayFeature.STORIES_AND_HIGHLIGHTS)
+        ) {
+            val gwRes = gw.fetchStories(cleanUser)
+            if (gwRes.status.isAuthoritative || gwRes.status == GatewayCallStatus.PARTIAL) {
+                val mapped = gwRes.data.map { item ->
+                    InstagramHighlightItem(
+                        id = item.id,
+                        highlightId = virtualHighlightId,
+                        mediaType = item.mediaType,
+                        mediaUrl = item.mediaUrl,
+                        takenAt = item.takenAtSec
+                    )
+                }
+                AppLogger.i(TAG, "fetchActiveUserStories(@$cleanUser) CloudGateway-Fallback OK (${mapped.size} items, status=${gwRes.status})")
+                return StoryFeedResult(mapped, authoritative = gwRes.status.isAuthoritative)
             }
         }
 
@@ -3619,7 +3777,27 @@ class InstagramEngine(private val context: Context? = null) {
             }
         }
 
+        val gw = relayGatewayClient
         AppLogger.i(TAG, "fetchAllPostsPaginated(@$cleanUser) start: targetLimit=$targetLimit expected=$expectedTotal hasSession=$hasRealSession")
+
+        // Stage 0: Cloud API Gateway posts + reels (when PRIORITY or sessionless FALLBACK)
+        if (!isPrivate && gw != null && gw.manager.shouldTryFirst(GatewayFeature.PROFILES_AND_MEDIA, hasRealSession)) {
+            val postsRes = gw.fetchPosts(cleanUser)
+            if (postsRes.status.hasUsableData) {
+                emitNew(postsRes.data)
+            }
+            if (allByCode.size < targetLimit) {
+                val reelsRes = gw.fetchReels(cleanUser)
+                if (reelsRes.status.hasUsableData) {
+                    emitNew(reelsRes.data)
+                }
+            }
+            if (allByCode.isNotEmpty() || postsRes.status == GatewayCallStatus.EMPTY) {
+                val complete = !postsRes.hasNextPage && !truncatedByLimit && (maxPosts == 0)
+                AppLogger.i(TAG, "fetchAllPostsPaginated(@$cleanUser) CloudGateway OK (${allByCode.size} items, complete=$complete)")
+                return PostFetchResult.Success(allByCode.values.toList(), isCompleteFeed = complete)
+            }
+        }
 
         // Stage 1: Instant Zero-Login Desktop SSR Page 1 (public profiles)
         if (!isPrivate && !(hasRealSession && System.currentTimeMillis() < anonymousSsrRleUntilMs)) {
@@ -3806,7 +3984,20 @@ class InstagramEngine(private val context: Context? = null) {
             }
         }
 
-        // Stage 4: Fallback to existing single-page fetchRecentPostsDetailed if still empty
+        // Stage 4: Fallback to Cloud API Gateway or single-page fetchRecentPostsDetailed if still empty
+        if (allByCode.isEmpty() && !isPrivate && gw != null &&
+            !gw.manager.shouldTryFirst(GatewayFeature.PROFILES_AND_MEDIA, hasRealSession) &&
+            gw.manager.shouldTryAsFallback(GatewayFeature.PROFILES_AND_MEDIA)
+        ) {
+            val postsRes = gw.fetchPosts(cleanUser)
+            if (postsRes.status.hasUsableData) {
+                emitNew(postsRes.data)
+            }
+            if (allByCode.isNotEmpty()) {
+                AppLogger.i(TAG, "fetchAllPostsPaginated(@$cleanUser) CloudGateway-Fallback OK (${allByCode.size} items)")
+                return PostFetchResult.Success(allByCode.values.toList(), isCompleteFeed = !postsRes.hasNextPage)
+            }
+        }
         if (allByCode.isEmpty()) {
             return fetchRecentPostsDetailed(userId, cleanUser, cookieString, limit = 24, isPrivate = isPrivate)
         }
@@ -4179,7 +4370,35 @@ class InstagramEngine(private val context: Context? = null) {
         }
         val effectiveApiCookie = if (hasSession) cookieString!! else guestCookies
 
+        val gw = relayGatewayClient
         AppLogger.i(TAG, "fetchPostComments($cleanCode, mediaId=$mediaId) start (hasSession=$hasSession, hasGuest=${!guestCookies.isNullOrBlank()}, hasLsd=${!guestLsd.isNullOrBlank()}, max=$maxComments)")
+
+        // Tier 0: Cloud API Gateway comments (enables reliable sessionless comment tracking & alerts)
+        if (gw != null && gw.manager.shouldTryFirst(GatewayFeature.COMMENTS, hasSession)) {
+            val gwRes = gw.fetchComments(cleanCode)
+            if (gwRes.status.hasUsableData || gwRes.status == GatewayCallStatus.EMPTY) {
+                source = "cloud_gateway"
+                if (gwRes.data.isNotEmpty()) {
+                    mergeBatch(gwRes.data)
+                }
+                if (!gwRes.hasNextPage) sawExplicitEnd = true
+                diagnostics.add("T0_gateway:${gwRes.status.name}(${gwRes.data.size})")
+                val finalList = byId.values.toList()
+                val partial = gwRes.hasNextPage || wasTruncated || (reportedTotalCount > 0 && finalList.size < reportedTotalCount)
+                AppLogger.i(TAG, "fetchPostComments($cleanCode) CloudGateway OK (${finalList.size} comments, partial=$partial)")
+                return CommentFetchResult(
+                    comments = finalList,
+                    mediaId = mediaId,
+                    collectionStatus = if (partial) "partial" else "complete",
+                    source = source,
+                    rateLimited = false,
+                    errorMessage = null
+                )
+            } else {
+                diagnostics.add("T0_gateway:${gwRes.status.name}")
+                if (gwRes.status == GatewayCallStatus.RATE_LIMITED) sawRateLimit = true
+            }
+        }
 
         // Tier 1: v1 REST Comments + Child Replies pagination (runs authenticated AND with guest cookies when sessionless)
         if (!effectiveApiCookie.isNullOrBlank() && !mediaId.isNullOrBlank()) {
@@ -4708,6 +4927,22 @@ class InstagramEngine(private val context: Context? = null) {
             }
         } else if (needWebViewFallback) {
             diagnostics.add("T4_webview:unavailable")
+        }
+
+        // Tier 5: Cloud API Gateway fallback when direct tiers yielded 0 comments
+        if (byId.isEmpty() && gw != null &&
+            !gw.manager.shouldTryFirst(GatewayFeature.COMMENTS, hasSession) &&
+            gw.manager.shouldTryAsFallback(GatewayFeature.COMMENTS)
+        ) {
+            val gwRes = gw.fetchComments(cleanCode)
+            if (gwRes.status.hasUsableData || gwRes.status == GatewayCallStatus.EMPTY) {
+                source = "cloud_gateway"
+                if (gwRes.data.isNotEmpty()) mergeBatch(gwRes.data)
+                if (!gwRes.hasNextPage) sawExplicitEnd = true
+                diagnostics.add("T5_gateway:${gwRes.status.name}(${gwRes.data.size})")
+            } else {
+                diagnostics.add("T5_gateway:${gwRes.status.name}")
+            }
         }
 
         val finalList = byId.values.toList()

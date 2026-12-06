@@ -53,6 +53,10 @@ Management Commands (talks to local daemon API; supports INSTALOGGER_TOKEN or IN
                                           Inspect disk usage or run granular cleanup actions
   ./instalogger settings [--set key=value ...]
                                           Inspect or update daemon settings (e.g. log_max_entries=10000)
+  ./instalogger gateway [status | --set-key | --set-key-stdin | --clear-key | --mode off|fallback|priority |
+                         --plan free|pro|ultra|mega | --url <https://...> | --enable <scope> |
+                         --disable <scope> | --reset-usage | --test [--probe <user>]]
+                                          Inspect, configure, or test the Cloud API Gateway
   ./instalogger providers [--reset]       Inspect or reset downloader provider health
   ./instalogger backup [--export <file> | --import <file>]
                                           Export or restore full JSON backup
@@ -829,6 +833,116 @@ elif cmd == "backup":
         print("Usage: ./instalogger backup --export <file.json> | --import <file.json>")
         sys.exit(1)
 
+elif cmd == "gateway":
+    import getpass
+
+    def _print_gateway(gw):
+        if not isinstance(gw, dict):
+            print(gw)
+            return
+        feats = gw.get("features") or {}
+        enabled_feats = [k for k in ("stories", "comments", "profiles", "audience") if feats.get(k)]
+        status_label = "ACTIVE" if gw.get("is_operational") else ("NOT CONFIGURED" if not gw.get("has_key") else "PAUSED / LIMIT")
+        used = int(gw.get("monthly_used") or 0)
+        limit = max(1, int(gw.get("monthly_limit") or 1000))
+        pct = min(100.0, (used / limit) * 100.0)
+        print("Cloud API Gateway")
+        print("-" * 48)
+        print(f"Status       : {status_label}")
+        print(f"API Key      : {gw.get('key_masked') or 'not configured'}")
+        print(f"Routing Mode : {gw.get('mode', 'fallback')}")
+        print(f"Quota Plan   : {gw.get('plan', 'free')} ({used:,} / {limit:,} [{pct:.1f}%] in {gw.get('usage_month', '')})")
+        print(f"Features     : {', '.join(enabled_feats) if enabled_feats else 'none'}")
+        print(f"Endpoint     : {gw.get('base_url', '')}")
+        if gw.get("last_checked_at") or gw.get("last_status"):
+            lat = int(gw.get("last_latency_ms") or 0)
+            err = gw.get("last_error")
+            tail = f" ({lat} ms)" if lat > 0 else ""
+            if err:
+                tail += f" - {err}"
+            print(f"Last Check   : {gw.get('last_status', 'idle')}{tail}")
+
+    payload = {}
+    if "--set-key" in args:
+        try:
+            entered = getpass.getpass("Cloud API Gateway key (hidden): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nCancelled.")
+            sys.exit(1)
+        if not entered:
+            print("[ERR] Empty key provided.", file=sys.stderr)
+            sys.exit(1)
+        payload["api_key"] = entered
+    elif "--set-key-stdin" in args:
+        entered = sys.stdin.read().strip()
+        if not entered:
+            print("[ERR] Empty key on stdin.", file=sys.stderr)
+            sys.exit(1)
+        payload["api_key"] = entered
+
+    if "--clear-key" in args:
+        payload["clear_api_key"] = True
+    mode_v = flag_val("--mode")
+    if mode_v:
+        if mode_v.lower() not in ("off", "fallback", "priority"):
+            print("[ERR] --mode must be one of: off, fallback, priority", file=sys.stderr)
+            sys.exit(1)
+        payload["mode"] = mode_v.lower()
+    plan_v = flag_val("--plan")
+    if plan_v:
+        if plan_v.lower() not in ("free", "pro", "ultra", "mega"):
+            print("[ERR] --plan must be one of: free, pro, ultra, mega", file=sys.stderr)
+            sys.exit(1)
+        payload["plan"] = plan_v.lower()
+    url_v = flag_val("--url")
+    if url_v is not None:
+        payload["base_url"] = url_v
+
+    feat_updates = {}
+    for i, tok in enumerate(args):
+        if tok in ("--enable", "--disable") and i + 1 < len(args):
+            scope = args[i + 1].strip().lower()
+            if scope not in ("stories", "comments", "profiles", "audience"):
+                print(f"[ERR] Unknown feature scope '{scope}'. Use: stories, comments, profiles, audience", file=sys.stderr)
+                sys.exit(1)
+            feat_updates[scope] = (tok == "--enable")
+    if feat_updates:
+        payload["features"] = feat_updates
+
+    if "--reset-usage" in args:
+        payload["reset_usage"] = True
+
+    if payload:
+        code, res = req("POST", "/gateway", payload, timeout=30)
+        if code != 200:
+            msg = res.get("message", res) if isinstance(res, dict) else res
+            print(f"[ERR] HTTP {code}: {msg}", file=sys.stderr)
+            sys.exit(1)
+        if "--test" not in args:
+            _print_gateway(res.get("gateway") if isinstance(res, dict) else res)
+            sys.exit(0)
+
+    if "--test" in args:
+        probe = flag_val("--probe") or "instagram"
+        code, res = req("POST", "/gateway/test", {"probe_username": probe.lstrip("@")}, timeout=45)
+        result = res.get("result", {}) if isinstance(res, dict) else {}
+        ok = bool(result.get("ok"))
+        status_tag = "OK" if ok else "FAIL"
+        print(f"[{status_tag}] {result.get('status', 'UNKNOWN')} ({int(result.get('latency_ms') or 0)} ms): {result.get('message', '')}")
+        if isinstance(res, dict) and res.get("gateway"):
+            print()
+            _print_gateway(res["gateway"])
+        sys.exit(0 if ok else 1)
+
+    code, res = req("GET", "/gateway", timeout=20)
+    if code != 200:
+        print(f"[ERR] HTTP {code}: {res}", file=sys.stderr)
+        sys.exit(1)
+    if "--json" in args:
+        print(json.dumps(res.get("gateway") if isinstance(res, dict) else res, indent=2, ensure_ascii=False))
+    else:
+        _print_gateway(res.get("gateway") if isinstance(res, dict) else res)
+
 elif cmd == "doctor":
     print("InstaLogger System Diagnostics")
     print("-" * 44)
@@ -955,7 +1069,7 @@ case "${1:-}" in
         build_web
         build_backend
         ;;
-    targets|add|remove|check|sync|followers|pool|comments|reposts|downloads|notifications|dev-logs|storage|settings|providers|backup|doctor)
+    targets|add|remove|check|sync|followers|pool|comments|reposts|downloads|notifications|dev-logs|storage|settings|gateway|providers|backup|doctor)
         cli_python "$@"
         ;;
     --help|-h|"")

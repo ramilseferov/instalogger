@@ -8,6 +8,11 @@ from typing import Any, Dict, List, Optional
 import requests
 import instaloader
 
+try:
+    from engine.relay_gateway import get_relay_gateway
+except ImportError:
+    from relay_gateway import get_relay_gateway
+
 logger = logging.getLogger("instagram_client")
 
 DESKTOP_UA = (
@@ -689,6 +694,26 @@ class InstagramClient:
 
         self._ensure_guest_cookies()
 
+        gw = get_relay_gateway()
+        if gw.should_try_first("profiles", self.has_session):
+            st, gw_edges, _ = gw.fetch_posts(clean_user)
+            if st in ("SUCCESS", "PARTIAL"):
+                for e in gw_edges:
+                    if len(seen_codes) >= target_limit:
+                        break
+                    add_node(e.get("node") or {})
+                if len(seen_codes) < target_limit:
+                    r_st, r_edges, _ = gw.fetch_reels(clean_user)
+                    if r_st in ("SUCCESS", "PARTIAL"):
+                        for e in r_edges:
+                            if len(seen_codes) >= target_limit:
+                                break
+                            add_node(e.get("node") or {})
+                if edges:
+                    return edges
+            elif st == "EMPTY":
+                return []
+
         # Stage 1: Fast v1 Feed Cursor Pagination (33 posts/page via next_max_id)
         if self.has_session or (user_id and str(user_id).isdigit()):
             next_max_id: Optional[str] = None
@@ -817,8 +842,14 @@ class InstagramClient:
         return edges
 
     def fetch_web_profile(self, username: str) -> Dict[str, Any]:
-        """Multi-tier profile fetch: Zero-login SSR -> Mobile API -> Web API -> Auth SSR -> GraphQL -> Instaloader."""
+        """Multi-tier profile fetch: Cloud Gateway -> Zero-login SSR -> Mobile API -> Web API -> Auth SSR -> GraphQL -> Instaloader."""
         clean_user = username.strip().lstrip("@").lower()
+        gw = get_relay_gateway()
+
+        if gw.should_try_first("profiles", self.has_session):
+            st, gw_prof, _ = gw.fetch_user_info(clean_user)
+            if st == "SUCCESS" and gw_prof:
+                return gw_prof
 
         # Tier 1: Zero-login Desktop SSR HTML
         ssr_res = self._fetch_ssr_profile(clean_user, authenticated=False)
@@ -902,6 +933,10 @@ class InstagramClient:
                 },
             }
         except Exception as e:
+            if not gw.should_try_first("profiles", self.has_session) and gw.should_try_as_fallback("profiles"):
+                st, gw_prof, _ = gw.fetch_user_info(clean_user)
+                if st == "SUCCESS" and gw_prof:
+                    return gw_prof
             msg = str(e)
             if "Redirected to login" in msg and not self.has_session:
                 msg = "Instagram requires an active session cookie on this network. Add your session cookie in Settings."
@@ -916,6 +951,14 @@ class InstagramClient:
         self.last_stories_authoritative = False
         clean_user = username.strip().lstrip("@").lower()
         uid = str(user_id).strip() if user_id and str(user_id).isdigit() else None
+        gw = get_relay_gateway()
+
+        # Tier 0: Cloud API Gateway (enables reliable sessionless story notifications)
+        if gw.should_try_first("stories", self.has_session):
+            st, gw_items, _ = gw.fetch_stories(clean_user)
+            if st in ("SUCCESS", "EMPTY", "PARTIAL"):
+                self.last_stories_authoritative = st in ("SUCCESS", "EMPTY")
+                return gw_items
 
         # Tier 1: Mobile & Web v1 REST APIs (also attempts guest-bootstrapped web REST when sessionless)
         if uid:
@@ -1019,6 +1062,12 @@ class InstagramClient:
             except Exception as e:
                 logger.debug(f"Instaloader active stories failed for @{clean_user}: {e}")
 
+        if not gw.should_try_first("stories", self.has_session) and gw.should_try_as_fallback("stories"):
+            st, gw_items, _ = gw.fetch_stories(clean_user)
+            if st in ("SUCCESS", "EMPTY", "PARTIAL"):
+                self.last_stories_authoritative = st in ("SUCCESS", "EMPTY")
+                return gw_items
+
         return []
 
     def fetch_user_highlights(
@@ -1031,6 +1080,13 @@ class InstagramClient:
         self.last_highlights_authoritative = False
         clean_user = (username or "").strip().lstrip("@").lower()
         uid = str(user_id).strip() if user_id and str(user_id).isdigit() else None
+        gw = get_relay_gateway()
+
+        if not is_private and clean_user and gw.should_try_first("stories", self.has_session):
+            st, gw_hl, _ = gw.fetch_highlights(clean_user)
+            if st in ("SUCCESS", "EMPTY", "PARTIAL"):
+                self.last_highlights_authoritative = st in ("SUCCESS", "EMPTY")
+                return gw_hl
 
         doc_headers = {
             "User-Agent": DESKTOP_UA,
@@ -1142,6 +1198,12 @@ class InstagramClient:
             except Exception as e:
                 logger.debug(f"Instaloader highlight fallback error for {uid}: {e}")
 
+        if not is_private and clean_user and not gw.should_try_first("stories", self.has_session) and gw.should_try_as_fallback("stories"):
+            st, gw_hl, _ = gw.fetch_highlights(clean_user)
+            if st in ("SUCCESS", "EMPTY", "PARTIAL"):
+                self.last_highlights_authoritative = st in ("SUCCESS", "EMPTY")
+                return gw_hl
+
         return []
 
     def fetch_highlight_stories(self, highlight_id: str) -> List[Dict[str, Any]]:
@@ -1152,6 +1214,12 @@ class InstagramClient:
         clean_id = f"highlight:{numeric_id}"
         encoded_id = requests.utils.quote(clean_id, safe="")
         referer = f"https://www.instagram.com/stories/highlights/{numeric_id}/"
+        gw = get_relay_gateway()
+
+        if gw.should_try_first("stories", self.has_session):
+            st, gw_items, _ = gw.fetch_highlight_stories(clean_id)
+            if st in ("SUCCESS", "EMPTY", "PARTIAL"):
+                return gw_items
 
         # Tier 1: Mobile & Web v1 reels_media
         self._ensure_guest_cookies()
@@ -1212,6 +1280,11 @@ class InstagramClient:
         except Exception as e:
             logger.debug(f"Highlight stories GraphQL failed for {clean_id}: {e}")
 
+        if not gw.should_try_first("stories", self.has_session) and gw.should_try_as_fallback("stories"):
+            st, gw_items, _ = gw.fetch_highlight_stories(clean_id)
+            if st in ("SUCCESS", "PARTIAL"):
+                return gw_items
+
         return []
 
     def _fetch_friendship_list(
@@ -1223,10 +1296,17 @@ class InstagramClient:
     ) -> List[Dict[str, Any]]:
         """Paginated multi-tier followers/following list fetcher (Mobile v1 -> Web v1 -> GraphQL -> Instaloader)."""
         uid = str(user_id or "").strip()
-        if not uid.isdigit():
-            return []
         clean_user = (username or "").strip().lstrip("@").lower()
         target_limit = max(1, min(limit, 1000))
+        gw = get_relay_gateway()
+        if clean_user and gw.should_try_first("audience", self.has_session):
+            st, gw_users, _ = (
+                gw.fetch_followers(clean_user) if kind == "followers" else gw.fetch_followings(clean_user)
+            )
+            if st in ("SUCCESS", "EMPTY", "PARTIAL"):
+                return gw_users[:target_limit]
+        if not uid.isdigit():
+            return []
         results: List[Dict[str, Any]] = []
         seen = set()
 
@@ -1351,6 +1431,13 @@ class InstagramClient:
                     })
             except Exception as e:
                 logger.debug(f"Instaloader {kind} fallback failed: {e}")
+
+        if not results and clean_user and not gw.should_try_first("audience", self.has_session) and gw.should_try_as_fallback("audience"):
+            st, gw_users, _ = (
+                gw.fetch_followers(clean_user) if kind == "followers" else gw.fetch_followings(clean_user)
+            )
+            if st in ("SUCCESS", "PARTIAL"):
+                return gw_users[:target_limit]
 
         return results
 
