@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -84,6 +85,7 @@ fun TargetCard(
     onClick: () -> Unit,
     onCheckNow: () -> Unit,
     onToggleTurbo: (Boolean) -> Unit,
+    onOpenSettings: (() -> Unit)? = null,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -264,6 +266,37 @@ fun TargetCard(
                             ) {
                                 TurboBadge(isTurbo = true)
                             }
+                            if (!target.isActive) {
+                                StatusBadge(
+                                    text = stringResource(R.string.target_badge_paused),
+                                    containerColor = StatusRed.copy(alpha = 0.14f),
+                                    contentColor = StatusRed,
+                                    borderColor = StatusRed.copy(alpha = 0.30f)
+                                )
+                            } else {
+                                val intervalLabel = remember(target.isTurbo, target.checkIntervalSeconds) {
+                                    val sec = if (target.isTurbo) minOf(target.checkIntervalSeconds.coerceAtLeast(30L), 60L) else target.checkIntervalSeconds.coerceAtLeast(30L)
+                                    when {
+                                        sec >= 3600L -> "${sec / 3600L}h"
+                                        sec >= 60L -> "${sec / 60L}m"
+                                        else -> "${sec}s"
+                                    }
+                                }
+                                StatusBadge(
+                                    text = intervalLabel,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant
+                                )
+                            }
+                            if (target.apiGatewayPolicy != "GLOBAL") {
+                                StatusBadge(
+                                    text = "API:${target.apiGatewayPolicy.lowercase()}",
+                                    containerColor = AccentBlue.copy(alpha = 0.12f),
+                                    contentColor = AccentBlue,
+                                    borderColor = AccentBlue.copy(alpha = 0.28f)
+                                )
+                            }
                         }
                     }
                 }
@@ -396,6 +429,31 @@ fun TargetCard(
                                         scaleY = boltScale
                                     }
                             )
+                        }
+                    }
+
+                    if (onOpenSettings != null) {
+                        Box(
+                            modifier = Modifier
+                                .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+                                .bouncyClickable(pressScale = 0.90f, onClick = onOpenSettings),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(actionButtonShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    .border(ShapeTokens.BorderSubtle, MaterialTheme.colorScheme.outlineVariant, actionButtonShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = stringResource(R.string.target_settings_title),
+                                    tint = AccentBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
 

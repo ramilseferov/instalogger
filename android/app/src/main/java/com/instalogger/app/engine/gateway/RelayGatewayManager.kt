@@ -32,6 +32,20 @@ enum class GatewayRoutingMode(val key: String) {
     }
 }
 
+enum class TargetGatewayPolicy(val key: String) {
+    GLOBAL("GLOBAL"),
+    FALLBACK("FALLBACK"),
+    PRIORITY("PRIORITY"),
+    OFF("OFF");
+
+    companion object {
+        fun fromKey(raw: String?): TargetGatewayPolicy {
+            val norm = raw?.trim()?.uppercase(Locale.ROOT) ?: return GLOBAL
+            return entries.firstOrNull { it.key == norm } ?: GLOBAL
+        }
+    }
+}
+
 enum class GatewayQuotaPlan(
     val key: String,
     val label: String,
@@ -54,6 +68,10 @@ enum class GatewayQuotaPlan(
 }
 
 enum class GatewayFeature {
+    PROFILES,
+    POSTS,
+    STORIES,
+    HIGHLIGHTS,
     STORIES_AND_HIGHLIGHTS,
     COMMENTS,
     PROFILES_AND_MEDIA,
@@ -61,15 +79,25 @@ enum class GatewayFeature {
 }
 
 data class GatewayFeatureFlags(
-    val storiesAndHighlights: Boolean = true,
-    val comments: Boolean = true,
-    val profilesAndMedia: Boolean = true,
-    val audience: Boolean = true
+    val profiles: Boolean = true,
+    val posts: Boolean = false,
+    val stories: Boolean = true,
+    val highlights: Boolean = true,
+    val comments: Boolean = false,
+    val audience: Boolean = false
 ) {
+    // Backward-compatible aggregate views
+    val storiesAndHighlights: Boolean get() = stories || highlights
+    val profilesAndMedia: Boolean get() = profiles || posts
+
     fun isEnabled(feature: GatewayFeature): Boolean = when (feature) {
-        GatewayFeature.STORIES_AND_HIGHLIGHTS -> storiesAndHighlights
+        GatewayFeature.PROFILES -> profiles
+        GatewayFeature.POSTS -> posts
+        GatewayFeature.STORIES -> stories
+        GatewayFeature.HIGHLIGHTS -> highlights
+        GatewayFeature.STORIES_AND_HIGHLIGHTS -> stories || highlights
         GatewayFeature.COMMENTS -> comments
-        GatewayFeature.PROFILES_AND_MEDIA -> profilesAndMedia
+        GatewayFeature.PROFILES_AND_MEDIA -> profiles || posts
         GatewayFeature.AUDIENCE -> audience
     }
 }
@@ -82,6 +110,10 @@ data class RelayGatewayState(
     val baseUrl: String = RelayGatewayManager.DEFAULT_BASE_URL,
     val monthlyUsed: Int = 0,
     val usageMonth: String = "",
+    val todayUsed: Int = 0,
+    val usageDate: String = "",
+    val dailyLimit: Int = 0, // 0 = unlimited (monthly cap only)
+    val endpointUsage: Map<String, Int> = emptyMap(),
     val features: GatewayFeatureFlags = GatewayFeatureFlags(),
     val lastStatus: String = "idle",
     val lastError: String? = null,
@@ -91,8 +123,10 @@ data class RelayGatewayState(
     val monthlyLimit: Int get() = plan.monthlyLimit
     val usageFraction: Float
         get() = if (monthlyLimit <= 0) 0f else (monthlyUsed.toFloat() / monthlyLimit.toFloat()).coerceIn(0f, 1f)
+    val isDailyQuotaExceeded: Boolean
+        get() = dailyLimit > 0 && todayUsed >= dailyLimit
     val isQuotaExceeded: Boolean
-        get() = monthlyLimit > 0 && monthlyUsed >= monthlyLimit
+        get() = (monthlyLimit > 0 && monthlyUsed >= monthlyLimit) || isDailyQuotaExceeded
     val isOperational: Boolean
         get() = hasKey && mode != GatewayRoutingMode.OFF && !isQuotaExceeded
 }
@@ -120,26 +154,60 @@ class RelayGatewayManager(context: Context) {
     private val _state = MutableStateFlow(loadStateLocked())
     val state: StateFlow<RelayGatewayState> = _state.asStateFlow()
 
-    fun isOperational(feature: GatewayFeature? = null): Boolean {
-        val current = ensureCurrentMonth(_state.value)
-        if (!current.isOperational) return false
-        return feature == null || current.features.isEnabled(feature)
-    }
-
-    fun shouldTryFirst(feature: GatewayFeature, hasSession: Boolean): Boolean {
-        val current = ensureCurrentMonth(_state.value)
-        if (!current.isOperational || !current.features.isEnabled(feature)) return false
-        return when (current.mode) {
-            GatewayRoutingMode.OFF -> false
-            GatewayRoutingMode.PRIORITY -> true
-            GatewayRoutingMode.FALLBACK -> !hasSession
+    fun resolveEffectiveMode(profilePolicy: String? = null): GatewayRoutingMode {
+        val current = ensureCurrentPeriod(_state.value)
+        if (!current.hasKey || current.isQuotaExceeded) return GatewayRoutingMode.OFF
+        return when (TargetGatewayPolicy.fromKey(profilePolicy)) {
+            TargetGatewayPolicy.OFF -> GatewayRoutingMode.OFF
+            TargetGatewayPolicy.FALLBACK -> GatewayRoutingMode.FALLBACK
+            TargetGatewayPolicy.PRIORITY -> GatewayRoutingMode.PRIORITY
+            TargetGatewayPolicy.GLOBAL -> current.mode
         }
     }
 
-    fun shouldTryAsFallback(feature: GatewayFeature): Boolean {
-        val current = ensureCurrentMonth(_state.value)
-        if (!current.isOperational || !current.features.isEnabled(feature)) return false
-        return current.mode == GatewayRoutingMode.FALLBACK
+    fun isOperational(feature: GatewayFeature? = null, profilePolicy: String? = null): Boolean {
+        val current = ensureCurrentPeriod(_state.value)
+        val effectiveMode = resolveEffectiveMode(profilePolicy)
+        if (effectiveMode == GatewayRoutingMode.OFF) return false
+        return feature == null || current.features.isEnabled(feature)
+    }
+
+    /**
+     * Returns true ONLY when the effective mode is explicitly PRIORITY.
+     * FALLBACK mode ALWAYS tries free/direct methods first, even without a session,
+     * to prevent burning paid API credits on every poll cycle.
+     */
+    fun shouldTryFirst(
+        feature: GatewayFeature,
+        hasSession: Boolean,
+        profilePolicy: String? = null
+    ): Boolean {
+        val current = ensureCurrentPeriod(_state.value)
+        if (!current.hasKey || current.isQuotaExceeded || !current.features.isEnabled(feature)) return false
+        val effectiveMode = resolveEffectiveMode(profilePolicy)
+        return effectiveMode == GatewayRoutingMode.PRIORITY
+    }
+
+    fun shouldTryAsFallback(
+        feature: GatewayFeature,
+        profilePolicy: String? = null
+    ): Boolean {
+        val current = ensureCurrentPeriod(_state.value)
+        if (!current.hasKey || current.isQuotaExceeded || !current.features.isEnabled(feature)) return false
+        val effectiveMode = resolveEffectiveMode(profilePolicy)
+        return effectiveMode == GatewayRoutingMode.FALLBACK
+    }
+
+    fun explainDecision(feature: GatewayFeature, profilePolicy: String? = null): String {
+        val current = ensureCurrentPeriod(_state.value)
+        if (!current.hasKey) return "no_api_key"
+        if (current.isDailyQuotaExceeded) return "daily_cap(${current.todayUsed}/${current.dailyLimit})"
+        if (current.isQuotaExceeded) return "monthly_cap(${current.monthlyUsed}/${current.monthlyLimit})"
+        val policy = TargetGatewayPolicy.fromKey(profilePolicy)
+        val effectiveMode = resolveEffectiveMode(profilePolicy)
+        if (effectiveMode == GatewayRoutingMode.OFF) return "mode_off(global=${current.mode.key},profile=${policy.key})"
+        if (!current.features.isEnabled(feature)) return "feature_disabled(${feature.name})"
+        return "allowed(mode=${effectiveMode.key},profile=${policy.key},used=${current.todayUsed}d/${current.monthlyUsed}m)"
     }
 
     fun getApiKey(): String {
@@ -234,28 +302,56 @@ class RelayGatewayManager(context: Context) {
         return Result.success(candidate)
     }
 
+    fun setDailyLimit(limit: Int) {
+        synchronized(stateLock) {
+            prefs.edit().putInt(KEY_DAILY_LIMIT, limit.coerceIn(0, 100_000)).apply()
+            _state.value = loadStateLocked()
+        }
+    }
+
     fun updateFeatures(transform: (GatewayFeatureFlags) -> GatewayFeatureFlags) {
         synchronized(stateLock) {
             val next = transform(_state.value.features)
             prefs.edit()
-                .putBoolean(KEY_FEAT_STORIES, next.storiesAndHighlights)
+                .putBoolean(KEY_FEAT_PROFILES_ONLY, next.profiles)
+                .putBoolean(KEY_FEAT_POSTS, next.posts)
+                .putBoolean(KEY_FEAT_STORIES_ONLY, next.stories)
+                .putBoolean(KEY_FEAT_HIGHLIGHTS, next.highlights)
                 .putBoolean(KEY_FEAT_COMMENTS, next.comments)
-                .putBoolean(KEY_FEAT_PROFILES, next.profilesAndMedia)
                 .putBoolean(KEY_FEAT_AUDIENCE, next.audience)
+                // Keep legacy keys in sync
+                .putBoolean(KEY_FEAT_STORIES, next.stories || next.highlights)
+                .putBoolean(KEY_FEAT_PROFILES, next.profiles || next.posts)
                 .apply()
             _state.value = loadStateLocked()
         }
     }
 
-    fun recordRequestUsage(status: String, latencyMs: Long = 0L, errorMessage: String? = null) {
+    fun recordRequestUsage(
+        status: String,
+        latencyMs: Long = 0L,
+        errorMessage: String? = null,
+        endpoint: String? = null
+    ) {
         synchronized(stateLock) {
             val month = currentYearMonth()
+            val today = currentYearMonthDay()
             val storedMonth = prefs.getString(KEY_USAGE_MONTH, "") ?: ""
-            val prevCount = if (storedMonth == month) prefs.getInt(KEY_USAGE_COUNT, 0) else 0
-            val nextCount = prevCount + 1
+            val storedDate = prefs.getString(KEY_USAGE_DATE, "") ?: ""
+            val prevMonthly = if (storedMonth == month) prefs.getInt(KEY_USAGE_COUNT, 0) else 0
+            val prevDaily = if (storedDate == today) prefs.getInt(KEY_USAGE_TODAY_COUNT, 0) else 0
+
+            val epMap = if (storedMonth == month) parseEndpointUsage(prefs.getString(KEY_ENDPOINT_USAGE, "")) else mutableMapOf()
+            if (!endpoint.isNullOrBlank()) {
+                epMap[endpoint] = (epMap[endpoint] ?: 0) + 1
+            }
+
             val editor = prefs.edit()
                 .putString(KEY_USAGE_MONTH, month)
-                .putInt(KEY_USAGE_COUNT, nextCount)
+                .putInt(KEY_USAGE_COUNT, prevMonthly + 1)
+                .putString(KEY_USAGE_DATE, today)
+                .putInt(KEY_USAGE_TODAY_COUNT, prevDaily + 1)
+                .putString(KEY_ENDPOINT_USAGE, serializeEndpointUsage(epMap))
                 .putString(KEY_LAST_STATUS, status)
                 .putLong(KEY_LAST_LATENCY, latencyMs.coerceAtLeast(0L))
                 .putLong(KEY_LAST_CHECKED_AT, System.currentTimeMillis())
@@ -290,19 +386,30 @@ class RelayGatewayManager(context: Context) {
             prefs.edit()
                 .putString(KEY_USAGE_MONTH, currentYearMonth())
                 .putInt(KEY_USAGE_COUNT, 0)
+                .putString(KEY_USAGE_DATE, currentYearMonthDay())
+                .putInt(KEY_USAGE_TODAY_COUNT, 0)
+                .remove(KEY_ENDPOINT_USAGE)
                 .apply()
             _state.value = loadStateLocked()
         }
     }
 
-    private fun ensureCurrentMonth(current: RelayGatewayState): RelayGatewayState {
+    private fun ensureCurrentPeriod(current: RelayGatewayState): RelayGatewayState {
         val month = currentYearMonth()
-        if (current.usageMonth == month) return current
+        val today = currentYearMonthDay()
+        if (current.usageMonth == month && current.usageDate == today) return current
         synchronized(stateLock) {
-            prefs.edit()
-                .putString(KEY_USAGE_MONTH, month)
-                .putInt(KEY_USAGE_COUNT, 0)
-                .apply()
+            val editor = prefs.edit()
+            if (current.usageMonth != month) {
+                editor.putString(KEY_USAGE_MONTH, month)
+                    .putInt(KEY_USAGE_COUNT, 0)
+                    .remove(KEY_ENDPOINT_USAGE)
+            }
+            if (current.usageDate != today) {
+                editor.putString(KEY_USAGE_DATE, today)
+                    .putInt(KEY_USAGE_TODAY_COUNT, 0)
+            }
+            editor.apply()
             val refreshed = loadStateLocked()
             _state.value = refreshed
             return refreshed
@@ -315,12 +422,43 @@ class RelayGatewayManager(context: Context) {
         val storedMonth = prefs.getString(KEY_USAGE_MONTH, "") ?: ""
         val nowMonth = currentYearMonth()
         val used = if (storedMonth == nowMonth) prefs.getInt(KEY_USAGE_COUNT, 0).coerceAtLeast(0) else 0
+        val storedDate = prefs.getString(KEY_USAGE_DATE, "") ?: ""
+        val nowDate = currentYearMonthDay()
+        val todayUsed = if (storedDate == nowDate) prefs.getInt(KEY_USAGE_TODAY_COUNT, 0).coerceAtLeast(0) else 0
+        val epMap = if (storedMonth == nowMonth) parseEndpointUsage(prefs.getString(KEY_ENDPOINT_USAGE, "")) else emptyMap()
         val savedUrl = prefs.getString(KEY_BASE_URL, DEFAULT_BASE_URL)?.trim()?.trimEnd('/')
         val validUrl = if (!savedUrl.isNullOrBlank() && validateBaseUrl(savedUrl) == null) {
             savedUrl
         } else {
             DEFAULT_BASE_URL
         }
+
+        // Conservative defaults so enabling an API key never spams posts/comments/audience unprompted
+        val legacyStories = prefs.getBoolean(KEY_FEAT_STORIES, true)
+        val legacyProfiles = prefs.getBoolean(KEY_FEAT_PROFILES, true)
+        val profilesEnabled = if (prefs.contains(KEY_FEAT_PROFILES_ONLY)) {
+            prefs.getBoolean(KEY_FEAT_PROFILES_ONLY, true)
+        } else legacyProfiles
+        val postsEnabled = prefs.getBoolean(KEY_FEAT_POSTS, false)
+        val storiesEnabled = if (prefs.contains(KEY_FEAT_STORIES_ONLY)) {
+            prefs.getBoolean(KEY_FEAT_STORIES_ONLY, true)
+        } else legacyStories
+        val highlightsEnabled = if (prefs.contains(KEY_FEAT_HIGHLIGHTS)) {
+            prefs.getBoolean(KEY_FEAT_HIGHLIGHTS, true)
+        } else legacyStories
+        val commentsEnabled = if (prefs.contains(KEY_FEAT_COMMENTS_V2)) {
+            prefs.getBoolean(KEY_FEAT_COMMENTS, false)
+        } else {
+            prefs.edit().putBoolean(KEY_FEAT_COMMENTS_V2, true).putBoolean(KEY_FEAT_COMMENTS, false).apply()
+            false
+        }
+        val audienceEnabled = if (prefs.contains(KEY_FEAT_AUDIENCE_V2)) {
+            prefs.getBoolean(KEY_FEAT_AUDIENCE, false)
+        } else {
+            prefs.edit().putBoolean(KEY_FEAT_AUDIENCE_V2, true).putBoolean(KEY_FEAT_AUDIENCE, false).apply()
+            false
+        }
+
         return RelayGatewayState(
             hasKey = hasKey,
             maskedKey = maskApiKey(rawKey),
@@ -329,11 +467,17 @@ class RelayGatewayManager(context: Context) {
             baseUrl = validUrl,
             monthlyUsed = used,
             usageMonth = nowMonth,
+            todayUsed = todayUsed,
+            usageDate = nowDate,
+            dailyLimit = prefs.getInt(KEY_DAILY_LIMIT, 0).coerceAtLeast(0),
+            endpointUsage = epMap,
             features = GatewayFeatureFlags(
-                storiesAndHighlights = prefs.getBoolean(KEY_FEAT_STORIES, true),
-                comments = prefs.getBoolean(KEY_FEAT_COMMENTS, true),
-                profilesAndMedia = prefs.getBoolean(KEY_FEAT_PROFILES, true),
-                audience = prefs.getBoolean(KEY_FEAT_AUDIENCE, true)
+                profiles = profilesEnabled,
+                posts = postsEnabled,
+                stories = storiesEnabled,
+                highlights = highlightsEnabled,
+                comments = commentsEnabled,
+                audience = audienceEnabled
             ),
             lastStatus = prefs.getString(KEY_LAST_STATUS, "idle") ?: "idle",
             lastError = prefs.getString(KEY_LAST_ERROR, null),
@@ -341,6 +485,23 @@ class RelayGatewayManager(context: Context) {
             lastCheckedAtMs = prefs.getLong(KEY_LAST_CHECKED_AT, 0L)
         )
     }
+
+    private fun parseEndpointUsage(raw: String?): MutableMap<String, Int> {
+        val out = linkedMapOf<String, Int>()
+        if (raw.isNullOrBlank()) return out
+        raw.split(',').forEach { part ->
+            val idx = part.indexOf('=')
+            if (idx > 0) {
+                val k = part.substring(0, idx).trim()
+                val v = part.substring(idx + 1).trim().toIntOrNull() ?: 0
+                if (k.isNotBlank() && v > 0) out[k] = v
+            }
+        }
+        return out
+    }
+
+    private fun serializeEndpointUsage(map: Map<String, Int>): String =
+        map.entries.filter { it.value > 0 }.joinToString(",") { "${it.key}=${it.value}" }
 
     private fun getOrCreateKey(): SecretKey {
         cachedSecretKey?.let { return it }
@@ -411,10 +572,20 @@ class RelayGatewayManager(context: Context) {
         private const val KEY_BASE_URL = "relay_base_url"
         private const val KEY_USAGE_MONTH = "relay_usage_month"
         private const val KEY_USAGE_COUNT = "relay_usage_count"
+        private const val KEY_USAGE_DATE = "relay_usage_date"
+        private const val KEY_USAGE_TODAY_COUNT = "relay_usage_today_count"
+        private const val KEY_DAILY_LIMIT = "relay_daily_limit"
+        private const val KEY_ENDPOINT_USAGE = "relay_endpoint_usage"
         private const val KEY_FEAT_STORIES = "relay_feat_stories"
+        private const val KEY_FEAT_STORIES_ONLY = "relay_feat_stories_v2"
+        private const val KEY_FEAT_HIGHLIGHTS = "relay_feat_highlights_v2"
         private const val KEY_FEAT_COMMENTS = "relay_feat_comments"
+        private const val KEY_FEAT_COMMENTS_V2 = "relay_feat_comments_v2_init"
         private const val KEY_FEAT_PROFILES = "relay_feat_profiles"
+        private const val KEY_FEAT_PROFILES_ONLY = "relay_feat_profiles_v2"
+        private const val KEY_FEAT_POSTS = "relay_feat_posts_v2"
         private const val KEY_FEAT_AUDIENCE = "relay_feat_audience"
+        private const val KEY_FEAT_AUDIENCE_V2 = "relay_feat_audience_v2_init"
         private const val KEY_LAST_STATUS = "relay_last_status"
         private const val KEY_LAST_ERROR = "relay_last_error"
         private const val KEY_LAST_LATENCY = "relay_last_latency"
@@ -426,6 +597,10 @@ class RelayGatewayManager(context: Context) {
 
         fun currentYearMonth(nowMs: Long = System.currentTimeMillis()): String {
             return SimpleDateFormat("yyyy-MM", Locale.US).format(Date(nowMs))
+        }
+
+        fun currentYearMonthDay(nowMs: Long = System.currentTimeMillis()): String {
+            return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))
         }
 
         fun maskApiKey(rawKey: String?): String {

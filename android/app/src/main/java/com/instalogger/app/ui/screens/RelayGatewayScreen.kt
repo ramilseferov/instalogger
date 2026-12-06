@@ -601,6 +601,126 @@ fun RelayGatewayScreen(
                                 )
                             }
                         }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                        Text(
+                            text = stringResource(R.string.gateway_daily_cap_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = stringResource(R.string.gateway_daily_cap_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                0 to stringResource(R.string.gateway_daily_cap_unlimited),
+                                25 to "25 / d",
+                                50 to "50 / d",
+                                100 to "100 / d",
+                                250 to "250 / d",
+                                500 to "500 / d"
+                            ).forEach { (cap, label) ->
+                                val selected = state.dailyLimit == cap
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        app.relayGatewayManager.setDailyLimit(cap)
+                                    },
+                                    label = {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = AccentBlue.copy(alpha = 0.16f),
+                                        selectedLabelColor = AccentBlue
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 4.5. Granular API Scope Card (always visible so users control EXACTLY what may spend API credits)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.gateway_scope_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = stringResource(R.string.gateway_scope_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        GatewayFeatureToggleRow(
+                            title = stringResource(R.string.gateway_feat_profiles_only_title),
+                            subtitle = stringResource(R.string.gateway_feat_profiles_only_desc),
+                            checked = state.features.profiles,
+                            onCheckedChange = { enabled ->
+                                app.relayGatewayManager.updateFeatures { it.copy(profiles = enabled) }
+                            }
+                        )
+                        GatewayFeatureToggleRow(
+                            title = stringResource(R.string.gateway_feat_stories_only_title),
+                            subtitle = stringResource(R.string.gateway_feat_stories_only_desc),
+                            checked = state.features.stories,
+                            onCheckedChange = { enabled ->
+                                app.relayGatewayManager.updateFeatures { it.copy(stories = enabled) }
+                            }
+                        )
+                        GatewayFeatureToggleRow(
+                            title = stringResource(R.string.gateway_feat_highlights_only_title),
+                            subtitle = stringResource(R.string.gateway_feat_highlights_only_desc),
+                            checked = state.features.highlights,
+                            onCheckedChange = { enabled ->
+                                app.relayGatewayManager.updateFeatures { it.copy(highlights = enabled) }
+                            }
+                        )
+                        GatewayFeatureToggleRow(
+                            title = stringResource(R.string.gateway_feat_posts_only_title),
+                            subtitle = stringResource(R.string.gateway_feat_posts_only_desc),
+                            checked = state.features.posts,
+                            onCheckedChange = { enabled ->
+                                app.relayGatewayManager.updateFeatures { it.copy(posts = enabled) }
+                            }
+                        )
+                        GatewayFeatureToggleRow(
+                            title = stringResource(R.string.gateway_feat_comments_title),
+                            subtitle = stringResource(R.string.gateway_feat_comments_desc),
+                            checked = state.features.comments,
+                            onCheckedChange = { enabled ->
+                                app.relayGatewayManager.updateFeatures { it.copy(comments = enabled) }
+                            }
+                        )
+                        GatewayFeatureToggleRow(
+                            title = stringResource(R.string.gateway_feat_audience_title),
+                            subtitle = stringResource(R.string.gateway_feat_audience_desc),
+                            checked = state.features.audience,
+                            onCheckedChange = { enabled ->
+                                app.relayGatewayManager.updateFeatures { it.copy(audience = enabled) }
+                            }
+                        )
                     }
                 }
 
@@ -666,41 +786,6 @@ fun RelayGatewayScreen(
                                     .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-
-                                GatewayFeatureToggleRow(
-                                    title = stringResource(R.string.gateway_feat_stories_title),
-                                    subtitle = stringResource(R.string.gateway_feat_stories_desc),
-                                    checked = state.features.storiesAndHighlights,
-                                    onCheckedChange = { enabled ->
-                                        app.relayGatewayManager.updateFeatures { it.copy(storiesAndHighlights = enabled) }
-                                    }
-                                )
-                                GatewayFeatureToggleRow(
-                                    title = stringResource(R.string.gateway_feat_comments_title),
-                                    subtitle = stringResource(R.string.gateway_feat_comments_desc),
-                                    checked = state.features.comments,
-                                    onCheckedChange = { enabled ->
-                                        app.relayGatewayManager.updateFeatures { it.copy(comments = enabled) }
-                                    }
-                                )
-                                GatewayFeatureToggleRow(
-                                    title = stringResource(R.string.gateway_feat_profiles_title),
-                                    subtitle = stringResource(R.string.gateway_feat_profiles_desc),
-                                    checked = state.features.profilesAndMedia,
-                                    onCheckedChange = { enabled ->
-                                        app.relayGatewayManager.updateFeatures { it.copy(profilesAndMedia = enabled) }
-                                    }
-                                )
-                                GatewayFeatureToggleRow(
-                                    title = stringResource(R.string.gateway_feat_audience_title),
-                                    subtitle = stringResource(R.string.gateway_feat_audience_desc),
-                                    checked = state.features.audience,
-                                    onCheckedChange = { enabled ->
-                                        app.relayGatewayManager.updateFeatures { it.copy(audience = enabled) }
-                                    }
-                                )
-
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
                                 Text(
@@ -916,6 +1001,35 @@ private fun GatewayHeroCard(
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+
+                val todayStr = if (state.dailyLimit > 0) {
+                    stringResource(R.string.gateway_today_used_capped_format, state.todayUsed, state.dailyLimit)
+                } else {
+                    stringResource(R.string.gateway_today_used_format, state.todayUsed)
+                }
+                Text(
+                    text = todayStr,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = if (state.isDailyQuotaExceeded) StatusAmber else AccentBlue
+                )
+
+                if (state.endpointUsage.isNotEmpty()) {
+                    val breakdown = remember(state.endpointUsage) {
+                        state.endpointUsage.entries
+                            .sortedByDescending { it.value }
+                            .take(5)
+                            .joinToString(" · ") { "${it.key}: ${it.value}" }
+                    }
+                    Text(
+                        text = breakdown,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
                 Text(
                     text = stringResource(R.string.gateway_hero_desc),

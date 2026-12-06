@@ -86,6 +86,7 @@ import com.instalogger.app.ui.theme.StatusRed
 import com.instalogger.app.util.ArchiveDirectoryManager
 import com.instalogger.app.util.FormatUtils
 import com.instalogger.app.util.LanguageManager
+import com.instalogger.app.util.TimestampNormalizer
 import com.instalogger.app.util.cleanDisplayText
 import java.io.File
 import java.text.SimpleDateFormat
@@ -105,18 +106,19 @@ fun ProfileDetailScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val detailListState = rememberLazyListState()
-    val targetFlow = remember(app, username) { app.database.targetDao().getTargetFlow(username).distinctUntilChanged() }
-    val logsFlow = remember(app, username) { app.database.changeLogDao().getLogsForTarget(username).distinctUntilChanged() }
-    val avatarsFlow = remember(app, username) { app.database.avatarHistoryDao().getAvatarsForTarget(username).distinctUntilChanged() }
-    val highlightsFlow = remember(app, username) { app.database.highlightDao().getHighlightsForUser(username).distinctUntilChanged() }
-    val archivedStoriesFlow = remember(app, username) { app.database.highlightDao().getArchivedStoriesForUser(username).distinctUntilChanged() }
-    val allHighlightMediaFlow = remember(app, username) { app.database.highlightDao().getAllHighlightMediaForUser(username).distinctUntilChanged() }
-    val postsFlow = remember(app, username) { app.database.postDao().getPostsForUser(username).distinctUntilChanged() }
-    val repostsFlow = remember(app, username) { app.database.repostDao().getRepostsForUser(username.trim().trimStart('@').lowercase()).distinctUntilChanged() }
-    val historyFlow = remember(app, username) { app.database.followerHistoryDao().getHistoryForTarget(username).distinctUntilChanged() }
-    val auditsFlow = remember(app, username) { app.database.followerAuditDao().getAuditsForTarget(username).distinctUntilChanged() }
-    val allCommentsFlow = remember(app, username) { app.database.postCommentDao().getCommentsForTargetFlow(username).distinctUntilChanged() }
-    val commentTrackersFlow = remember(app, username) { app.database.commentTrackerDao().getTrackersForTargetFlow(username).distinctUntilChanged() }
+    val cleanUserLower = remember(username) { username.trim().trimStart('@').lowercase() }
+    val targetFlow = remember(app, cleanUserLower) { app.database.targetDao().getTargetFlow(cleanUserLower).distinctUntilChanged() }
+    val logsFlow = remember(app, cleanUserLower) { app.database.changeLogDao().getLogsForTarget(cleanUserLower).distinctUntilChanged() }
+    val avatarsFlow = remember(app, cleanUserLower) { app.database.avatarHistoryDao().getAvatarsForTarget(cleanUserLower).distinctUntilChanged() }
+    val highlightsFlow = remember(app, cleanUserLower) { app.database.highlightDao().getHighlightsForUser(cleanUserLower).distinctUntilChanged() }
+    val archivedStoriesFlow = remember(app, cleanUserLower) { app.database.highlightDao().getArchivedStoriesForUser(cleanUserLower).distinctUntilChanged() }
+    val allHighlightMediaFlow = remember(app, cleanUserLower) { app.database.highlightDao().getAllHighlightMediaForUser(cleanUserLower).distinctUntilChanged() }
+    val postsFlow = remember(app, cleanUserLower) { app.database.postDao().getPostsForUser(cleanUserLower).distinctUntilChanged() }
+    val repostsFlow = remember(app, cleanUserLower) { app.database.repostDao().getRepostsForUser(cleanUserLower).distinctUntilChanged() }
+    val historyFlow = remember(app, cleanUserLower) { app.database.followerHistoryDao().getHistoryForTarget(cleanUserLower).distinctUntilChanged() }
+    val auditsFlow = remember(app, cleanUserLower) { app.database.followerAuditDao().getAuditsForTarget(cleanUserLower).distinctUntilChanged() }
+    val allCommentsFlow = remember(app, cleanUserLower) { app.database.postCommentDao().getCommentsForTargetFlow(cleanUserLower).distinctUntilChanged() }
+    val commentTrackersFlow = remember(app, cleanUserLower) { app.database.commentTrackerDao().getTrackersForTargetFlow(cleanUserLower).distinctUntilChanged() }
 
     val target by targetFlow.collectAsStateWithLifecycle(initialValue = null)
     val logs by logsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -137,7 +139,11 @@ fun ProfileDetailScreen(
     val downloadStates by app.mediaDownloadOrchestrator.downloadStates.collectAsStateWithLifecycle()
     val repostsEnabled by app.settingsManager.repostsEnabled.collectAsStateWithLifecycle()
     val repostsReuseArchives by app.settingsManager.repostsReuseArchives.collectAsStateWithLifecycle()
-    val cleanUserLower = remember(username) { username.trim().trimStart('@').lowercase() }
+    val activeArchivedStories = remember(archivedStories) {
+        val cutoff = System.currentTimeMillis() - (24L * 60L * 60L * 1000L)
+        archivedStories.filter { !it.isVanished && TimestampNormalizer.toEpochMillis(it.takenAt, it.archivedAt) >= cutoff }
+    }
+    val hasActiveStoryEffective = (target?.hasActiveStory == true) || activeArchivedStories.isNotEmpty()
     val commentArchiveJobs by app.commentArchiveManager.jobs.collectAsStateWithLifecycle()
     val activeCommentJob = commentArchiveJobs[cleanUserLower]
     val targetSyncStatus = syncStateMap[cleanUserLower] ?: PostSyncStatus.IDLE
@@ -211,7 +217,8 @@ fun ProfileDetailScreen(
     var storyTreeAutoExpanded by remember(username) { mutableStateOf(false) }
 
     LaunchedEffect(storyTree) {
-        if (!storyTreeAutoExpanded && storyTree.isNotEmpty()) {
+        val hasValidExpandedYear = expandedStoryYears.any { yk -> storyTree.any { it.yearKey == yk } }
+        if ((!storyTreeAutoExpanded || !hasValidExpandedYear) && storyTree.isNotEmpty()) {
             val firstYear = storyTree.first()
             val firstMonth = firstYear.months.firstOrNull()
             val firstDay = firstMonth?.days?.firstOrNull()
@@ -297,13 +304,23 @@ fun ProfileDetailScreen(
         }
     }
 
-    // Auto-fetch posts & highlights immediately upon opening screen and clean duplicate avatars
+    // Auto-fetch posts & highlights upon opening screen ONLY if empty (avoids redundant API key hits on every screen open)
     LaunchedEffect(username) {
         app.profileInspector.deduplicateAvatars(username)
-        if (posts.isEmpty()) isFetchingPosts = true
-        try {
-            app.profileInspector.inspectHighlightsAndPosts(username)
-        } finally {
+        val hasLocalPosts = withContext(Dispatchers.IO) {
+            app.database.postDao().getActivePostsCountForUser(username.trim().trimStart('@').lowercase()) > 0
+        }
+        val hasLocalHighlights = withContext(Dispatchers.IO) {
+            app.database.highlightDao().getHighlightsListForUser(username.trim().trimStart('@').lowercase()).isNotEmpty()
+        }
+        if (!hasLocalPosts && !hasLocalHighlights) {
+            isFetchingPosts = true
+            try {
+                app.profileInspector.inspectHighlightsAndPosts(username)
+            } finally {
+                isFetchingPosts = false
+            }
+        } else {
             isFetchingPosts = false
         }
     }
@@ -447,15 +464,20 @@ fun ProfileDetailScreen(
                                 title = context.getString(R.string.story_viewer_active_title, currentTarget.username),
                                 coverUrl = currentTarget.avatarUrl.orEmpty(),
                                 localCoverPath = currentTarget.localAvatarPath,
-                                mediaCount = 0,
-                                archivedAt = currentTarget.latestStoryAt
+                                mediaCount = activeArchivedStories.size,
+                                archivedAt = currentTarget.latestStoryAt.takeIf { it > 0L }
+                                    ?: activeArchivedStories.maxOfOrNull { TimestampNormalizer.toEpochMillis(it.takenAt, it.archivedAt) }
+                                    ?: System.currentTimeMillis()
                             )
                             activeHighlight = virtualHl
-                            activeHighlightMedia = emptyList()
-                            isLoadingHighlightMedia = true
-                            scope.launch {
-                                activeHighlightMedia = app.profileInspector.fetchActiveStoriesOnDemand(currentTarget)
-                                isLoadingHighlightMedia = false
+                            activeHighlightStartIndex = 0
+                            activeHighlightMedia = activeArchivedStories
+                            isLoadingHighlightMedia = activeArchivedStories.isEmpty()
+                            if (activeArchivedStories.isEmpty()) {
+                                scope.launch {
+                                    activeHighlightMedia = app.profileInspector.fetchActiveStoriesOnDemand(currentTarget)
+                                    isLoadingHighlightMedia = false
+                                }
                             }
                         }
                         val resolvedPoolPolicy = remember(currentTarget, globalPoolMode) {
@@ -471,6 +493,7 @@ fun ProfileDetailScreen(
                         }
                         ProfileHeroSection(
                             target = currentTarget,
+                            hasActiveStory = hasActiveStoryEffective,
                             localPostsCount = posts.size,
                             effectivePoolMode = resolvedPoolPolicy.mode,
                             effectivePoolThreshold = effectivePoolThreshold,
@@ -1251,7 +1274,9 @@ fun ProfileDetailScreen(
                         // Story & Highlight Archive Tab (History + Deleted Badges + Exact Storage + Delete)
                         val nowMs = System.currentTimeMillis()
                         val activeStoryCutoff = nowMs - (24L * 60L * 60L * 1000L)
-                        val activeStoriesCount = archivedStories.count { !it.isVanished && it.takenAt >= activeStoryCutoff }
+                        val activeStoriesCount = archivedStories.count {
+                            !it.isVanished && TimestampNormalizer.toEpochMillis(it.takenAt, it.archivedAt) >= activeStoryCutoff
+                        }
                         val vanishedStoriesCount = archivedStories.count { it.isVanished }
 
                         item(key = "story_archive_summary") {
@@ -1992,8 +2017,8 @@ fun ProfileDetailScreen(
             username = curTarget?.username ?: username,
             remoteHdUrl = if (previewIsCurrentProfileAvatar) curTarget?.avatarUrl else null,
             userId = if (previewIsCurrentProfileAvatar) curTarget?.instagramId else null,
-            hasActiveStory = previewIsCurrentProfileAvatar && (curTarget?.hasActiveStory == true),
-            onOpenActiveStory = if (previewIsCurrentProfileAvatar && curTarget != null && curTarget.hasActiveStory) {
+            hasActiveStory = previewIsCurrentProfileAvatar && hasActiveStoryEffective,
+            onOpenActiveStory = if (previewIsCurrentProfileAvatar && curTarget != null && hasActiveStoryEffective) {
                 {
                     previewImagePath = null
                     val virtualHl = HighlightEntity(
@@ -2002,15 +2027,20 @@ fun ProfileDetailScreen(
                         title = context.getString(R.string.story_viewer_active_title, curTarget.username),
                         coverUrl = curTarget.avatarUrl.orEmpty(),
                         localCoverPath = curTarget.localAvatarPath,
-                        mediaCount = 0,
-                        archivedAt = curTarget.latestStoryAt
+                        mediaCount = activeArchivedStories.size,
+                        archivedAt = curTarget.latestStoryAt.takeIf { it > 0L }
+                            ?: activeArchivedStories.maxOfOrNull { TimestampNormalizer.toEpochMillis(it.takenAt, it.archivedAt) }
+                            ?: System.currentTimeMillis()
                     )
                     activeHighlight = virtualHl
-                    activeHighlightMedia = emptyList()
-                    isLoadingHighlightMedia = true
-                    scope.launch {
-                        activeHighlightMedia = app.profileInspector.fetchActiveStoriesOnDemand(curTarget)
-                        isLoadingHighlightMedia = false
+                    activeHighlightStartIndex = 0
+                    activeHighlightMedia = activeArchivedStories
+                    isLoadingHighlightMedia = activeArchivedStories.isEmpty()
+                    if (activeArchivedStories.isEmpty()) {
+                        scope.launch {
+                            activeHighlightMedia = app.profileInspector.fetchActiveStoriesOnDemand(curTarget)
+                            isLoadingHighlightMedia = false
+                        }
                     }
                 }
             } else null,
@@ -2501,6 +2531,7 @@ private fun resolveAvatarSource(context: android.content.Context, t: TargetEntit
 @Composable
 private fun ProfileHeroSection(
     target: TargetEntity,
+    hasActiveStory: Boolean = target.hasActiveStory,
     localPostsCount: Int = 0,
     effectivePoolMode: FollowerPoolMode = FollowerPoolMode.OFF,
     effectivePoolThreshold: Long = 1L,
@@ -2544,7 +2575,7 @@ private fun ProfileHeroSection(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Box(
-                    modifier = if (target.hasActiveStory) {
+                    modifier = if (hasActiveStory) {
                         Modifier
                             .size(74.dp)
                             .clip(CircleShape)
@@ -2567,7 +2598,7 @@ private fun ProfileHeroSection(
                                 .fillMaxSize()
                                 .clip(CircleShape)
                                 .then(
-                                    if (!target.hasActiveStory) {
+                                    if (!hasActiveStory) {
                                         Modifier.border(ShapeTokens.BorderActive, AccentBlue.copy(alpha = 0.8f), CircleShape)
                                     } else {
                                         Modifier
@@ -2587,7 +2618,7 @@ private fun ProfileHeroSection(
                                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                 .border(ShapeTokens.BorderSubtle, MaterialTheme.colorScheme.outlineVariant, CircleShape)
                                 .bouncyClickable(pressScale = 0.92f) {
-                                    if (target.hasActiveStory) onStoryBadgeClick()
+                                    if (hasActiveStory) onStoryBadgeClick()
                                 },
                             contentAlignment = Alignment.Center
                         ) {
@@ -2627,7 +2658,7 @@ private fun ProfileHeroSection(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         PrivacyBadge(isPrivate = target.isPrivate)
-                        if (target.hasActiveStory) {
+                        if (hasActiveStory) {
                             Surface(
                                 shape = ShapeTokens.PillShape,
                                 color = Color(0xFFDD2A7B).copy(alpha = 0.16f),

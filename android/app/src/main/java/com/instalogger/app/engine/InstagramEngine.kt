@@ -11,6 +11,7 @@ import com.instalogger.app.engine.gateway.RelayGatewayClient
 import com.instalogger.app.engine.media.CarouselSlideHint
 import com.instalogger.app.engine.media.ExtractedPostMetadata
 import com.instalogger.app.util.AppLogger
+import com.instalogger.app.util.TimestampNormalizer
 import com.instalogger.app.util.cleanDisplayText
 import kotlinx.coroutines.runBlocking
 import okhttp3.FormBody
@@ -26,6 +27,11 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
+
+class ProfileNotFoundException(
+    val username: String,
+    message: String
+) : Exception(message)
 
 data class InstagramProfileSnapshot(
     val username: String,
@@ -379,123 +385,194 @@ class InstagramEngine(
         return Triple(cookies, cachedGuestLsd, cachedGuestDocIds)
     }
 
-    fun fetchProfile(username: String, cookieString: String?): Result<InstagramProfileSnapshot> {
-        val cleanUsername = username.trim().trimStart('@')
+    fun clearProfileCaches(username: String) {
+        headlessScraper?.clearCachedHighlights(username)
+        relayGatewayClient?.invalidateCacheForUser(username)
+    }
+
+    private fun buildNotFoundError(username: String): ProfileNotFoundException {
+        val msg = context?.let {
+            runCatching {
+                com.instalogger.app.util.LanguageManager.getString(
+                    it,
+                    com.instalogger.app.R.string.error_profile_not_found,
+                    username
+                )
+            }.getOrNull()
+        } ?: "@$username profile not found on Instagram."
+        return ProfileNotFoundException(username, msg)
+    }
+
+    fun fetchProfile(
+        username: String,
+        cookieString: String?,
+        profileGatewayPolicy: String? = null
+    ): Result<InstagramProfileSnapshot> {
+        val cleanUsername = username.trim().trimStart('@').lowercase(Locale.ROOT)
+        if (!isValidInstagramUsername(cleanUsername)) {
+            AppLogger.w(TAG, "fetchProfile(@$cleanUsername) REJECTED: invalid username syntax")
+            return Result.failure(buildNotFoundError(cleanUsername))
+        }
         val hasSession = !cookieString.isNullOrBlank()
         val nowMs = System.currentTimeMillis()
         val gw = relayGatewayClient
+        val gwDecision = gw?.manager?.explainDecision(GatewayFeature.PROFILES, profileGatewayPolicy) ?: "no_gateway"
+        val diag = mutableListOf<String>()
 
-        // 0. Cloud API Gateway priority path (when PRIORITY mode or sessionless FALLBACK)
-        if (gw != null && gw.manager.shouldTryFirst(GatewayFeature.PROFILES_AND_MEDIA, hasSession)) {
+        AppLogger.i(TAG, "fetchProfile(@$cleanUsername) start (hasSession=$hasSession, gw=$gwDecision)")
+
+        // 0. Cloud API Gateway priority path (ONLY when effective mode is PRIORITY)
+        if (gw != null && gw.manager.shouldTryFirst(GatewayFeature.PROFILES, hasSession, profileGatewayPolicy)) {
             val gwRes = gw.fetchUserInfo(cleanUsername)
-            if (gwRes.status == GatewayCallStatus.SUCCESS && gwRes.data != null) {
-                AppLogger.i(TAG, "fetchProfile(@$cleanUsername) CloudGateway OK: pk=${gwRes.data.instagramId} followers=${gwRes.data.followersCount} posts=${gwRes.data.mediaCount}")
-                return Result.success(gwRes.data)
+            when {
+                gwRes.status == GatewayCallStatus.NOT_FOUND -> {
+                    AppLogger.w(TAG, "fetchProfile(@$cleanUsername) CloudGateway confirmed NOT_FOUND (${gwRes.latencyMs}ms)")
+                    return Result.failure(buildNotFoundError(cleanUsername))
+                }
+                gwRes.status == GatewayCallStatus.SUCCESS && isPlausibleProfileSnapshot(gwRes.data) -> {
+                    val d = gwRes.data!!
+                    AppLogger.i(TAG, "fetchProfile(@$cleanUsername) T0-CloudGateway OK: pk=${d.instagramId} private=${d.isPrivate} followers=${d.followersCount} following=${d.followingCount} posts=${d.mediaCount} (${gwRes.latencyMs}ms)")
+                    return Result.success(d)
+                }
+                else -> diag.add("T0_gw:${gwRes.status.name}")
             }
         }
 
-        // 1. First attempt: ZERO-LOGIN Anonymous Desktop SSR HTML (NEVER sends session cookie,
-        AppLogger.i(TAG, "fetchProfile(@$cleanUsername) start (hasSession=$hasSession)")
+        // 1. First attempt: ZERO-LOGIN Anonymous Desktop SSR HTML
         var bestSnapshot: InstagramProfileSnapshot? = null
         val skipAnonSsr = hasSession && nowMs < anonymousSsrRleUntilMs
         if (!skipAnonSsr) {
             try {
                 val htmlSnapshot = fetchViaHtml(cleanUsername)
-                if (htmlSnapshot != null) {
+                if (htmlSnapshot != null && isPlausibleProfileSnapshot(htmlSnapshot)) {
                     anonymousSsrRleUntilMs = 0L
                     bestSnapshot = htmlSnapshot
                     AppLogger.i(
                         TAG,
-                        "fetchProfile(@$cleanUsername) Tier1-ZeroLoginSSR OK: pk=${htmlSnapshot.instagramId} followers=${htmlSnapshot.followersCount} following=${htmlSnapshot.followingCount} posts=${htmlSnapshot.mediaCount} story=${htmlSnapshot.latestStoryAt > 0L} pic=${!htmlSnapshot.profilePicUrl.isNullOrBlank()}"
+                        "fetchProfile(@$cleanUsername) T1-ZeroLoginSSR OK: pk=${htmlSnapshot.instagramId} private=${htmlSnapshot.isPrivate} followers=${htmlSnapshot.followersCount} following=${htmlSnapshot.followingCount} posts=${htmlSnapshot.mediaCount} story=${htmlSnapshot.latestStoryAt > 0L} pic=${!htmlSnapshot.profilePicUrl.isNullOrBlank()}"
                     )
                     if (!htmlSnapshot.instagramId.isNullOrBlank() &&
-                        (htmlSnapshot.followersCount > 0L || htmlSnapshot.followingCount > 0L || htmlSnapshot.fullName.isNotBlank())
+                        (htmlSnapshot.followersCount > 0L || htmlSnapshot.followingCount > 0L || htmlSnapshot.fullName.isNotBlank() || !htmlSnapshot.profilePicUrl.isNullOrBlank())
                     ) {
                         return Result.success(htmlSnapshot)
                     }
+                    diag.add("T1_ssr:partial")
                 } else {
-                    AppLogger.w(TAG, "fetchProfile(@$cleanUsername) Tier1-ZeroLoginSSR returned null")
+                    diag.add("T1_ssr:empty")
                 }
+            } catch (nf: ProfileNotFoundException) {
+                AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T1-ZeroLoginSSR confirmed NOT_FOUND: ${nf.message}")
+                return Result.failure(buildNotFoundError(cleanUsername))
             } catch (e: Exception) {
-                AppLogger.w(TAG, "fetchProfile(@$cleanUsername) Tier1-ZeroLoginSSR error: ${e.message}")
+                diag.add("T1_ssr:err(${e.javaClass.simpleName})")
+                AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T1-ZeroLoginSSR error: ${e.message}")
             }
         } else {
-            AppLogger.d(TAG, "fetchProfile(@$cleanUsername) skipping Tier1-ZeroLoginSSR (is_from_rle cooldown active)")
+            diag.add("T1_ssr:rle_cooldown")
         }
 
         if (hasSession && nowMs >= mobileApiBlockedUntilMs) {
             try {
                 val mobileSnap = fetchViaMobileUsernameInfo(cleanUsername, cookieString!!)
-                if (mobileSnap != null) {
+                if (mobileSnap != null && isPlausibleProfileSnapshot(mobileSnap)) {
                     mobileApiBlockedUntilMs = 0L
-                    AppLogger.i(TAG, "fetchProfile(@$cleanUsername) Tier2-MobileApi OK: pk=${mobileSnap.instagramId} followers=${mobileSnap.followersCount} posts=${mobileSnap.mediaCount}")
+                    AppLogger.i(TAG, "fetchProfile(@$cleanUsername) T2-MobileApi OK: pk=${mobileSnap.instagramId} private=${mobileSnap.isPrivate} followers=${mobileSnap.followersCount} posts=${mobileSnap.mediaCount}")
                     return Result.success(mobileSnap)
                 }
+                diag.add("T2_mobile:null")
+            } catch (nf: ProfileNotFoundException) {
+                AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T2-MobileApi confirmed NOT_FOUND: ${nf.message}")
+                return Result.failure(buildNotFoundError(cleanUsername))
             } catch (e: Exception) {
-                AppLogger.w(TAG, "fetchProfile(@$cleanUsername) Tier2-MobileApi error: ${e.message}")
+                diag.add("T2_mobile:err(${e.javaClass.simpleName})")
+                AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T2-MobileApi error: ${e.message}")
             }
         }
 
         if (hasSession && headlessScraper != null) {
             try {
                 val wvSnap = runBlocking { headlessScraper.scrapeProfile(cleanUsername, cookieString) }
-                if (wvSnap != null) {
-                    AppLogger.i(TAG, "fetchProfile(@$cleanUsername) Tier3-WebView OK: pk=${wvSnap.instagramId} private=${wvSnap.isPrivate} followers=${wvSnap.followersCount} posts=${wvSnap.mediaCount}")
+                if (wvSnap != null && isPlausibleProfileSnapshot(wvSnap)) {
+                    AppLogger.i(TAG, "fetchProfile(@$cleanUsername) T3-WebView OK: pk=${wvSnap.instagramId} private=${wvSnap.isPrivate} followers=${wvSnap.followersCount} posts=${wvSnap.mediaCount}")
                     return Result.success(wvSnap)
                 }
+                diag.add("T3_wv:null")
             } catch (e: Exception) {
-                AppLogger.w(TAG, "fetchProfile(@$cleanUsername) Tier3-WebView error: ${e.message}")
+                diag.add("T3_wv:err(${e.javaClass.simpleName})")
+                AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T3-WebView error: ${e.message}")
             }
         }
 
         // 4. Fallback: Web Profile Info API (guest + auth) & GraphQL Hash
         try {
             val guestApiSnapshot = fetchViaWebApi(cleanUsername, cookieString = null)
-            if (guestApiSnapshot != null) {
-                AppLogger.i(TAG, "fetchProfile(@$cleanUsername) Tier4-GuestWebApi OK: pk=${guestApiSnapshot.instagramId} followers=${guestApiSnapshot.followersCount}")
+            if (guestApiSnapshot != null && isPlausibleProfileSnapshot(guestApiSnapshot)) {
+                AppLogger.i(TAG, "fetchProfile(@$cleanUsername) T4-GuestWebApi OK: pk=${guestApiSnapshot.instagramId} private=${guestApiSnapshot.isPrivate} followers=${guestApiSnapshot.followersCount}")
                 return Result.success(guestApiSnapshot)
             }
+            diag.add("T4_guestApi:null")
+        } catch (nf: ProfileNotFoundException) {
+            AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T4-GuestWebApi confirmed NOT_FOUND: ${nf.message}")
+            return Result.failure(buildNotFoundError(cleanUsername))
         } catch (e: Exception) {
-            AppLogger.w(TAG, "fetchProfile(@$cleanUsername) Tier4-GuestWebApi error: ${e.message}")
+            diag.add("T4_guestApi:err(${e.javaClass.simpleName})")
+            AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T4-GuestWebApi error: ${e.message}")
         }
 
         if (hasSession) {
             try {
                 val authApiSnapshot = fetchViaWebApi(cleanUsername, cookieString = cookieString)
-                if (authApiSnapshot != null) {
-                    AppLogger.i(TAG, "fetchProfile(@$cleanUsername) Tier4-AuthWebApi OK: pk=${authApiSnapshot.instagramId} followers=${authApiSnapshot.followersCount}")
+                if (authApiSnapshot != null && isPlausibleProfileSnapshot(authApiSnapshot)) {
+                    AppLogger.i(TAG, "fetchProfile(@$cleanUsername) T4-AuthWebApi OK: pk=${authApiSnapshot.instagramId} private=${authApiSnapshot.isPrivate} followers=${authApiSnapshot.followersCount}")
                     return Result.success(authApiSnapshot)
                 }
+                diag.add("T4_authApi:null")
+            } catch (nf: ProfileNotFoundException) {
+                AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T4-AuthWebApi confirmed NOT_FOUND: ${nf.message}")
+                return Result.failure(buildNotFoundError(cleanUsername))
             } catch (e: Exception) {
-                AppLogger.w(TAG, "fetchProfile(@$cleanUsername) Tier4-AuthWebApi error: ${e.message}")
+                diag.add("T4_authApi:err(${e.javaClass.simpleName})")
+                AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T4-AuthWebApi error: ${e.message}")
             }
         }
 
         try {
             val hashSnapshot = fetchViaGraphQLHash(cleanUsername, cookieString)
-            if (hashSnapshot != null) {
-                AppLogger.i(TAG, "fetchProfile(@$cleanUsername) Tier5-GraphQL OK: pk=${hashSnapshot.instagramId}")
+            if (hashSnapshot != null && isPlausibleProfileSnapshot(hashSnapshot)) {
+                AppLogger.i(TAG, "fetchProfile(@$cleanUsername) T5-GraphQL OK: pk=${hashSnapshot.instagramId}")
                 return Result.success(hashSnapshot)
             }
+            diag.add("T5_gql:null")
         } catch (e: Exception) {
-            AppLogger.w(TAG, "fetchProfile(@$cleanUsername) Tier5-GraphQL error: ${e.message}")
+            diag.add("T5_gql:err(${e.javaClass.simpleName})")
+            AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T5-GraphQL error: ${e.message}")
         }
 
-        if (bestSnapshot != null) {
+        if (bestSnapshot != null && isPlausibleProfileSnapshot(bestSnapshot)) {
             return Result.success(bestSnapshot)
         }
 
-        if (gw != null && !gw.manager.shouldTryFirst(GatewayFeature.PROFILES_AND_MEDIA, hasSession) &&
-            gw.manager.shouldTryAsFallback(GatewayFeature.PROFILES_AND_MEDIA)
+        if (gw != null && !gw.manager.shouldTryFirst(GatewayFeature.PROFILES, hasSession, profileGatewayPolicy) &&
+            gw.manager.shouldTryAsFallback(GatewayFeature.PROFILES, profileGatewayPolicy)
         ) {
             val gwRes = gw.fetchUserInfo(cleanUsername)
-            if (gwRes.status == GatewayCallStatus.SUCCESS && gwRes.data != null) {
-                AppLogger.i(TAG, "fetchProfile(@$cleanUsername) CloudGateway-Fallback OK: pk=${gwRes.data.instagramId} followers=${gwRes.data.followersCount}")
-                return Result.success(gwRes.data)
+            when {
+                gwRes.status == GatewayCallStatus.NOT_FOUND -> {
+                    AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T6-CloudGateway-Fallback confirmed NOT_FOUND")
+                    return Result.failure(buildNotFoundError(cleanUsername))
+                }
+                gwRes.status == GatewayCallStatus.SUCCESS && isPlausibleProfileSnapshot(gwRes.data) -> {
+                    val d = gwRes.data!!
+                    AppLogger.i(TAG, "fetchProfile(@$cleanUsername) T6-CloudGateway-Fallback OK: pk=${d.instagramId} private=${d.isPrivate} followers=${d.followersCount} (${gwRes.latencyMs}ms)")
+                    return Result.success(d)
+                }
+                else -> diag.add("T6_gwFallback:${gwRes.status.name}")
             }
+        } else {
+            diag.add("T6_gwFallback:skip($gwDecision)")
         }
 
-        AppLogger.e(TAG, "fetchProfile(@$cleanUsername) FAILED: all tiers exhausted")
+        AppLogger.e(TAG, "fetchProfile(@$cleanUsername) FAILED: all tiers exhausted [${diag.joinToString(" | ")}]")
         val msg = context?.let {
             com.instalogger.app.util.LanguageManager.getString(
                 it,
@@ -515,6 +592,9 @@ class InstagramEngine(
         )
         clientWithRedirects.newCall(reqBuilder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
+            if (resp.code == 404 && (body.contains("User not found", ignoreCase = true) || body.contains("user_not_found", ignoreCase = true))) {
+                throw ProfileNotFoundException(username, "Mobile API HTTP 404 user_not_found")
+            }
             if (resp.code == 403 || resp.code == 401) {
                 mobileApiBlockedUntilMs = System.currentTimeMillis() + 30L * 60L * 1000L
                 AppLogger.w(TAG, "fetchViaMobileUsernameInfo(@$username) HTTP ${resp.code}; cooling down Mobile API for 30m")
@@ -660,6 +740,10 @@ class InstagramEngine(
 
         // Strictly zero-login: NEVER attach logged-in user cookies to HTML profile scraping
         client.newCall(requestBuilder.build()).execute().use { response ->
+            if (response.code == 404) {
+                AppLogger.w(TAG, "fetchViaHtml(@$username) HTTP 404 -> profile not found")
+                throw ProfileNotFoundException(username, "Instagram returned HTTP 404 for @$username")
+            }
             if (response.code != 200) {
                 val loc = response.header("Location") ?: "-"
                 if (response.code == 302 && (loc.contains("is_from_rle") || loc.contains("/accounts/login"))) {
@@ -669,6 +753,10 @@ class InstagramEngine(
                 return null
             }
             val html = response.body?.string() ?: return null
+            if (isHtmlNotFoundPage(html)) {
+                AppLogger.w(TAG, "fetchViaHtml(@$username) HTTP 200 not-found marker -> profile not found")
+                throw ProfileNotFoundException(username, "Instagram page not available for @$username")
+            }
 
             // Prefer exact structured SSR user JSON matched strictly by target username
             val structured = parseProfileFromSsrHtml(html, username)
@@ -796,7 +884,14 @@ class InstagramEngine(
                 val titleMatcher = Pattern.compile("<meta\\s+property=\"og:title\"\\s+content=\"([^\"]+)\"").matcher(html)
                 if (titleMatcher.find()) {
                     val title = titleMatcher.group(1) ?: ""
-                    fullName = title.substringBefore("(").trim()
+                    val candidate = title.substringBefore("(").trim()
+                    if (candidate.isNotBlank() &&
+                        !candidate.equals("Instagram", ignoreCase = true) &&
+                        !candidate.contains("Page Not Found", ignoreCase = true) &&
+                        !candidate.contains("Login", ignoreCase = true)
+                    ) {
+                        fullName = candidate
+                    }
                 }
             }
 
@@ -811,7 +906,7 @@ class InstagramEngine(
                 }
             }
 
-            return InstagramProfileSnapshot(
+            val candidate = InstagramProfileSnapshot(
                 username = username,
                 instagramId = id,
                 fullName = fullName,
@@ -823,6 +918,12 @@ class InstagramEngine(
                 profilePicUrl = picUrl,
                 latestStoryAt = latestStoryAt
             )
+            // NEVER return an empty shell HTML response as a fake open 0/0 profile
+            if (!isPlausibleProfileSnapshot(candidate)) {
+                AppLogger.d(TAG, "fetchViaHtml(@$username) HTTP 200 contained no user metadata (len=${html.length}); discarding empty shell")
+                return null
+            }
+            return candidate
         }
     }
 
@@ -847,24 +948,32 @@ class InstagramEngine(
         }
 
         clientWithRedirects.newCall(requestBuilder.build()).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            val isAuth = !cookieString.isNullOrBlank()
             if (!response.isSuccessful) {
-                AppLogger.d(TAG, "fetchViaWebApi(@$username, auth=${!cookieString.isNullOrBlank()}) HTTP ${response.code}")
+                if (isAuth && response.code == 404 && (body.contains("user_not_found", ignoreCase = true) || body.contains("User not found", ignoreCase = true))) {
+                    throw ProfileNotFoundException(username, "Auth web_profile_info HTTP 404 user_not_found")
+                }
+                AppLogger.d(TAG, "fetchViaWebApi(@$username, auth=$isAuth) HTTP ${response.code}")
                 return null
             }
-            val body = response.body?.string() ?: return null
             if (!body.startsWith("{")) {
-                AppLogger.d(TAG, "fetchViaWebApi(@$username, auth=${!cookieString.isNullOrBlank()}) non-JSON (len=${body.length})")
+                AppLogger.d(TAG, "fetchViaWebApi(@$username, auth=$isAuth) non-JSON (len=${body.length})")
                 return null
             }
 
             val root = gson.fromJson(body, JsonObject::class.java) ?: return null
             val data = root.getAsJsonObject("data") ?: return null
-            val user = data.getAsJsonObject("user") ?: return null
+            val userEl = data.get("user")
+            if (userEl != null && userEl.isJsonNull && root.get("status")?.takeIf { it.isJsonPrimitive }?.asString == "ok") {
+                throw ProfileNotFoundException(username, "web_profile_info returned data.user=null (status=ok)")
+            }
+            val user = userEl?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
 
             // Strict identity guard: reject any response whose username does not match requested target
             val returnedUsername = user.get("username")?.takeIf { !it.isJsonNull }?.asString?.trim()
             if (!returnedUsername.isNullOrBlank() && !returnedUsername.equals(username, ignoreCase = true)) {
-                Log.w(TAG, "web_profile_info username mismatch: requested=@$username got=@$returnedUsername; discarding")
+                AppLogger.w(TAG, "web_profile_info username mismatch: requested=@$username got=@$returnedUsername; discarding")
                 return null
             }
 
@@ -946,7 +1055,7 @@ class InstagramEngine(
                 )
             }
         } catch (e: Exception) {
-            Log.w(TAG, "GraphQL hash query failed for @$username: ${e.message}")
+            AppLogger.w(TAG, "GraphQL hash query failed for @$username: ${e.message}")
             null
         }
     }
@@ -1282,22 +1391,23 @@ class InstagramEngine(
         userId: String,
         cookieString: String?,
         limit: Int = 1200,
-        username: String? = null
+        username: String? = null,
+        profileGatewayPolicy: String? = null
     ): FriendshipListResult {
         val hasSession = !cookieString.isNullOrBlank()
         val cleanUser = username?.trim()?.trimStart('@').orEmpty()
         val gw = relayGatewayClient
-        if (gw != null && cleanUser.isNotBlank() && gw.manager.shouldTryFirst(GatewayFeature.AUDIENCE, hasSession)) {
+        if (gw != null && cleanUser.isNotBlank() && gw.manager.shouldTryFirst(GatewayFeature.AUDIENCE, hasSession, profileGatewayPolicy)) {
             val res = gw.fetchFollowers(cleanUser)
             if (res.status.hasUsableData || res.status == GatewayCallStatus.EMPTY) {
-                AppLogger.i(TAG, "fetchFollowers(@$cleanUser) CloudGateway OK (${res.data.size} users, partial=${res.hasNextPage})")
+                AppLogger.i(TAG, "fetchFollowers(@$cleanUser) T0-CloudGateway OK (${res.data.size} users, partial=${res.hasNextPage})")
                 return FriendshipListResult(res.data.take(limit), reachedEnd = !res.hasNextPage)
             }
         }
         val direct = fetchFriendshipListPaginatedDetailed(userId, "followers", cookieString, limit)
         if (direct.users.isNotEmpty() || gw == null || cleanUser.isBlank()) return direct
-        if (!gw.manager.shouldTryFirst(GatewayFeature.AUDIENCE, hasSession) &&
-            gw.manager.shouldTryAsFallback(GatewayFeature.AUDIENCE)
+        if (!gw.manager.shouldTryFirst(GatewayFeature.AUDIENCE, hasSession, profileGatewayPolicy) &&
+            gw.manager.shouldTryAsFallback(GatewayFeature.AUDIENCE, profileGatewayPolicy)
         ) {
             val res = gw.fetchFollowers(cleanUser)
             if (res.status.hasUsableData) {
@@ -1312,22 +1422,23 @@ class InstagramEngine(
         userId: String,
         cookieString: String?,
         limit: Int = 1200,
-        username: String? = null
+        username: String? = null,
+        profileGatewayPolicy: String? = null
     ): FriendshipListResult {
         val hasSession = !cookieString.isNullOrBlank()
         val cleanUser = username?.trim()?.trimStart('@').orEmpty()
         val gw = relayGatewayClient
-        if (gw != null && cleanUser.isNotBlank() && gw.manager.shouldTryFirst(GatewayFeature.AUDIENCE, hasSession)) {
+        if (gw != null && cleanUser.isNotBlank() && gw.manager.shouldTryFirst(GatewayFeature.AUDIENCE, hasSession, profileGatewayPolicy)) {
             val res = gw.fetchFollowings(cleanUser)
             if (res.status.hasUsableData || res.status == GatewayCallStatus.EMPTY) {
-                AppLogger.i(TAG, "fetchFollowing(@$cleanUser) CloudGateway OK (${res.data.size} users, partial=${res.hasNextPage})")
+                AppLogger.i(TAG, "fetchFollowing(@$cleanUser) T0-CloudGateway OK (${res.data.size} users, partial=${res.hasNextPage})")
                 return FriendshipListResult(res.data.take(limit), reachedEnd = !res.hasNextPage)
             }
         }
         val direct = fetchFriendshipListPaginatedDetailed(userId, "following", cookieString, limit)
         if (direct.users.isNotEmpty() || gw == null || cleanUser.isBlank()) return direct
-        if (!gw.manager.shouldTryFirst(GatewayFeature.AUDIENCE, hasSession) &&
-            gw.manager.shouldTryAsFallback(GatewayFeature.AUDIENCE)
+        if (!gw.manager.shouldTryFirst(GatewayFeature.AUDIENCE, hasSession, profileGatewayPolicy) &&
+            gw.manager.shouldTryAsFallback(GatewayFeature.AUDIENCE, profileGatewayPolicy)
         ) {
             val res = gw.fetchFollowings(cleanUser)
             if (res.status.hasUsableData) {
@@ -1374,7 +1485,7 @@ class InstagramEngine(
                 )
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Error parsing GraphQL users list: ${e.message}")
+            AppLogger.w(TAG, "Error parsing GraphQL users list: ${e.message}")
         }
         return list
     }
@@ -1404,7 +1515,7 @@ class InstagramEngine(
                 )
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Error parsing users list: ${e.message}")
+            AppLogger.w(TAG, "Error parsing users list: ${e.message}")
         }
         return list
     }
@@ -1491,31 +1602,40 @@ class InstagramEngine(
         userId: String?,
         cookieString: String?,
         username: String? = null,
-        isPrivate: Boolean = false
+        isPrivate: Boolean = false,
+        profileGatewayPolicy: String? = null,
+        forceFresh: Boolean = false
     ): HighlightTrayResult {
         val cleanUser = username?.trim()?.trimStart('@')?.lowercase().orEmpty()
         val hasSession = !cookieString.isNullOrBlank()
         val nowMs = System.currentTimeMillis()
         val gw = relayGatewayClient
+        val gwDecision = gw?.manager?.explainDecision(GatewayFeature.HIGHLIGHTS, profileGatewayPolicy) ?: "no_gateway"
+        val diag = mutableListOf<String>()
+
+        AppLogger.i(TAG, "fetchUserHighlights(@$cleanUser, uid=$userId, private=$isPrivate, forceFresh=$forceFresh) start (hasSession=$hasSession, gw=$gwDecision)")
 
         // Cloud API Gateway priority path for public highlights
         if (!isPrivate && cleanUser.isNotBlank() && gw != null &&
-            gw.manager.shouldTryFirst(GatewayFeature.STORIES_AND_HIGHLIGHTS, hasSession)
+            gw.manager.shouldTryFirst(GatewayFeature.HIGHLIGHTS, hasSession, profileGatewayPolicy)
         ) {
-            val gwRes = gw.fetchHighlights(cleanUser)
+            val gwRes = gw.fetchHighlights(cleanUser, bypassCache = forceFresh)
             if (gwRes.status.isAuthoritative || gwRes.status == GatewayCallStatus.PARTIAL) {
-                AppLogger.i(TAG, "fetchUserHighlights(@$cleanUser) CloudGateway OK (${gwRes.data.size} trays, status=${gwRes.status})")
+                AppLogger.i(TAG, "fetchUserHighlights(@$cleanUser) T0-CloudGateway OK (${gwRes.data.size} trays, status=${gwRes.status})")
                 return HighlightTrayResult(gwRes.data, authoritative = gwRes.status.isAuthoritative)
             }
+            diag.add("T0_gw:${gwRes.status.name}")
         }
 
-        // Fast-path: highlights captured during recent WebView profile scrape
-        if (cleanUser.isNotBlank()) {
+        // Fast-path: highlights captured during recent WebView profile scrape (skip on forceFresh/Private->Public)
+        if (!forceFresh && cleanUser.isNotBlank()) {
             val cached = headlessScraper?.getCachedHighlights(cleanUser)
             if (!cached.isNullOrEmpty()) {
                 AppLogger.i(TAG, "fetchUserHighlights(@$cleanUser) WebView-ProfileCache OK (${cached.size} trays)")
                 return HighlightTrayResult(cached, authoritative = true)
             }
+        } else if (forceFresh && cleanUser.isNotBlank()) {
+            headlessScraper?.clearCachedHighlights(cleanUser)
         }
 
         // Tier 1 (Public Zero-Login First): Desktop SSR Polaris highlights + guest cookies
@@ -1633,7 +1753,7 @@ class InstagramEngine(
                         }
                     }
                 } catch (e: Exception) {
-                    Log.w(TAG, "v1 highlights tray failed ($trayUrl) for user $userId: ${e.message}")
+                    AppLogger.w(TAG, "v1 highlights tray failed ($trayUrl) for user $userId: ${e.message}")
                 }
             }
             if (sawRestBlocked && headlessScraper != null) {
@@ -1678,74 +1798,90 @@ class InstagramEngine(
                     }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Auth Desktop SSR highlights failed for @$cleanUser: ${e.message}")
+                AppLogger.w(TAG, "Auth Desktop SSR highlights failed for @$cleanUser: ${e.message}")
             }
         }
 
-        // Tier 4: Legacy GraphQL fallback
-        if (userId.isNullOrBlank() || System.currentTimeMillis() < highlightsGraphqlDeadUntilMs) {
-            return HighlightTrayResult(emptyList(), authoritative = false)
-        }
-        val url = "https://www.instagram.com/graphql/query/?query_hash=d4d88dc1500312af6f937f7b804c68c3&variables=%7B%22user_id%22%3A%22$userId%22%2C%22include_highlight_reels%22%3Atrue%7D"
-        val requestBuilder = Request.Builder().url(url)
-        if (hasSession) {
-            applyAuthenticatedApiHeaders(requestBuilder, cookieString!!, "https://www.instagram.com/")
-        } else {
-            requestBuilder
-                .header("User-Agent", DESKTOP_CHROME_UA)
-                .header("X-IG-App-ID", APP_ID)
-                .header("Referer", "https://www.instagram.com/")
-                .header("Accept", "*/*")
-        }
-
+        // Tier 4: Legacy GraphQL fallback (never returns early so CloudGateway-Fallback always gets a turn)
         val list = mutableListOf<InstagramHighlight>()
-        try {
-            clientWithRedirects.newCall(requestBuilder.build()).execute().use { response ->
-                if (response.isSuccessful) {
-                    val body = response.body?.string()?.trimStart() ?: return HighlightTrayResult(emptyList(), false)
-                    if (!body.startsWith("{")) {
-                        highlightsGraphqlDeadUntilMs = System.currentTimeMillis() + 12L * 60L * 60L * 1000L
-                        AppLogger.d(TAG, "Highlights legacy GraphQL returned HTML (len=${body.length}); cooling down for 12h")
-                        return HighlightTrayResult(emptyList(), false)
-                    }
-                    val root = gson.fromJson(body, JsonObject::class.java) ?: return HighlightTrayResult(emptyList(), false)
-                    val edges = root.getAsJsonObject("data")
-                        ?.getAsJsonObject("user")
-                        ?.getAsJsonObject("edge_highlight_reels")
-                        ?.getAsJsonArray("edges") ?: return HighlightTrayResult(emptyList(), false)
-
-                    for (edge in edges) {
-                        val node = edge.asJsonObject?.getAsJsonObject("node") ?: continue
-                        val id = node.get("id")?.asString ?: continue
-                        val title = node.get("title")?.asString?.cleanDisplayText()?.ifBlank { "Highlight" } ?: "Highlight"
-                        val coverUrl = node.getAsJsonObject("cover_media")?.get("thumbnail_src")?.asString
-                            ?: node.getAsJsonObject("cover_media_cropped_thumbnail")?.get("url")?.asString
-                        val count = node.get("media_count")?.asInt ?: 0
-                        list.add(
-                            InstagramHighlight(
-                                id = id,
-                                title = title,
-                                coverUrl = coverUrl,
-                                mediaCount = count
-                            )
-                        )
-                    }
-                    return HighlightTrayResult(list, authoritative = true)
-                }
+        if (!userId.isNullOrBlank() && System.currentTimeMillis() >= highlightsGraphqlDeadUntilMs) {
+            val url = "https://www.instagram.com/graphql/query/?query_hash=d4d88dc1500312af6f937f7b804c68c3&variables=%7B%22user_id%22%3A%22$userId%22%2C%22include_highlight_reels%22%3Atrue%7D"
+            val requestBuilder = Request.Builder().url(url)
+            if (hasSession) {
+                applyAuthenticatedApiHeaders(requestBuilder, cookieString!!, "https://www.instagram.com/")
+            } else {
+                requestBuilder
+                    .header("User-Agent", DESKTOP_CHROME_UA)
+                    .header("X-IG-App-ID", APP_ID)
+                    .header("Referer", "https://www.instagram.com/")
+                    .header("Accept", "*/*")
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Highlights GraphQL query failed for user $userId: ${e.message}")
+
+            try {
+                clientWithRedirects.newCall(requestBuilder.build()).execute().use { response ->
+                    if (response.isSuccessful) {
+                        val body = response.body?.string()?.trimStart().orEmpty()
+                        if (!body.startsWith("{")) {
+                            highlightsGraphqlDeadUntilMs = System.currentTimeMillis() + 12L * 60L * 60L * 1000L
+                            diag.add("T4_gql:html")
+                            AppLogger.d(TAG, "Highlights legacy GraphQL returned HTML (len=${body.length}); cooling down for 12h")
+                        } else {
+                            val root = gson.fromJson(body, JsonObject::class.java)
+                            val edges = root?.getAsJsonObject("data")
+                                ?.getAsJsonObject("user")
+                                ?.getAsJsonObject("edge_highlight_reels")
+                                ?.getAsJsonArray("edges")
+                            if (edges != null) {
+                                for (edge in edges) {
+                                    val node = edge.asJsonObject?.getAsJsonObject("node") ?: continue
+                                    val id = node.get("id")?.asString ?: continue
+                                    val title = node.get("title")?.asString?.cleanDisplayText()?.ifBlank { "Highlight" } ?: "Highlight"
+                                    val coverUrl = node.getAsJsonObject("cover_media")?.get("thumbnail_src")?.asString
+                                        ?: node.getAsJsonObject("cover_media_cropped_thumbnail")?.get("url")?.asString
+                                    val count = node.get("media_count")?.asInt ?: 0
+                                    list.add(
+                                        InstagramHighlight(
+                                            id = id,
+                                            title = title,
+                                            coverUrl = coverUrl,
+                                            mediaCount = count
+                                        )
+                                    )
+                                }
+                                if (list.isNotEmpty()) {
+                                    AppLogger.i(TAG, "fetchUserHighlights(@$cleanUser) T4-LegacyGQL OK (${list.size} trays)")
+                                    return HighlightTrayResult(list, authoritative = true)
+                                }
+                            }
+                            diag.add("T4_gql:empty")
+                        }
+                    } else {
+                        diag.add("T4_gql:http${response.code}")
+                    }
+                }
+            } catch (e: Exception) {
+                diag.add("T4_gql:err(${e.javaClass.simpleName})")
+                AppLogger.w(TAG, "Highlights GraphQL query failed for user $userId: ${e.message}")
+            }
+        } else {
+            diag.add("T4_gql:skip")
         }
+
+        // Tier 5: Cloud API Gateway Fallback (now ALWAYS reachable even when Legacy GraphQL is in cooldown or userId is null!)
         if (list.isEmpty() && !isPrivate && cleanUser.isNotBlank() && gw != null &&
-            !gw.manager.shouldTryFirst(GatewayFeature.STORIES_AND_HIGHLIGHTS, hasSession) &&
-            gw.manager.shouldTryAsFallback(GatewayFeature.STORIES_AND_HIGHLIGHTS)
+            !gw.manager.shouldTryFirst(GatewayFeature.HIGHLIGHTS, hasSession, profileGatewayPolicy) &&
+            gw.manager.shouldTryAsFallback(GatewayFeature.HIGHLIGHTS, profileGatewayPolicy)
         ) {
-            val gwRes = gw.fetchHighlights(cleanUser)
+            val gwRes = gw.fetchHighlights(cleanUser, bypassCache = forceFresh)
             if (gwRes.status.isAuthoritative || gwRes.status == GatewayCallStatus.PARTIAL) {
-                AppLogger.i(TAG, "fetchUserHighlights(@$cleanUser) CloudGateway-Fallback OK (${gwRes.data.size} trays)")
+                AppLogger.i(TAG, "fetchUserHighlights(@$cleanUser) T5-CloudGateway-Fallback OK (${gwRes.data.size} trays, status=${gwRes.status})")
                 return HighlightTrayResult(gwRes.data, authoritative = gwRes.status.isAuthoritative)
             }
+            diag.add("T5_gwFallback:${gwRes.status.name}")
+        } else {
+            diag.add("T5_gwFallback:skip($gwDecision)")
         }
+        AppLogger.w(TAG, "fetchUserHighlights(@$cleanUser) yielded 0 trays [${diag.joinToString(" | ")}]")
         return HighlightTrayResult(list, authoritative = list.isNotEmpty())
     }
 
@@ -1994,7 +2130,9 @@ class InstagramEngine(
     fun fetchHighlightStories(
         highlightId: String,
         cookieString: String?,
-        username: String? = null
+        username: String? = null,
+        profileGatewayPolicy: String? = null,
+        forceFresh: Boolean = false
     ): List<InstagramHighlightItem> {
         val numericId = highlightId.removePrefix("highlight:").trim()
         if (numericId.isBlank()) return emptyList()
@@ -2002,15 +2140,18 @@ class InstagramEngine(
         val hasSession = !cookieString.isNullOrBlank()
         val cleanUser = username?.trim()?.trimStart('@')?.lowercase().orEmpty()
         val gw = relayGatewayClient
+        val gwDecision = gw?.manager?.explainDecision(GatewayFeature.HIGHLIGHTS, profileGatewayPolicy) ?: "no_gateway"
+        val diag = mutableListOf<String>()
 
-        AppLogger.i(TAG, "fetchHighlightStories($highlightId) start (hasSession=$hasSession)")
+        AppLogger.i(TAG, "fetchHighlightStories($highlightId, @$cleanUser) start (hasSession=$hasSession, gw=$gwDecision)")
 
-        if (gw != null && gw.manager.shouldTryFirst(GatewayFeature.STORIES_AND_HIGHLIGHTS, hasSession)) {
-            val gwRes = gw.fetchHighlightStories(reelKey)
+        if (gw != null && gw.manager.shouldTryFirst(GatewayFeature.HIGHLIGHTS, hasSession, profileGatewayPolicy)) {
+            val gwRes = gw.fetchHighlightStories(reelKey, bypassCache = forceFresh)
             if (gwRes.status.hasUsableData || gwRes.status == GatewayCallStatus.EMPTY) {
-                AppLogger.i(TAG, "fetchHighlightStories($highlightId) CloudGateway OK (${gwRes.data.size} items, status=${gwRes.status})")
+                AppLogger.i(TAG, "fetchHighlightStories($highlightId) T0-CloudGateway OK (${gwRes.data.size} items, status=${gwRes.status})")
                 return gwRes.data
             }
+            diag.add("T0_gw:${gwRes.status.name}")
         }
 
         // Tier 1: Mobile Private API (i.instagram.com) + Web v1 REST reels_media
@@ -2151,55 +2292,71 @@ class InstagramEngine(
             }
         }
 
-        // Tier 3: Legacy GraphQL query_hash fallback
-        if (System.currentTimeMillis() < highlightsGraphqlDeadUntilMs) return emptyList()
-        val encodedId = URLEncoder.encode("[\"$reelKey\"]", "UTF-8")
-        val url = "https://www.instagram.com/graphql/query/?query_hash=452461bc5c9e67e8280862c4335b390c&variables=%7B%22highlight_reel_ids%22%3A$encodedId%7D"
-        val requestBuilder = Request.Builder()
-            .url(url)
-            .header("User-Agent", DESKTOP_CHROME_UA)
-            .header("X-IG-App-ID", APP_ID)
-            .header("Referer", "https://www.instagram.com/")
-            .header("Accept", "*/*")
-
-        if (hasSession) {
-            requestBuilder.header("Cookie", cookieString!!)
-            extractCsrfToken(cookieString)?.let { requestBuilder.header("X-CSRFToken", it) }
-        }
-
+        // Tier 3: Legacy GraphQL query_hash fallback (never returns early so CloudGateway-Fallback always gets a turn)
         val list = mutableListOf<InstagramHighlightItem>()
-        try {
-            clientWithRedirects.newCall(requestBuilder.build()).execute().use { response ->
-                if (response.isSuccessful) {
-                    val body = response.body?.string()?.trimStart() ?: return emptyList()
-                    if (!body.startsWith("{")) {
-                        highlightsGraphqlDeadUntilMs = System.currentTimeMillis() + 12L * 60L * 60L * 1000L
-                        AppLogger.d(TAG, "Highlight stories legacy GraphQL returned HTML (len=${body.length}); cooling down for 12h")
-                        return emptyList()
-                    }
-                    val root = gson.fromJson(body, JsonObject::class.java) ?: return emptyList()
-                    val reelsMedia = root.getAsJsonObject("data")?.getAsJsonArray("reels_media") ?: return emptyList()
-                    for (reel in reelsMedia) {
-                        val items = reel.asJsonObject?.getAsJsonArray("items") ?: continue
-                        for (item in items) {
-                            val obj = item.asJsonObject ?: continue
-                            parseSingleStoryNode(obj, highlightId)?.let { list.add(it) }
+        if (System.currentTimeMillis() >= highlightsGraphqlDeadUntilMs) {
+            val encodedId = URLEncoder.encode("[\"$reelKey\"]", "UTF-8")
+            val url = "https://www.instagram.com/graphql/query/?query_hash=452461bc5c9e67e8280862c4335b390c&variables=%7B%22highlight_reel_ids%22%3A$encodedId%7D"
+            val requestBuilder = Request.Builder()
+                .url(url)
+                .header("User-Agent", DESKTOP_CHROME_UA)
+                .header("X-IG-App-ID", APP_ID)
+                .header("Referer", "https://www.instagram.com/")
+                .header("Accept", "*/*")
+
+            if (hasSession) {
+                requestBuilder.header("Cookie", cookieString!!)
+                extractCsrfToken(cookieString)?.let { requestBuilder.header("X-CSRFToken", it) }
+            }
+
+            try {
+                clientWithRedirects.newCall(requestBuilder.build()).execute().use { response ->
+                    if (response.isSuccessful) {
+                        val body = response.body?.string()?.trimStart().orEmpty()
+                        if (!body.startsWith("{")) {
+                            highlightsGraphqlDeadUntilMs = System.currentTimeMillis() + 12L * 60L * 60L * 1000L
+                            diag.add("T3_gql:html")
+                            AppLogger.d(TAG, "Highlight stories legacy GraphQL returned HTML (len=${body.length}); cooling down for 12h")
+                        } else {
+                            val root = gson.fromJson(body, JsonObject::class.java)
+                            val reelsMedia = root?.getAsJsonObject("data")?.getAsJsonArray("reels_media")
+                            reelsMedia?.forEach { reel ->
+                                val items = reel.asJsonObject?.getAsJsonArray("items") ?: return@forEach
+                                for (item in items) {
+                                    val obj = item.asJsonObject ?: continue
+                                    parseSingleStoryNode(obj, highlightId)?.let { list.add(it) }
+                                }
+                            }
+                            if (list.isEmpty()) diag.add("T3_gql:empty")
                         }
+                    } else {
+                        diag.add("T3_gql:http${response.code}")
                     }
                 }
+            } catch (e: Exception) {
+                diag.add("T3_gql:err(${e.javaClass.simpleName})")
+                AppLogger.w(TAG, "Highlight stories GraphQL query failed for $highlightId: ${e.message}")
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Highlight stories GraphQL query failed for $highlightId: ${e.message}")
+        } else {
+            diag.add("T3_gql:cooldown")
         }
+
+        // Tier 4: Cloud API Gateway Fallback (ALWAYS reachable even when Legacy GraphQL is dead/cooled down!)
         if (list.isEmpty() && gw != null &&
-            !gw.manager.shouldTryFirst(GatewayFeature.STORIES_AND_HIGHLIGHTS, hasSession) &&
-            gw.manager.shouldTryAsFallback(GatewayFeature.STORIES_AND_HIGHLIGHTS)
+            !gw.manager.shouldTryFirst(GatewayFeature.HIGHLIGHTS, hasSession, profileGatewayPolicy) &&
+            gw.manager.shouldTryAsFallback(GatewayFeature.HIGHLIGHTS, profileGatewayPolicy)
         ) {
-            val gwRes = gw.fetchHighlightStories(reelKey)
+            val gwRes = gw.fetchHighlightStories(reelKey, bypassCache = forceFresh)
             if (gwRes.status.hasUsableData) {
-                AppLogger.i(TAG, "fetchHighlightStories($highlightId) CloudGateway-Fallback OK (${gwRes.data.size} items)")
+                AppLogger.i(TAG, "fetchHighlightStories($highlightId) T4-CloudGateway-Fallback OK (${gwRes.data.size} items)")
                 return gwRes.data
             }
+            diag.add("T4_gwFallback:${gwRes.status.name}")
+        } else if (list.isEmpty()) {
+            diag.add("T4_gwFallback:skip($gwDecision)")
+        }
+        if (list.isEmpty()) {
+            AppLogger.w(TAG, "fetchHighlightStories($highlightId, @$cleanUser) yielded 0 items [${diag.joinToString(" | ")}]")
         }
         return list
     }
@@ -2339,16 +2496,23 @@ class InstagramEngine(
         val cdnUrl = if (isVideo && !vidUrl.isNullOrBlank()) vidUrl else (imgUrl ?: "")
         if (cdnUrl.isBlank()) return null
 
-        val takenAtSec = obj.get("taken_at")?.takeIf { !it.isJsonNull }?.asLong
-            ?: obj.get("taken_at_timestamp")?.takeIf { !it.isJsonNull }?.asLong
-            ?: (System.currentTimeMillis() / 1000L)
+        val takenAtMs = TimestampNormalizer.extractTimestampMillis(
+            obj,
+            "taken_at",
+            "takenAt",
+            "taken_at_timestamp",
+            "created_at",
+            "createdAt",
+            "device_timestamp",
+            fallbackMs = System.currentTimeMillis()
+        )
 
         return InstagramHighlightItem(
             id = id,
             highlightId = highlightId,
             mediaType = if (isVideo) "video" else "image",
             mediaUrl = cdnUrl,
-            takenAt = takenAtSec * 1000L
+            takenAt = takenAtMs
         )
     }
 
@@ -2361,7 +2525,9 @@ class InstagramEngine(
     fun fetchActiveUserStoriesDetailed(
         userId: String?,
         username: String,
-        cookieString: String?
+        cookieString: String?,
+        profileGatewayPolicy: String? = null,
+        forceFresh: Boolean = false
     ): StoryFeedResult {
         val cleanUser = username.trim().trimStart('@').lowercase()
         val virtualHighlightId = "active_story:$cleanUser"
@@ -2380,22 +2546,28 @@ class InstagramEngine(
         }
 
         val gw = relayGatewayClient
-        AppLogger.i(TAG, "fetchActiveUserStories(@$cleanUser, uid=$resolvedUserId) start (hasSession=$hasSession)")
+        val gwDecision = gw?.manager?.explainDecision(GatewayFeature.STORIES, profileGatewayPolicy) ?: "no_gateway"
+        AppLogger.i(TAG, "fetchActiveUserStories(@$cleanUser, uid=$resolvedUserId) start (hasSession=$hasSession, gw=$gwDecision)")
 
-        // Tier 0: Cloud API Gateway (enables reliable sessionless active story notifications)
-        if (gw != null && gw.manager.shouldTryFirst(GatewayFeature.STORIES_AND_HIGHLIGHTS, hasSession)) {
-            val gwRes = gw.fetchStories(cleanUser)
+        // Tier 0: Cloud API Gateway (ONLY when effective mode is PRIORITY)
+        if (gw != null && gw.manager.shouldTryFirst(GatewayFeature.STORIES, hasSession, profileGatewayPolicy)) {
+            val gwRes = gw.fetchStories(cleanUser, bypassCache = forceFresh)
             if (gwRes.status.isAuthoritative || gwRes.status == GatewayCallStatus.PARTIAL) {
+                val nowMsFallback = System.currentTimeMillis()
                 val mapped = gwRes.data.map { item ->
+                    val normalizedMs = TimestampNormalizer.toEpochMillis(
+                        item.takenAtMs.takeIf { it > 0L } ?: item.takenAtSec,
+                        fallbackMs = nowMsFallback
+                    )
                     InstagramHighlightItem(
                         id = item.id,
                         highlightId = virtualHighlightId,
                         mediaType = item.mediaType,
                         mediaUrl = item.mediaUrl,
-                        takenAt = item.takenAtSec
+                        takenAt = normalizedMs
                     )
                 }
-                AppLogger.i(TAG, "fetchActiveUserStories(@$cleanUser) CloudGateway OK (${mapped.size} items, status=${gwRes.status})")
+                AppLogger.i(TAG, "fetchActiveUserStories(@$cleanUser) T0-CloudGateway OK (${mapped.size} items, status=${gwRes.status})")
                 return StoryFeedResult(mapped, authoritative = gwRes.status.isAuthoritative)
             }
         }
@@ -2574,26 +2746,31 @@ class InstagramEngine(
                     }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "GraphQL active stories fallback failed for @$cleanUser: ${e.message}")
+                AppLogger.w(TAG, "GraphQL active stories fallback failed for @$cleanUser: ${e.message}")
             }
         }
 
         if (gw != null &&
-            !gw.manager.shouldTryFirst(GatewayFeature.STORIES_AND_HIGHLIGHTS, hasSession) &&
-            gw.manager.shouldTryAsFallback(GatewayFeature.STORIES_AND_HIGHLIGHTS)
+            !gw.manager.shouldTryFirst(GatewayFeature.STORIES, hasSession, profileGatewayPolicy) &&
+            gw.manager.shouldTryAsFallback(GatewayFeature.STORIES, profileGatewayPolicy)
         ) {
-            val gwRes = gw.fetchStories(cleanUser)
+            val gwRes = gw.fetchStories(cleanUser, bypassCache = forceFresh)
             if (gwRes.status.isAuthoritative || gwRes.status == GatewayCallStatus.PARTIAL) {
+                val nowMsFallback = System.currentTimeMillis()
                 val mapped = gwRes.data.map { item ->
+                    val normalizedMs = TimestampNormalizer.toEpochMillis(
+                        item.takenAtMs.takeIf { it > 0L } ?: item.takenAtSec,
+                        fallbackMs = nowMsFallback
+                    )
                     InstagramHighlightItem(
                         id = item.id,
                         highlightId = virtualHighlightId,
                         mediaType = item.mediaType,
                         mediaUrl = item.mediaUrl,
-                        takenAt = item.takenAtSec
+                        takenAt = normalizedMs
                     )
                 }
-                AppLogger.i(TAG, "fetchActiveUserStories(@$cleanUser) CloudGateway-Fallback OK (${mapped.size} items, status=${gwRes.status})")
+                AppLogger.i(TAG, "fetchActiveUserStories(@$cleanUser) T5-CloudGateway-Fallback OK (${mapped.size} items, status=${gwRes.status})")
                 return StoryFeedResult(mapped, authoritative = gwRes.status.isAuthoritative)
             }
         }
@@ -2627,7 +2804,7 @@ class InstagramEngine(
                     return PostFetchResult.Success(ssrPosts)
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Zero-login Desktop SSR post extraction failed for @$cleanUser: ${e.message}")
+                AppLogger.w(TAG, "Zero-login Desktop SSR post extraction failed for @$cleanUser: ${e.message}")
             }
         }
 
@@ -2718,7 +2895,7 @@ class InstagramEngine(
                     }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Web profile info posts query failed: ${e.message}")
+                AppLogger.w(TAG, "Web profile info posts query failed: ${e.message}")
             }
         }
 
@@ -2787,7 +2964,7 @@ class InstagramEngine(
                     }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "v1 feed/user/username failed for @$cleanUser: ${e.message}")
+                AppLogger.w(TAG, "v1 feed/user/username failed for @$cleanUser: ${e.message}")
             }
         }
 
@@ -2859,7 +3036,7 @@ class InstagramEngine(
                     }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "GraphQL timeline posts query failed: ${e.message}")
+                AppLogger.w(TAG, "GraphQL timeline posts query failed: ${e.message}")
             }
         }
 
@@ -2888,7 +3065,7 @@ class InstagramEngine(
                     }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "HTML post parsing fallback failed: ${e.message}")
+                AppLogger.w(TAG, "HTML post parsing fallback failed: ${e.message}")
             }
         }
 
@@ -3615,7 +3792,7 @@ class InstagramEngine(
                 }
                 if (caption.isNotBlank() || !videoUrl.isNullOrBlank()) break
             } catch (e: Exception) {
-                Log.w(TAG, "Embed fetch failed for ${post.shortcode}: ${e.message}")
+                AppLogger.w(TAG, "Embed fetch failed for ${post.shortcode}: ${e.message}")
             }
         }
 
@@ -3649,7 +3826,7 @@ class InstagramEngine(
                     if (caption.isNotBlank() && displayUrl.isNotBlank() && !displayUrl.contains("/media/?size=")) break
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "OEmbed fallback failed for ${post.shortcode}: ${e.message}")
+                AppLogger.w(TAG, "OEmbed fallback failed for ${post.shortcode}: ${e.message}")
             }
         }
 
@@ -3729,6 +3906,7 @@ class InstagramEngine(
         expectedTotal: Long = 0L,
         isPrivate: Boolean = false,
         pageDelayMs: Long = 250L,
+        profileGatewayPolicy: String? = null,
         onPageDiscovered: suspend (List<InstagramPostItem>, Int) -> Unit = { _, _ -> }
     ): PostFetchResult {
         val cleanUser = username.trim().trimStart('@').lowercase()
@@ -3778,15 +3956,16 @@ class InstagramEngine(
         }
 
         val gw = relayGatewayClient
-        AppLogger.i(TAG, "fetchAllPostsPaginated(@$cleanUser) start: targetLimit=$targetLimit expected=$expectedTotal hasSession=$hasRealSession")
+        val gwDecision = gw?.manager?.explainDecision(GatewayFeature.POSTS, profileGatewayPolicy) ?: "no_gateway"
+        AppLogger.i(TAG, "fetchAllPostsPaginated(@$cleanUser) start: targetLimit=$targetLimit expected=$expectedTotal hasSession=$hasRealSession gw=$gwDecision")
 
-        // Stage 0: Cloud API Gateway posts + reels (when PRIORITY or sessionless FALLBACK)
-        if (!isPrivate && gw != null && gw.manager.shouldTryFirst(GatewayFeature.PROFILES_AND_MEDIA, hasRealSession)) {
+        // Stage 0: Cloud API Gateway posts (ONLY when PRIORITY mode & POSTS feature enabled; avoids extra /reels credit burn unless /posts empty)
+        if (!isPrivate && gw != null && gw.manager.shouldTryFirst(GatewayFeature.POSTS, hasRealSession, profileGatewayPolicy)) {
             val postsRes = gw.fetchPosts(cleanUser)
             if (postsRes.status.hasUsableData) {
                 emitNew(postsRes.data)
             }
-            if (allByCode.size < targetLimit) {
+            if (allByCode.isEmpty() && postsRes.status != GatewayCallStatus.RATE_LIMITED && postsRes.status != GatewayCallStatus.AUTH_ERROR) {
                 val reelsRes = gw.fetchReels(cleanUser)
                 if (reelsRes.status.hasUsableData) {
                     emitNew(reelsRes.data)
@@ -3794,7 +3973,7 @@ class InstagramEngine(
             }
             if (allByCode.isNotEmpty() || postsRes.status == GatewayCallStatus.EMPTY) {
                 val complete = !postsRes.hasNextPage && !truncatedByLimit && (maxPosts == 0)
-                AppLogger.i(TAG, "fetchAllPostsPaginated(@$cleanUser) CloudGateway OK (${allByCode.size} items, complete=$complete)")
+                AppLogger.i(TAG, "fetchAllPostsPaginated(@$cleanUser) T0-CloudGateway OK (${allByCode.size} items, complete=$complete)")
                 return PostFetchResult.Success(allByCode.values.toList(), isCompleteFeed = complete)
             }
         }
@@ -3986,15 +4165,15 @@ class InstagramEngine(
 
         // Stage 4: Fallback to Cloud API Gateway or single-page fetchRecentPostsDetailed if still empty
         if (allByCode.isEmpty() && !isPrivate && gw != null &&
-            !gw.manager.shouldTryFirst(GatewayFeature.PROFILES_AND_MEDIA, hasRealSession) &&
-            gw.manager.shouldTryAsFallback(GatewayFeature.PROFILES_AND_MEDIA)
+            !gw.manager.shouldTryFirst(GatewayFeature.POSTS, hasRealSession, profileGatewayPolicy) &&
+            gw.manager.shouldTryAsFallback(GatewayFeature.POSTS, profileGatewayPolicy)
         ) {
             val postsRes = gw.fetchPosts(cleanUser)
             if (postsRes.status.hasUsableData) {
                 emitNew(postsRes.data)
             }
             if (allByCode.isNotEmpty()) {
-                AppLogger.i(TAG, "fetchAllPostsPaginated(@$cleanUser) CloudGateway-Fallback OK (${allByCode.size} items)")
+                AppLogger.i(TAG, "fetchAllPostsPaginated(@$cleanUser) Stage4-CloudGateway-Fallback OK (${allByCode.size} items)")
                 return PostFetchResult.Success(allByCode.values.toList(), isCompleteFeed = !postsRes.hasNextPage)
             }
         }
@@ -4300,6 +4479,7 @@ class InstagramEngine(
         maxComments: Int = 500,
         reportedTotalCount: Int = 0,
         pageDelayMs: Long = 280L,
+        profileGatewayPolicy: String? = null,
         onBatchDiscovered: suspend (List<InstagramCommentItem>, Int) -> Unit = { _, _ -> }
     ): CommentFetchResult {
         val cleanCode = shortcode.trim().substringBefore('/').substringBefore('?')
@@ -4373,8 +4553,8 @@ class InstagramEngine(
         val gw = relayGatewayClient
         AppLogger.i(TAG, "fetchPostComments($cleanCode, mediaId=$mediaId) start (hasSession=$hasSession, hasGuest=${!guestCookies.isNullOrBlank()}, hasLsd=${!guestLsd.isNullOrBlank()}, max=$maxComments)")
 
-        // Tier 0: Cloud API Gateway comments (enables reliable sessionless comment tracking & alerts)
-        if (gw != null && gw.manager.shouldTryFirst(GatewayFeature.COMMENTS, hasSession)) {
+        // Tier 0: Cloud API Gateway comments (ONLY when effective mode is PRIORITY & COMMENTS feature enabled)
+        if (gw != null && gw.manager.shouldTryFirst(GatewayFeature.COMMENTS, hasSession, profileGatewayPolicy)) {
             val gwRes = gw.fetchComments(cleanCode)
             if (gwRes.status.hasUsableData || gwRes.status == GatewayCallStatus.EMPTY) {
                 source = "cloud_gateway"
@@ -4931,8 +5111,8 @@ class InstagramEngine(
 
         // Tier 5: Cloud API Gateway fallback when direct tiers yielded 0 comments
         if (byId.isEmpty() && gw != null &&
-            !gw.manager.shouldTryFirst(GatewayFeature.COMMENTS, hasSession) &&
-            gw.manager.shouldTryAsFallback(GatewayFeature.COMMENTS)
+            !gw.manager.shouldTryFirst(GatewayFeature.COMMENTS, hasSession, profileGatewayPolicy) &&
+            gw.manager.shouldTryAsFallback(GatewayFeature.COMMENTS, profileGatewayPolicy)
         ) {
             val gwRes = gw.fetchComments(cleanCode)
             if (gwRes.status.hasUsableData || gwRes.status == GatewayCallStatus.EMPTY) {
@@ -5583,6 +5763,41 @@ class InstagramEngine(
         private const val WEBVIEW_MOBILE_UA = "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.200 Mobile Safari/537.36"
         private const val IG_ANDROID_APP_UA = "Instagram 350.0.0.0.0 Android (34/14; 420dpi; 1080x2400; Google; Pixel 8; shiba; zuma; en_US; 634000000)"
         private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        private val USERNAME_REGEX = Regex("^[a-zA-Z0-9._]{1,30}$")
+
+        fun isValidInstagramUsername(raw: String?): Boolean {
+            val clean = raw?.trim()?.trimStart('@').orEmpty()
+            if (clean.isEmpty() || clean.length > 30) return false
+            if (clean.startsWith('.') || clean.endsWith('.') || clean.contains("..")) return false
+            return USERNAME_REGEX.matches(clean)
+        }
+
+        fun isPlausibleProfileSnapshot(snap: InstagramProfileSnapshot?): Boolean {
+            if (snap == null) return false
+            if (!isValidInstagramUsername(snap.username)) return false
+            val hasId = !snap.instagramId.isNullOrBlank() && snap.instagramId.all(Char::isDigit)
+            val hasAvatar = !snap.profilePicUrl.isNullOrBlank()
+            val hasCounts = snap.followersCount > 0L || snap.followingCount > 0L || snap.mediaCount > 0L
+            val trimmedName = snap.fullName.trim()
+            val isGenericPlaceholderName = trimmedName.equals("Instagram", ignoreCase = true) ||
+                trimmedName.equals("Login • Instagram", ignoreCase = true) ||
+                trimmedName.equals("Page Not Found • Instagram", ignoreCase = true) ||
+                trimmedName.equals("Page not found", ignoreCase = true)
+            val hasText = (trimmedName.isNotEmpty() && !isGenericPlaceholderName) || snap.biography.isNotBlank()
+            return hasId || hasAvatar || hasCounts || hasText
+        }
+
+        internal fun isHtmlNotFoundPage(html: String): Boolean {
+            if (html.isBlank()) return false
+            return html.contains("Sorry, this page isn't available", ignoreCase = true) ||
+                html.contains("Sorry, this page isn&#039;t available", ignoreCase = true) ||
+                html.contains("The link you followed may be broken", ignoreCase = true) ||
+                html.contains("Page Not Found &bull; Instagram", ignoreCase = true) ||
+                html.contains("Page Not Found • Instagram", ignoreCase = true) ||
+                html.contains("\"httpErrorCode\":404", ignoreCase = true) ||
+                html.contains("Profile isn't available", ignoreCase = true) ||
+                html.contains("Profile isn&#039;t available", ignoreCase = true)
+        }
 
         fun computeCommentMediaDedupKey(gifId: String?, mediaUrl: String?): String? {
             val cleanGid = gifId?.trim()?.replace(Regex("[^A-Za-z0-9_-]"), "").orEmpty()

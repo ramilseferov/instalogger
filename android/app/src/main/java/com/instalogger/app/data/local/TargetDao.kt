@@ -8,6 +8,9 @@ interface TargetDao {
     @Query("SELECT * FROM targets ORDER BY createdAt DESC")
     fun getAllTargets(): Flow<List<TargetEntity>>
 
+    @Query("SELECT * FROM targets ORDER BY createdAt DESC")
+    suspend fun getAllTargetsList(): List<TargetEntity>
+
     @Query("SELECT * FROM targets WHERE isActive = 1")
     suspend fun getActiveTargets(): List<TargetEntity>
 
@@ -26,8 +29,43 @@ interface TargetDao {
     @Query("UPDATE targets SET isTurbo = :isTurbo WHERE LOWER(username) = LOWER(:username)")
     suspend fun updateTurbo(username: String, isTurbo: Boolean)
 
+    @Query(
+        """
+        UPDATE targets
+        SET isActive = :isActive,
+            isTurbo = :isTurbo,
+            checkIntervalSeconds = :checkIntervalSeconds,
+            apiGatewayPolicy = :apiGatewayPolicy,
+            syncStories = :syncStories,
+            syncHighlights = :syncHighlights,
+            syncPosts = :syncPosts,
+            syncReposts = :syncReposts,
+            syncAudience = :syncAudience,
+            storiesCheckIntervalMinutes = :storiesCheckIntervalMinutes,
+            postsCheckIntervalMinutes = :postsCheckIntervalMinutes
+        WHERE LOWER(username) = LOWER(:username)
+        """
+    )
+    suspend fun updateMonitoringConfig(
+        username: String,
+        isActive: Boolean,
+        isTurbo: Boolean,
+        checkIntervalSeconds: Long,
+        apiGatewayPolicy: String,
+        syncStories: Boolean,
+        syncHighlights: Boolean,
+        syncPosts: Boolean,
+        syncReposts: Boolean,
+        syncAudience: Boolean,
+        storiesCheckIntervalMinutes: Int,
+        postsCheckIntervalMinutes: Int
+    )
+
     @Query("UPDATE targets SET lastCheckedAt = :timestamp WHERE LOWER(username) = LOWER(:username)")
     suspend fun updateLastChecked(username: String, timestamp: Long)
+
+    @Query("UPDATE targets SET latestStoryAt = :latestStoryAt WHERE LOWER(username) = LOWER(:username)")
+    suspend fun updateLatestStoryAt(username: String, latestStoryAt: Long)
 
     @Query(
         """

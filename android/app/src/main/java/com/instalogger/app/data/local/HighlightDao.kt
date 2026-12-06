@@ -8,10 +8,10 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface HighlightDao {
-    @Query("SELECT * FROM highlights WHERE username = :username ORDER BY isVanished ASC, archivedAt DESC")
+    @Query("SELECT * FROM highlights WHERE LOWER(username) = LOWER(:username) ORDER BY isVanished ASC, archivedAt DESC")
     fun getHighlightsForUser(username: String): Flow<List<HighlightEntity>>
 
-    @Query("SELECT * FROM highlights WHERE username = :username ORDER BY isVanished ASC, archivedAt DESC")
+    @Query("SELECT * FROM highlights WHERE LOWER(username) = LOWER(:username) ORDER BY isVanished ASC, archivedAt DESC")
     suspend fun getHighlightsListForUser(username: String): List<HighlightEntity>
 
     @Query("SELECT * FROM highlight_media WHERE highlightId = :highlightId ORDER BY takenAt ASC")
@@ -20,16 +20,16 @@ interface HighlightDao {
     @Query("SELECT * FROM highlight_media WHERE highlightId = :highlightId ORDER BY takenAt ASC")
     suspend fun getMediaListForHighlight(highlightId: String): List<HighlightMediaEntity>
 
-    @Query("SELECT * FROM highlight_media WHERE highlightId = 'active_story:' || :username ORDER BY takenAt DESC")
+    @Query("SELECT * FROM highlight_media WHERE LOWER(highlightId) = 'active_story:' || LOWER(:username) ORDER BY takenAt DESC")
     fun getArchivedStoriesForUser(username: String): Flow<List<HighlightMediaEntity>>
 
-    @Query("SELECT * FROM highlight_media WHERE highlightId = 'active_story:' || :username ORDER BY takenAt DESC")
+    @Query("SELECT * FROM highlight_media WHERE LOWER(highlightId) = 'active_story:' || LOWER(:username) ORDER BY takenAt DESC")
     suspend fun getArchivedStoriesListForUser(username: String): List<HighlightMediaEntity>
 
-    @Query("SELECT * FROM highlight_media WHERE username = :username AND highlightId NOT LIKE 'active_story:%' ORDER BY takenAt DESC")
+    @Query("SELECT * FROM highlight_media WHERE LOWER(username) = LOWER(:username) AND LOWER(highlightId) NOT LIKE 'active_story:%' ORDER BY takenAt DESC")
     fun getAllHighlightMediaForUser(username: String): Flow<List<HighlightMediaEntity>>
 
-    @Query("SELECT * FROM highlight_media WHERE username = :username AND highlightId NOT LIKE 'active_story:%' ORDER BY takenAt DESC")
+    @Query("SELECT * FROM highlight_media WHERE LOWER(username) = LOWER(:username) AND LOWER(highlightId) NOT LIKE 'active_story:%' ORDER BY takenAt DESC")
     suspend fun getAllHighlightMediaListForUser(username: String): List<HighlightMediaEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

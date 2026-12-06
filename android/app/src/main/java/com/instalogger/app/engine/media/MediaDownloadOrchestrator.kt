@@ -238,6 +238,53 @@ class MediaDownloadOrchestrator(
         return missing.size
     }
 
+    /**
+     * Resumes any unarchived/pending/failed active story or highlight media rows in Room DB
+     * for [username] whose encrypted Vault file is missing or incomplete.
+     */
+    suspend fun enqueuePendingHighlightsForUser(username: String, userInitiated: Boolean = false): Int {
+        if (!userInitiated && isAutoQueueSuppressed()) {
+            AppLogger.d(TAG, "enqueuePendingHighlightsForUser(@$username) skipped: auto-queue suppressed (paused=${_isQueuePaused.value})")
+            return 0
+        }
+        val cleanUser = username.trim().trimStart('@').lowercase()
+        val highlights = database.highlightDao().getHighlightsListForUser(cleanUser)
+        val titleById = highlights.associate { it.id to it.title }
+        val allMedia = database.highlightDao().getAllHighlightMediaListForUser(cleanUser) +
+            database.highlightDao().getArchivedStoriesListForUser(cleanUser)
+        val missing = allMedia.filter { item ->
+            if (item.isVanished) return@filter false
+            if (!userInitiated) {
+                if (userCancelledPostIds.contains(item.id) || pausedPostIds.contains(item.id)) return@filter false
+                if (item.downloadStatus == "paused" || item.downloadStatus == "cancelled") return@filter false
+            }
+            val fileOk = !item.localPath.startsWith("http") &&
+                File(item.localPath).exists() &&
+                File(item.localPath).length() > 0L
+            !fileOk || item.downloadStatus != "complete"
+        }
+        if (missing.isEmpty()) return 0
+        var totalQueued = 0
+        missing.groupBy { it.highlightId }.forEach { (hlId, items) ->
+            val title = if (hlId.startsWith("active_story:")) null else titleById[hlId]
+            totalQueued += enqueueHighlightMediaBatch(
+                items = items,
+                highlightTitle = title,
+                userInitiated = userInitiated
+            )
+        }
+        AppLogger.i(TAG, "enqueuePendingHighlightsForUser(@$cleanUser): missing=${missing.size}, queued=$totalQueued (userInitiated=$userInitiated)")
+        return totalQueued
+    }
+
+    private fun resolveExtraGatewayHost(): String? {
+        return runCatching {
+            val baseUrl = (appContext as? com.instalogger.app.InstaLoggerApp)
+                ?.relayGatewayManager?.state?.value?.baseUrl ?: return@runCatching null
+            java.net.URI(baseUrl).host
+        }.getOrNull()
+    }
+
     fun getPostState(postId: String): PostDownloadState {
         return _downloadStates.value[postId] ?: PostDownloadState.Idle
     }
@@ -425,7 +472,12 @@ class MediaDownloadOrchestrator(
             File(item.localPath).length() > 0L
         if (alreadyArchived) return
 
-        if (!MediaUrlGuard.isAllowedMediaUrl(item.mediaUrl)) return
+        val extraHost = resolveExtraGatewayHost()
+        if (!MediaUrlGuard.isAllowedMediaUrl(item.mediaUrl, extraAllowedHost = extraHost)) {
+            val host = runCatching { java.net.URI(item.mediaUrl).host }.getOrNull() ?: "invalid"
+            AppLogger.w(TAG, "Highlight/Story media REJECTED by MediaUrlGuard ($category, @${item.username}, id=$itemId, host=$host)")
+            return
+        }
 
         if (activeJobs[itemId]?.isActive == true) {
             if (!forceRedownload) return
@@ -514,6 +566,7 @@ class MediaDownloadOrchestrator(
                         return@withDynamicSlot
                     }
                     if (downloadedBytes <= 0L) {
+                        AppLogger.w(TAG, "Highlight/Story download FAILED ($category, @$cleanUser, id=$itemId): empty response (0 bytes)")
                         database.highlightDao().updateDownloadStatusIfIncomplete(itemId, "failed")
                         updateState(itemId, PostDownloadState.Failed("Media download returned empty response"), expectedGen = myGen)
                         onArchiveStageChanged?.invoke(
@@ -530,6 +583,7 @@ class MediaDownloadOrchestrator(
                     updateState(itemId, PostDownloadState.Encrypting, expectedGen = myGen)
                     val valid = MediaFileValidator.validateAndHash(tempMedia)
                     if (valid == null) {
+                        AppLogger.w(TAG, "Highlight/Story validation FAILED ($category, @$cleanUser, id=$itemId, bytes=$downloadedBytes): invalid media signature")
                         database.highlightDao().updateDownloadStatusIfIncomplete(itemId, "failed")
                         updateState(itemId, PostDownloadState.Failed("Media integrity validation failed"), expectedGen = myGen)
                         onArchiveStageChanged?.invoke(
@@ -557,6 +611,7 @@ class MediaDownloadOrchestrator(
                         mediaType = resolvedType,
                         downloadStatus = "complete"
                     )
+                    AppLogger.i(TAG, "Highlight/Story archived ($category, @$cleanUser, id=$itemId, type=$resolvedType, size=${encFile.length()}B)")
                     highlightSpecs[itemId] = item.copy(
                         localPath = encFile.absolutePath,
                         fileSize = encFile.length(),
@@ -630,19 +685,38 @@ class MediaDownloadOrchestrator(
         highlightTitle: String? = null,
         userInitiated: Boolean = false
     ): Int {
-        if (!userInitiated && isAutoQueueSuppressed()) return 0
+        if (!userInitiated && isAutoQueueSuppressed()) {
+            AppLogger.w(TAG, "enqueueHighlightMediaBatch skipped (${items.size} items, title=${highlightTitle ?: "stories"}): auto-queue suppressed (paused=${_isQueuePaused.value})")
+            return 0
+        }
+        val extraHost = resolveExtraGatewayHost()
         var queued = 0
+        var skippedArchived = 0
+        var skippedUrl = 0
+        var skippedPaused = 0
         for (item in items) {
             if (!userInitiated && isAutoQueueSuppressed()) break
             if (!userInitiated) {
-                if (userCancelledPostIds.contains(item.id) || pausedPostIds.contains(item.id)) continue
-                if (item.downloadStatus == "paused" || item.downloadStatus == "cancelled") continue
+                if (userCancelledPostIds.contains(item.id) || pausedPostIds.contains(item.id) ||
+                    item.downloadStatus == "paused" || item.downloadStatus == "cancelled"
+                ) {
+                    skippedPaused++
+                    continue
+                }
             }
             val alreadyArchived = !item.localPath.startsWith("http") &&
                 File(item.localPath).exists() &&
                 File(item.localPath).length() > 0L
-            if (alreadyArchived) continue
-            if (!MediaUrlGuard.isAllowedMediaUrl(item.mediaUrl)) continue
+            if (alreadyArchived) {
+                skippedArchived++
+                continue
+            }
+            if (!MediaUrlGuard.isAllowedMediaUrl(item.mediaUrl, extraAllowedHost = extraHost)) {
+                skippedUrl++
+                val host = runCatching { java.net.URI(item.mediaUrl).host }.getOrNull() ?: "invalid"
+                AppLogger.w(TAG, "Highlight/Story batch URL rejected (id=${item.id}, host=$host)")
+                continue
+            }
             enqueueHighlightMedia(
                 item = item,
                 highlightTitle = highlightTitle,
@@ -650,6 +724,9 @@ class MediaDownloadOrchestrator(
                 forceRedownload = false
             )
             queued++
+        }
+        if (items.isNotEmpty()) {
+            AppLogger.i(TAG, "enqueueHighlightMediaBatch(title=${highlightTitle ?: "stories"}): total=${items.size}, queued=$queued, alreadyArchived=$skippedArchived, skippedPaused=$skippedPaused, rejectedUrl=$skippedUrl")
         }
         return queued
     }

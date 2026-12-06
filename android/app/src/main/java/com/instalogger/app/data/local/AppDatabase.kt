@@ -25,7 +25,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CommentTrackerEntity::class,
         CommentMediaAssetEntity::class
     ],
-    version = 17,
+    version = 18,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -334,6 +334,49 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_17_18 = object : Migration(17, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE targets ADD COLUMN apiGatewayPolicy TEXT NOT NULL DEFAULT 'GLOBAL'")
+                db.execSQL("ALTER TABLE targets ADD COLUMN syncStories INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE targets ADD COLUMN syncHighlights INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE targets ADD COLUMN syncPosts INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE targets ADD COLUMN syncReposts INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE targets ADD COLUMN syncAudience INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE targets ADD COLUMN storiesCheckIntervalMinutes INTEGER NOT NULL DEFAULT 15")
+                db.execSQL("ALTER TABLE targets ADD COLUMN postsCheckIntervalMinutes INTEGER NOT NULL DEFAULT 30")
+
+                // Repair any existing highlight/story/post timestamps accidentally stored in Unix seconds (1970-01-21 bug)
+                db.execSQL(
+                    """
+                    UPDATE highlight_media
+                    SET takenAt = takenAt * 1000
+                    WHERE takenAt >= 946684800 AND takenAt < 100000000000
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    UPDATE highlight_media
+                    SET takenAt = archivedAt
+                    WHERE (takenAt <= 0 OR takenAt < 946684800000) AND archivedAt >= 946684800000
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    UPDATE posts
+                    SET postedAt = postedAt * 1000
+                    WHERE postedAt >= 946684800 AND postedAt < 100000000000
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    UPDATE targets
+                    SET latestStoryAt = latestStoryAt * 1000
+                    WHERE latestStoryAt >= 946684800 AND latestStoryAt < 100000000000
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -341,7 +384,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "instalogger_standalone.db"
                 )
-                    .addMigrations(MIGRATION_3_4, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18)
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .fallbackToDestructiveMigration()
                     .build()

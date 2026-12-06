@@ -53,6 +53,7 @@ class RelayGatewayClientTest {
         assertEquals("https://cdn.example.net/story1.jpg", first.thumbnailUrl)
         assertEquals("https://cdn.example.net/story1_audio.m4a", first.audioUrl)
         assertEquals(1775001122L, first.takenAtSec)
+        assertEquals(1775001122000L, first.takenAtMs)
 
         val second = result.data[1]
         assertEquals("image", second.mediaType)
@@ -132,7 +133,7 @@ class RelayGatewayClientTest {
             }
             """.trimIndent()
         ).asJsonObject
-        val profile = RelayGatewayClient.parseUserInfo(userRoot, "fallback_user")
+        val profile = RelayGatewayClient.parseUserInfo(userRoot, "sample_account")
         assertNotNull(profile)
         assertEquals("25025320", profile!!.instagramId)
         assertEquals("sample_account", profile.username)
@@ -140,6 +141,12 @@ class RelayGatewayClientTest {
         assertEquals(67L, profile.followingCount)
         assertEquals(89L, profile.mediaCount)
         assertFalse(profile.isPrivate)
+
+        // Mismatched username must be rejected to avoid attaching wrong account data
+        assertNull(RelayGatewayClient.parseUserInfo(userRoot, "different_user"))
+        // Completely empty user payload must be rejected
+        val emptyUserRoot = JsonParser.parseString("""{"result": {"user": {"followersCount": 0}}}""").asJsonObject
+        assertNull(RelayGatewayClient.parseUserInfo(emptyUserRoot, "ghost_user"))
 
         val postsRoot = JsonParser.parseString(
             """
@@ -168,6 +175,7 @@ class RelayGatewayClientTest {
         assertEquals(GatewayCallStatus.SUCCESS, postsRes.status)
         assertEquals(1, postsRes.data.size)
         assertEquals("carousel", postsRes.data[0].mediaType)
+        assertEquals(1775000000000L, postsRes.data[0].timestamp)
         assertEquals(2, postsRes.data[0].slides.size)
         assertEquals("https://cdn.example.net/s2.mp4", postsRes.data[0].slides[1].videoUrl)
 
@@ -193,6 +201,7 @@ class RelayGatewayClientTest {
         assertEquals(1, commentsRes.data.size)
         assertEquals("alice", commentsRes.data[0].authorUsername)
         assertEquals("Great shot!", commentsRes.data[0].text)
+        assertEquals(1775005555000L, commentsRes.data[0].createdAt)
 
         val followersRoot = JsonParser.parseString(
             """
@@ -236,5 +245,67 @@ class RelayGatewayClientTest {
         assertFalse(redacted.contains("super_secret_token_12345"))
         assertFalse(redacted.contains("abc999"))
         assertFalse(redacted.contains("xyz777"))
+    }
+
+    @Test
+    fun parseStoriesEnvelope_handlesIso8601AndMillisTimestampsWithout1970Bug() {
+        val json = """
+            {
+              "result": {
+                "items": [
+                  {
+                    "id": "s_iso",
+                    "type": "image",
+                    "url": "https://cdn.example.net/iso.jpg",
+                    "takenAt": "2026-03-15T12:30:00Z"
+                  },
+                  {
+                    "id": "s_ms",
+                    "type": "image",
+                    "url": "https://cdn.example.net/ms.jpg",
+                    "taken_at": 1775001122000
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val root = JsonParser.parseString(json).asJsonObject
+        val result = RelayGatewayClient.parseStoriesEnvelope(root)
+        assertEquals(GatewayCallStatus.SUCCESS, result.status)
+        assertEquals(2, result.data.size)
+        assertEquals(1773577800000L, result.data[0].takenAtMs)
+        assertEquals(1773577800L, result.data[0].takenAtSec)
+        assertEquals(1775001122000L, result.data[1].takenAtMs)
+        assertEquals(1775001122L, result.data[1].takenAtSec)
+    }
+
+    @Test
+    fun notFoundDetection_identifiesMissingUsersCleanly() {
+        assertTrue(RelayGatewayClient.isNotFoundErrorText("User not found"))
+        assertTrue(RelayGatewayClient.isNotFoundErrorText("account_not_found"))
+        assertFalse(RelayGatewayClient.isNotFoundErrorText("Rate limit exceeded"))
+
+        val nfRoot = JsonParser.parseString("""{"error": "User does not exist"}""").asJsonObject
+        assertTrue(RelayGatewayClient.looksLikeNotFoundPayload(nfRoot))
+
+        val okRoot = JsonParser.parseString("""{"result": {"user": {"username": "valid"}}}""").asJsonObject
+        assertFalse(RelayGatewayClient.looksLikeNotFoundPayload(okRoot))
+    }
+
+    @Test
+    fun parseUserInfo_extractsLatestStoryTimestampAndHasStoriesFlag() {
+        val withSec = JsonParser.parseString(
+            """{"result": {"user": {"userId": "123", "username": "storyuser", "latestReelMedia": 1796520000}}}"""
+        ).asJsonObject
+        val snap1 = RelayGatewayClient.parseUserInfo(withSec, "storyuser")
+        assertNotNull(snap1)
+        assertEquals(1796520000000L, snap1!!.latestStoryAt)
+
+        val withFlag = JsonParser.parseString(
+            """{"result": {"user": {"userId": "123", "username": "storyuser", "hasStories": true}}}"""
+        ).asJsonObject
+        val snap2 = RelayGatewayClient.parseUserInfo(withFlag, "storyuser")
+        assertNotNull(snap2)
+        assertTrue(snap2!!.latestStoryAt > 1_000_000_000_000L)
     }
 }

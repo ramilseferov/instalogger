@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
 import com.instalogger.app.data.local.TargetEntity
+import com.instalogger.app.engine.ProfileNotFoundException
 import com.instalogger.app.ui.animation.bouncyClickable
 import com.instalogger.app.ui.components.AddTargetDialog
 import com.instalogger.app.ui.components.DownloadQueueBottomSheet
@@ -43,6 +44,7 @@ import com.instalogger.app.ui.components.RotatingRefreshIcon
 import com.instalogger.app.ui.components.SkeletonTargetCard
 import com.instalogger.app.ui.components.StatusBadge
 import com.instalogger.app.ui.components.TargetCard
+import com.instalogger.app.ui.components.TargetPoolSettingsBottomSheet
 import com.instalogger.app.ui.components.UnifiedEmptyState
 import com.instalogger.app.ui.components.UpdateAvailableBanner
 import com.instalogger.app.ui.theme.AccentBlue
@@ -82,6 +84,9 @@ fun DashboardScreen(
     var isGlobalRefreshing by remember { mutableStateOf(false) }
     var refreshViaPull by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var isVerifyingNewTarget by remember { mutableStateOf(false) }
+    var addTargetError by remember { mutableStateOf<String?>(null) }
+    var targetForSettingsUsername by remember { mutableStateOf<String?>(null) }
     var showDownloadQueueSheet by remember { mutableStateOf(false) }
     var targetToDelete by remember { mutableStateOf<TargetEntity?>(null) }
     var turboSnackbarJob by remember { mutableStateOf<Job?>(null) }
@@ -102,15 +107,20 @@ fun DashboardScreen(
             }
     }
 
-    // Auto-inspect and sync daemon on initial launch
+    // Auto-inspect ONLY targets whose per-profile check interval is actually due (conserves API quota)
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             app.profileInspector.syncAllFromDaemon()
+            val now = System.currentTimeMillis()
             val current = app.database.targetDao().getActiveTargets().filter { !app.profileInspector.isTargetDeleted(it.username) }
             for (t in current) {
-                try {
-                    app.profileInspector.inspectTarget(t.username)
-                } catch (e: Exception) {
+                val intervalMs = if (t.isTurbo) 15_000L else (t.checkIntervalSeconds.coerceAtLeast(15L) * 1000L)
+                val lastAt = t.lastCheckedAt ?: 0L
+                if (now - lastAt >= intervalMs) {
+                    try {
+                        app.profileInspector.inspectTarget(t.username)
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }
@@ -311,6 +321,9 @@ fun DashboardScreen(
                                         )
                                     }
                                 },
+                                onOpenSettings = {
+                                    targetForSettingsUsername = target.username
+                                },
                                 onDelete = {
                                     targetToDelete = target
                                 }
@@ -324,45 +337,81 @@ fun DashboardScreen(
 
     if (showAddDialog) {
         AddTargetDialog(
-            onDismiss = { showAddDialog = false },
-            onConfirm = { username, turbo ->
-                showAddDialog = false
-                val cleanUser = username.trim().trimStart('@').lowercase()
-                if (!pendingTargets.contains(cleanUser) && targets.none { it.username.equals(cleanUser, ignoreCase = true) }) {
-                    pendingTargets.add(0, cleanUser)
+            isVerifying = isVerifyingNewTarget,
+            errorMessage = addTargetError,
+            onClearError = { addTargetError = null },
+            onDismiss = {
+                if (!isVerifyingNewTarget) {
+                    showAddDialog = false
+                    addTargetError = null
                 }
+            },
+            onConfirm = { username, turbo ->
+                val cleanUser = username.trim().trimStart('@').lowercase()
+                if (targets.any { it.username.equals(cleanUser, ignoreCase = true) }) {
+                    addTargetError = context.getString(R.string.error_target_already_tracked, cleanUser)
+                    return@AddTargetDialog
+                }
+                isVerifyingNewTarget = true
+                addTargetError = null
                 scope.launch {
                     try {
                         app.profileInspector.unmarkDeleted(cleanUser)
-                        app.profileInspector.notifyDaemonAddTarget(cleanUser, turbo)
                         val result = app.profileInspector.inspectTarget(cleanUser)
                         if (result.isSuccess) {
                             val newTarget = result.getOrThrow().copy(isTurbo = turbo)
-                            if (turbo) {
-                                withContext(Dispatchers.IO) {
+                            withContext(Dispatchers.IO) {
+                                if (turbo) {
                                     app.database.targetDao().updateTurbo(cleanUser, true)
                                 }
+                                app.profileInspector.notifyDaemonAddTarget(cleanUser, turbo)
                             }
                             targets = listOf(newTarget) + targets.filter { !it.username.equals(cleanUser, ignoreCase = true) }
+                            showAddDialog = false
+                            addTargetError = null
                             snackbarHostState.showSnackbar(context.getString(R.string.msg_target_added, cleanUser))
-                        } else {
-                            val placeholder = TargetEntity(username = cleanUser, isTurbo = turbo)
-                            withContext(Dispatchers.IO) {
-                                app.database.targetDao().insertTarget(placeholder)
+                            scope.launch(Dispatchers.IO) {
+                                try {
+                                    app.profileInspector.inspectHighlightsAndPosts(cleanUser)
+                                } catch (_: Exception) {
+                                }
                             }
-                            targets = listOf(placeholder) + targets.filter { !it.username.equals(cleanUser, ignoreCase = true) }
-                            snackbarHostState.showSnackbar(context.getString(R.string.msg_target_added_pending, cleanUser))
+                        } else {
+                            // NEVER create a fake 0/0 placeholder target when verification fails or profile doesn't exist!
+                            val err = result.exceptionOrNull()
+                            addTargetError = if (err is ProfileNotFoundException) {
+                                context.getString(R.string.error_profile_not_found, cleanUser)
+                            } else {
+                                err?.message?.takeIf { it.isNotBlank() }
+                                    ?: context.getString(R.string.error_profile_verify_failed, cleanUser)
+                            }
                         }
                     } finally {
-                        pendingTargets.remove(cleanUser)
+                        isVerifyingNewTarget = false
                     }
+                }
+            }
+        )
+    }
 
-                    scope.launch(Dispatchers.IO) {
-                        try {
-                            app.profileInspector.inspectHighlightsAndPosts(cleanUser)
-                        } catch (e: Exception) {
-                        }
+    val liveTargetForSettings = remember(targetForSettingsUsername, targets) {
+        targetForSettingsUsername?.let { uname ->
+            targets.firstOrNull { it.username.equals(uname, ignoreCase = true) }
+        }
+    }
+    if (liveTargetForSettings != null) {
+        TargetPoolSettingsBottomSheet(
+            target = liveTargetForSettings,
+            onDismissRequest = { targetForSettingsUsername = null },
+            onFlushed = { netDelta ->
+                scope.launch {
+                    val msg = if (netDelta != 0L) {
+                        val sign = if (netDelta > 0L) "+$netDelta" else "$netDelta"
+                        context.getString(R.string.pool_msg_flushed, sign)
+                    } else {
+                        context.getString(R.string.pool_msg_reset)
                     }
+                    snackbarHostState.showSnackbar(msg)
                 }
             }
         )

@@ -1731,8 +1731,9 @@ private fun TargetStorageBreakdownRow(
     onClearClick: () -> Unit,
     onClearSubCategoryClick: (TargetSubCategoryMetric) -> Unit,
 ) {
+    val hasAnyData = metric.totalBytes > 0L || metric.totalItemsCount > 0
     val barFraction by animateFloatAsState(
-        targetValue = (metric.totalBytes.toFloat() / maxBytes.toFloat()).coerceIn(0.06f, 1f),
+        targetValue = if (metric.totalBytes <= 0L) 0f else (metric.totalBytes.toFloat() / maxBytes.toFloat()).coerceIn(0.06f, 1f),
         animationSpec = tween(420, easing = FastOutSlowInEasing),
         label = "target_bar_${metric.username}",
     )
@@ -1776,15 +1777,35 @@ private fun TargetStorageBreakdownRow(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "@${metric.username}",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f, fill = false)
+                    ) {
+                        Text(
+                            text = "@${metric.username}",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (!metric.isTrackedTarget) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color(0xFFEAB308).copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.storage_target_orphan_badge),
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDark) Color(0xFFFACC15) else Color(0xFFB45309),
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = StorageCacheManager.formatBytes(metric.totalBytes),
@@ -1825,7 +1846,7 @@ private fun TargetStorageBreakdownRow(
                                 )
                             }
                         }
-                    } else {
+                    } else if (barFraction > 0f) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(barFraction)
@@ -1843,35 +1864,37 @@ private fun TargetStorageBreakdownRow(
                 Spacer(modifier = Modifier.height(4.dp))
 
                 Text(
-                    text = if (metric.subCategories.isNotEmpty()) {
-                        stringResource(
+                    text = when {
+                        metric.subCategories.isNotEmpty() -> stringResource(
                             R.string.storage_target_summary_format,
                             metric.subCategories.size,
                             metric.totalItemsCount,
                         )
-                    } else {
-                        stringResource(R.string.storage_target_files_format, metric.totalFiles)
+                        metric.totalFiles > 0 -> stringResource(R.string.storage_target_files_format, metric.totalFiles)
+                        else -> stringResource(R.string.storage_target_empty_data)
                     },
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
-            Icon(
-                imageVector = Icons.Default.ExpandMore,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .size(20.dp)
-                    .graphicsLayer { rotationZ = chevronRotation },
-            )
+            if (metric.subCategories.isNotEmpty()) {
+                Icon(
+                    imageVector = Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .graphicsLayer { rotationZ = chevronRotation },
+                )
+            }
 
             Box(
                 modifier = Modifier
                     .size(36.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(StatusRed.copy(alpha = 0.12f))
-                    .bouncyClickable(pressScale = 0.90f, enabled = !isClearing, onClick = onClearClick),
+                    .background(if (hasAnyData) StatusRed.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .bouncyClickable(pressScale = 0.90f, enabled = !isClearing && hasAnyData, onClick = onClearClick),
                 contentAlignment = Alignment.Center,
             ) {
                 if (isClearing) {
@@ -1884,7 +1907,7 @@ private fun TargetStorageBreakdownRow(
                     Icon(
                         imageVector = Icons.Default.DeleteOutline,
                         contentDescription = stringResource(R.string.action_delete),
-                        tint = StatusRed,
+                        tint = if (hasAnyData) StatusRed else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
                         modifier = Modifier.size(18.dp),
                     )
                 }

@@ -32,12 +32,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
 import com.instalogger.app.data.local.TargetEntity
+import com.instalogger.app.engine.gateway.TargetGatewayPolicy
 import com.instalogger.app.engine.pool.FollowerPoolEngine
 import com.instalogger.app.engine.pool.FollowerPoolMode
 import com.instalogger.app.engine.pool.TargetPoolOverride
 import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.ShapeTokens
+import com.instalogger.app.util.AppLogger
 import com.instalogger.app.util.FormatUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.max
@@ -74,6 +77,54 @@ fun TargetPoolSettingsBottomSheet(
     var customDigest by remember(target.username) { mutableIntStateOf(target.poolCustomDigestMinutes) }
     var customCooldown by remember(target.username) { mutableIntStateOf(target.poolCustomCooldownMinutes) }
     var applyFollowing by remember(target.username) { mutableIntStateOf(target.poolApplyToFollowing) }
+
+    // Per-profile speed, monitoring scope & Cloud API Gateway policy state
+    var isTargetActive by remember(target.username) { mutableStateOf(target.isActive) }
+    var isTargetTurbo by remember(target.username) { mutableStateOf(target.isTurbo) }
+    var checkIntervalSec by remember(target.username) { mutableLongStateOf(target.checkIntervalSeconds.coerceAtLeast(15L)) }
+    var apiPolicy by remember(target.username) { mutableStateOf(TargetGatewayPolicy.fromKey(target.apiGatewayPolicy)) }
+    var syncStories by remember(target.username) { mutableStateOf(target.syncStories) }
+    var syncHighlights by remember(target.username) { mutableStateOf(target.syncHighlights) }
+    var syncPosts by remember(target.username) { mutableStateOf(target.syncPosts) }
+    var syncReposts by remember(target.username) { mutableStateOf(target.syncReposts) }
+    var syncAudience by remember(target.username) { mutableStateOf(target.syncAudience) }
+    var storiesIntervalMin by remember(target.username) { mutableIntStateOf(target.storiesCheckIntervalMinutes.coerceIn(3, 720)) }
+    var postsIntervalMin by remember(target.username) { mutableIntStateOf(target.postsCheckIntervalMinutes.coerceIn(5, 720)) }
+
+    fun persistMonitoringConfig(
+        active: Boolean = isTargetActive,
+        turbo: Boolean = isTargetTurbo,
+        intervalSec: Long = checkIntervalSec,
+        policy: TargetGatewayPolicy = apiPolicy,
+        stories: Boolean = syncStories,
+        highlights: Boolean = syncHighlights,
+        posts: Boolean = syncPosts,
+        reposts: Boolean = syncReposts,
+        audience: Boolean = syncAudience,
+        storiesMin: Int = storiesIntervalMin,
+        postsMin: Int = postsIntervalMin
+    ) {
+        scope.launch(Dispatchers.IO) {
+            app.database.targetDao().updateMonitoringConfig(
+                username = target.username,
+                isActive = active,
+                isTurbo = turbo,
+                checkIntervalSeconds = intervalSec.coerceAtLeast(15L),
+                apiGatewayPolicy = policy.key,
+                syncStories = stories,
+                syncHighlights = highlights,
+                syncPosts = posts,
+                syncReposts = reposts,
+                syncAudience = audience,
+                storiesCheckIntervalMinutes = storiesMin.coerceIn(3, 720),
+                postsCheckIntervalMinutes = postsMin.coerceIn(5, 720)
+            )
+            AppLogger.i(
+                "TargetSettings",
+                "Updated @${target.username}: active=$active turbo=$turbo interval=${intervalSec}s api=${policy.key} storiesMin=${storiesMin}m postsMin=${postsMin}m sync[S=$stories,H=$highlights,P=$posts,R=$reposts,A=$audience]"
+            )
+        }
+    }
 
     val effectiveMode = when (selectedOverride) {
         TargetPoolOverride.GLOBAL -> globalMode
@@ -178,7 +229,7 @@ fun TargetPoolSettingsBottomSheet(
                     }
                     Column {
                         Text(
-                            text = stringResource(R.string.pool_target_sheet_title, target.username),
+                            text = stringResource(R.string.target_settings_sheet_title, target.username),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -186,7 +237,7 @@ fun TargetPoolSettingsBottomSheet(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = stringResource(R.string.pool_target_sheet_desc),
+                            text = stringResource(R.string.target_settings_sheet_desc),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
@@ -199,6 +250,247 @@ fun TargetPoolSettingsBottomSheet(
                     onClick = onDismissRequest,
                     contentDescription = stringResource(R.string.action_close)
                 )
+            }
+
+            // 1. Per-Profile Monitoring Speed & Schedule Card
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = ShapeTokens.LargeShape,
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                ),
+                border = BorderStroke(ShapeTokens.BorderStandard, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.target_speed_section_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    TargetSettingToggleRow(
+                        title = stringResource(R.string.target_active_label),
+                        subtitle = stringResource(R.string.target_active_desc),
+                        checked = isTargetActive,
+                        onCheckedChange = {
+                            isTargetActive = it
+                            persistMonitoringConfig(active = it)
+                        }
+                    )
+
+                    TargetSettingToggleRow(
+                        title = stringResource(R.string.dialog_turbo_label),
+                        subtitle = stringResource(R.string.target_turbo_override_desc),
+                        checked = isTargetTurbo,
+                        onCheckedChange = {
+                            isTargetTurbo = it
+                            persistMonitoringConfig(turbo = it)
+                        }
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+
+                    Text(
+                        text = stringResource(R.string.target_check_interval_label),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val intervalPresets = listOf(
+                            30L to "30s",
+                            60L to "1m",
+                            180L to "3m",
+                            300L to "5m",
+                            900L to "15m",
+                            1800L to "30m",
+                            3600L to "1h",
+                            10800L to "3h",
+                            21600L to "6h"
+                        )
+                        intervalPresets.forEach { (sec, label) ->
+                            val isSelected = !isTargetTurbo && checkIntervalSec == sec
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    isTargetTurbo = false
+                                    checkIntervalSec = sec
+                                    persistMonitoringConfig(turbo = false, intervalSec = sec)
+                                },
+                                label = { Text(label, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium) },
+                                colors = poolBlueChipColors(),
+                                border = poolBlueChipBorder(isSelected)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = stringResource(R.string.target_stories_interval_label),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(5 to "5m", 15 to "15m", 30 to "30m", 60 to "1h", 180 to "3h", 360 to "6h").forEach { (mins, label) ->
+                            val isSelected = storiesIntervalMin == mins
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    storiesIntervalMin = mins
+                                    persistMonitoringConfig(storiesMin = mins)
+                                },
+                                label = { Text(label, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium) },
+                                colors = poolBlueChipColors(),
+                                border = poolBlueChipBorder(isSelected)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = stringResource(R.string.target_posts_interval_label),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(15 to "15m", 30 to "30m", 60 to "1h", 180 to "3h", 360 to "6h").forEach { (mins, label) ->
+                            val isSelected = postsIntervalMin == mins
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    postsIntervalMin = mins
+                                    persistMonitoringConfig(postsMin = mins)
+                                },
+                                label = { Text(label, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium) },
+                                colors = poolBlueChipColors(),
+                                border = poolBlueChipBorder(isSelected)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Per-Profile Cloud API Gateway Policy & Sync Scope Card
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = ShapeTokens.LargeShape,
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                ),
+                border = BorderStroke(ShapeTokens.BorderStandard, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.target_api_policy_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.target_api_policy_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val policyOptions = listOf(
+                            TargetGatewayPolicy.GLOBAL to stringResource(R.string.pool_override_global),
+                            TargetGatewayPolicy.FALLBACK to stringResource(R.string.gateway_mode_fallback),
+                            TargetGatewayPolicy.PRIORITY to stringResource(R.string.gateway_mode_priority),
+                            TargetGatewayPolicy.OFF to stringResource(R.string.gateway_mode_off)
+                        )
+                        policyOptions.forEach { (pol, label) ->
+                            val isSelected = apiPolicy == pol
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    apiPolicy = pol
+                                    persistMonitoringConfig(policy = pol)
+                                },
+                                label = { Text(label, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium) },
+                                colors = poolBlueChipColors(),
+                                border = poolBlueChipBorder(isSelected)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+
+                    Text(
+                        text = stringResource(R.string.target_sync_scope_title),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    TargetSettingToggleRow(
+                        title = stringResource(R.string.target_sync_stories),
+                        subtitle = stringResource(R.string.target_sync_stories_desc),
+                        checked = syncStories,
+                        onCheckedChange = {
+                            syncStories = it
+                            persistMonitoringConfig(stories = it)
+                        }
+                    )
+                    TargetSettingToggleRow(
+                        title = stringResource(R.string.target_sync_highlights),
+                        subtitle = stringResource(R.string.target_sync_highlights_desc),
+                        checked = syncHighlights,
+                        onCheckedChange = {
+                            syncHighlights = it
+                            persistMonitoringConfig(highlights = it)
+                        }
+                    )
+                    TargetSettingToggleRow(
+                        title = stringResource(R.string.target_sync_posts),
+                        subtitle = stringResource(R.string.target_sync_posts_desc),
+                        checked = syncPosts,
+                        onCheckedChange = {
+                            syncPosts = it
+                            persistMonitoringConfig(posts = it)
+                        }
+                    )
+                    TargetSettingToggleRow(
+                        title = stringResource(R.string.target_sync_reposts),
+                        subtitle = stringResource(R.string.target_sync_reposts_desc),
+                        checked = syncReposts,
+                        onCheckedChange = {
+                            syncReposts = it
+                            persistMonitoringConfig(reposts = it)
+                        }
+                    )
+                    TargetSettingToggleRow(
+                        title = stringResource(R.string.target_sync_audience),
+                        subtitle = stringResource(R.string.target_sync_audience_desc),
+                        checked = syncAudience,
+                        onCheckedChange = {
+                            syncAudience = it
+                            persistMonitoringConfig(audience = it)
+                        }
+                    )
+                }
             }
 
             Card(
@@ -597,5 +889,37 @@ private fun formatMinutesLabel(context: android.content.Context, minutes: Int): 
         minutes <= 0 -> context.getString(R.string.pool_option_off)
         minutes < 60 -> "${minutes}m"
         else -> "${minutes / 60}h"
+    }
+}
+
+@Composable
+private fun TargetSettingToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
     }
 }

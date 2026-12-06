@@ -107,6 +107,7 @@ data class TargetStorageMetric(
     val archivesBytes: Long,
     val totalFiles: Int,
     val subCategories: List<TargetSubCategoryMetric> = emptyList(),
+    val isTrackedTarget: Boolean = true,
 ) {
     val totalBytes: Long
         get() = if (subCategories.isNotEmpty()) {
@@ -164,17 +165,20 @@ object StorageCacheManager {
             }.getOrDefault(Pair(0L, 0L))
         }
 
-        // 2. Coil Image & Thumbnail Cache
-        val coilDiskDir = File(appCtx.cacheDir, "image_cache")
-        val coilDiskBytes = calculateDirSize(coilDiskDir)
-        val coilDiskCount = countFilesInDir(coilDiskDir)
+        // 2. Coil Image & Thumbnail Cache (both coil_image_cache & legacy image_cache)
+        val coilDiskDirs = listOf(
+            File(appCtx.cacheDir, "coil_image_cache"),
+            File(appCtx.cacheDir, "image_cache")
+        )
+        val coilDiskBytes = coilDiskDirs.sumOf { calculateDirSize(it) }
+        val coilDiskCount = coilDiskDirs.sumOf { countFilesInDir(it) }
         val coilMemBytes = runCatching {
             Coil.imageLoader(appCtx).memoryCache?.size?.toLong() ?: 0L
         }.getOrDefault(0L)
         val imageCacheBytes = coilDiskBytes + coilMemBytes
 
         // 3. Temp, Playback & yt-dlp Staging Cache
-        val excludedCacheNames = setOf("image_cache", "WebView", "org.chromium.android_webview")
+        val excludedCacheNames = setOf("coil_image_cache", "image_cache", "WebView", "org.chromium.android_webview")
         val tempCacheEntries = appCtx.cacheDir.listFiles()?.filter { it.name !in excludedCacheNames }.orEmpty()
         val tempStagingBytes = tempCacheEntries.sumOf { calculateDirSize(it) }
         val tempStagingCount = tempCacheEntries.sumOf { countFilesInDir(it) }
@@ -343,12 +347,13 @@ object StorageCacheManager {
                 Coil.imageLoader(appCtx).memoryCache?.clear()
                 Coil.imageLoader(appCtx).diskCache?.clear()
             }
+            deleteFileOrDirectory(File(appCtx.cacheDir, "coil_image_cache"))
             deleteFileOrDirectory(File(appCtx.cacheDir, "image_cache"))
         }
 
         // 2. Temp, Playback & yt-dlp Staging Cache
         if (StorageCategoryType.TEMP_STAGING in selectedTypes) {
-            val excludedCacheNames = setOf("image_cache", "WebView", "org.chromium.android_webview")
+            val excludedCacheNames = setOf("coil_image_cache", "image_cache", "WebView", "org.chromium.android_webview")
             appCtx.cacheDir.listFiles()
                 ?.filter { it.name !in excludedCacheNames }
                 ?.forEach { deleteFileOrDirectory(it) }
@@ -459,36 +464,58 @@ object StorageCacheManager {
         username: String,
     ): Pair<Long, DeviceStorageSnapshot> = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
-        val cleanUser = username.trim().removePrefix("@")
+        val cleanUser = username.trim().removePrefix("@").lowercase(Locale.ROOT)
         val beforeSnapshot = analyzeStorage(appCtx)
         val targetBefore = beforeSnapshot.targetBreakdown
             .firstOrNull { it.username.equals(cleanUser, ignoreCase = true) }
             ?.totalBytes ?: 0L
 
+        val app = appCtx as? com.instalogger.app.InstaLoggerApp
+        app?.commentArchiveManager?.stopArchive(cleanUser)
+
         val vaultRoot = File(appCtx.filesDir, "vault")
-        deleteFileOrDirectory(File(vaultRoot, cleanUser))
-        deleteFileOrDirectory(File(appCtx.filesDir, "avatars/$cleanUser"))
-        val internalUserArchive = File(appCtx.filesDir, "archives/$cleanUser")
-        deleteFileOrDirectory(internalUserArchive)
+        findCaseInsensitiveChild(vaultRoot, cleanUser)?.let { deleteFileOrDirectory(it) }
+        findCaseInsensitiveChild(File(appCtx.filesDir, "avatars"), cleanUser)?.let { deleteFileOrDirectory(it) }
+        val internalUserArchive = findCaseInsensitiveChild(File(appCtx.filesDir, "archives"), cleanUser)
+        internalUserArchive?.let { deleteFileOrDirectory(it) }
         runCatching {
             val externalDir = ArchiveDirectoryManager.getArchiveDirectory(appCtx)
-            val extUserArchive = File(externalDir, cleanUser)
-            if (extUserArchive.canonicalPath != internalUserArchive.canonicalPath) {
+            val extUserArchive = findCaseInsensitiveChild(externalDir, cleanUser)
+            if (extUserArchive != null && (internalUserArchive == null || extUserArchive.canonicalPath != internalUserArchive.canonicalPath)) {
                 deleteFileOrDirectory(extUserArchive)
             }
         }
 
         val writableDb = AppDatabase.getInstance(appCtx).openHelper.writableDatabase
         runCatching {
-            writableDb.execSQL("DELETE FROM media_assets WHERE username = ?", arrayOf(cleanUser))
+            writableDb.query(
+                "SELECT cacheLocalPath, cacheThumbPath FROM target_reposts WHERE LOWER(targetUsername) = LOWER(?)",
+                arrayOf(cleanUser)
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    cursor.getString(0)?.takeIf { it.isNotBlank() }?.let { deleteFileOrDirectory(File(it)) }
+                    cursor.getString(1)?.takeIf { it.isNotBlank() }?.let { deleteFileOrDirectory(File(it)) }
+                }
+            }
+            writableDb.execSQL("DELETE FROM media_assets WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
             writableDb.execSQL(
-                "UPDATE posts SET localPath = NULL, localThumbPath = NULL, downloadStatus = 'pending' WHERE username = ?",
+                "UPDATE posts SET localPath = NULL, localThumbPath = NULL, downloadStatus = 'pending' WHERE LOWER(username) = LOWER(?)",
                 arrayOf(cleanUser)
             )
-            writableDb.execSQL("DELETE FROM highlight_media WHERE username = ?", arrayOf(cleanUser))
-            writableDb.execSQL("UPDATE highlights SET localCoverPath = NULL WHERE username = ?", arrayOf(cleanUser))
-            writableDb.execSQL("DELETE FROM avatar_history WHERE username = ?", arrayOf(cleanUser))
-            writableDb.execSQL("UPDATE targets SET localAvatarPath = NULL WHERE username = ?", arrayOf(cleanUser))
+            writableDb.execSQL("DELETE FROM highlight_media WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
+            writableDb.execSQL("UPDATE highlights SET localCoverPath = NULL WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
+            writableDb.execSQL("DELETE FROM avatar_history WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
+            writableDb.execSQL("UPDATE targets SET localAvatarPath = NULL WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
+            writableDb.execSQL("DELETE FROM post_comments WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
+            writableDb.execSQL("DELETE FROM comment_trackers WHERE LOWER(targetUsername) = LOWER(?)", arrayOf(cleanUser))
+            writableDb.execSQL("DELETE FROM target_reposts WHERE LOWER(targetUsername) = LOWER(?)", arrayOf(cleanUser))
+            writableDb.execSQL("DELETE FROM follower_history WHERE LOWER(targetUsername) = LOWER(?)", arrayOf(cleanUser))
+            writableDb.execSQL("DELETE FROM follower_audits WHERE LOWER(targetUsername) = LOWER(?)", arrayOf(cleanUser))
+            writableDb.execSQL("DELETE FROM change_logs WHERE LOWER(targetUsername) = LOWER(?)", arrayOf(cleanUser))
+            writableDb.execSQL(
+                "DELETE FROM notifications WHERE LOWER(username) = LOWER(?) OR LOWER(targetId) = LOWER(?)",
+                arrayOf(cleanUser, cleanUser)
+            )
         }
         compactDatabase(writableDb)
 
@@ -498,7 +525,7 @@ object StorageCacheManager {
             ?.totalBytes ?: 0L
         val freed = (targetBefore - targetAfter).coerceAtLeast(0L)
 
-        AppLogger.i("StorageManager", "Cleared local media for @$cleanUser (${formatBytes(freed)} freed)")
+        AppLogger.i("StorageManager", "Cleared all local media & data for @$cleanUser (${formatBytes(freed)} freed)")
         Pair(freed, afterSnapshot)
     }
 
@@ -655,17 +682,27 @@ object StorageCacheManager {
         externalArchivesDir: File?,
     ): List<TargetStorageMetric> {
         val allUsers = LinkedHashSet<String>()
-        diskPerTarget.forEach { allUsers.add(it.username.lowercase(Locale.ROOT)) }
+        val trackedTargets = LinkedHashSet<String>()
 
-        // Gather all tracked/known usernames from DB tables
+        // Gather ALL tracked targets first so EVERY tracked account ALWAYS appears in Storage Management
         runCatching {
             db.query("SELECT DISTINCT LOWER(username) FROM targets").use { c ->
                 while (c.moveToNext()) {
-                    c.getString(0)?.takeIf { it.isNotBlank() && it != "__repost_cache__" }?.let { allUsers.add(it) }
+                    c.getString(0)?.trim()?.takeIf { it.isNotBlank() && it != "__repost_cache__" }?.let {
+                        trackedTargets.add(it)
+                        allUsers.add(it)
+                    }
                 }
             }
         }
+        diskPerTarget.forEach {
+            val u = it.username.trim().lowercase(Locale.ROOT)
+            if (u.isNotBlank() && u != "__repost_cache__") allUsers.add(u)
+        }
         val extraUserQueries = listOf(
+            "SELECT DISTINCT LOWER(username) FROM posts",
+            "SELECT DISTINCT LOWER(username) FROM highlights",
+            "SELECT DISTINCT LOWER(username) FROM highlight_media",
             "SELECT DISTINCT LOWER(username) FROM post_comments",
             "SELECT DISTINCT LOWER(targetUsername) FROM target_reposts",
             "SELECT DISTINCT LOWER(targetUsername) FROM follower_history",
@@ -675,13 +712,15 @@ object StorageCacheManager {
             runCatching {
                 db.query(q).use { c ->
                     while (c.moveToNext()) {
-                        c.getString(0)?.takeIf { it.isNotBlank() && it != "__repost_cache__" }?.let { allUsers.add(it) }
+                        c.getString(0)?.trim()?.takeIf { it.isNotBlank() && it != "__repost_cache__" }?.let { allUsers.add(it) }
                     }
                 }
             }
         }
 
+        val postsTableByUser = measureTableGroupedByUser(db, "posts", "username", 160L)
         val mediaAssetsByUser = measureTableGroupedByUser(db, "media_assets", "username", 144L)
+        val highlightsTableByUser = measureTableGroupedByUser(db, "highlights", "username", 128L)
         val highlightMediaByUser = measureTableGroupedByUser(db, "highlight_media", "username", 128L)
         val avatarHistoryByUser = measureTableGroupedByUser(db, "avatar_history", "username", 112L)
         val commentsByUser = measureTableGroupedByUser(db, "post_comments", "username", 160L)
@@ -744,7 +783,9 @@ object StorageCacheManager {
                 exportDiskFiles += countFilesInDir(archDir)
             }
 
+            val pt = postsTableByUser[user] ?: Pair(0L, 0)
             val ma = mediaAssetsByUser[user] ?: Pair(0L, 0)
+            val ht = highlightsTableByUser[user] ?: Pair(0L, 0)
             val hm = highlightMediaByUser[user] ?: Pair(0L, 0)
             val ah = avatarHistoryByUser[user] ?: Pair(0L, 0)
             val cm = commentsByUser[user] ?: Pair(0L, 0)
@@ -755,16 +796,19 @@ object StorageCacheManager {
             val cl = changeLogsByUser[user] ?: Pair(0L, 0)
             val nf = notifsByUser[user] ?: Pair(0L, 0)
 
+            val postsTotalBytes = postsDiskBytes + ma.first + pt.first
+            val storiesTotalBytes = storiesDiskBytes + hm.first + ht.first
+
             val subCats = listOf(
                 TargetSubCategoryMetric(
                     category = TargetSubCategory.POSTS_MEDIA,
-                    sizeBytes = postsDiskBytes + ma.first,
-                    itemCount = maxOf(postsDiskFiles, ma.second)
+                    sizeBytes = postsTotalBytes,
+                    itemCount = maxOf(postsDiskFiles, ma.second, pt.second)
                 ),
                 TargetSubCategoryMetric(
                     category = TargetSubCategory.STORIES_HIGHLIGHTS,
-                    sizeBytes = storiesDiskBytes + hm.first,
-                    itemCount = maxOf(storiesDiskFiles, hm.second)
+                    sizeBytes = storiesTotalBytes,
+                    itemCount = maxOf(storiesDiskFiles, hm.second, ht.second)
                 ),
                 TargetSubCategoryMetric(
                     category = TargetSubCategory.AVATARS,
@@ -804,21 +848,25 @@ object StorageCacheManager {
             ).filter { it.sizeBytes > 0L || it.itemCount > 0 }
                 .sortedByDescending { it.sizeBytes }
 
-            if (subCats.isNotEmpty()) {
+            val isTracked = user in trackedTargets
+            // ALWAYS include every tracked account (even if 0 B archived yet!) so all tracked accounts appear
+            if (isTracked || subCats.isNotEmpty()) {
                 result.add(
                     TargetStorageMetric(
                         username = user,
-                        postsBytes = postsDiskBytes + ma.first,
-                        storiesHighlightsBytes = storiesDiskBytes + hm.first,
+                        postsBytes = postsTotalBytes,
+                        storiesHighlightsBytes = storiesTotalBytes,
                         avatarsBytes = avatarsDiskBytes + ah.first,
                         archivesBytes = exportDiskBytes + commentSidecarBytes + cm.first,
                         totalFiles = (disk?.totalFiles ?: 0).coerceAtLeast(subCats.sumOf { it.itemCount }),
-                        subCategories = subCats
+                        subCategories = subCats,
+                        isTrackedTarget = isTracked
                     )
                 )
             }
         }
-        return result.sortedByDescending { it.totalBytes }
+        AppLogger.d("StorageManager", "Per-target storage breakdown: tracked=${trackedTargets.size}, listed=${result.size}")
+        return result.sortedWith(compareByDescending<TargetStorageMetric> { it.totalBytes }.thenBy { it.username })
     }
 
     private fun measureTableGroupedByUser(
@@ -952,7 +1000,8 @@ object StorageCacheManager {
         )
 
         val targetAcc = linkedMapOf<String, MutableTargetAcc>()
-        fun acc(user: String): MutableTargetAcc = targetAcc.getOrPut(user) { MutableTargetAcc() }
+        fun acc(user: String): MutableTargetAcc =
+            targetAcc.getOrPut(user.trim().lowercase(Locale.ROOT)) { MutableTargetAcc() }
 
         // 1. Encrypted Vault root: vault/<username>/{posts, highlights, stories, profile}
         if (vaultRoot != null && vaultRoot.exists() && vaultRoot.isDirectory) {

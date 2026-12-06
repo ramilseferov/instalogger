@@ -17,6 +17,7 @@ import com.instalogger.app.settings.AppSettingsManager
 import com.instalogger.app.util.AppLogger
 import com.instalogger.app.util.ArchiveDirectoryManager
 import com.instalogger.app.util.LanguageManager
+import com.instalogger.app.util.TimestampNormalizer
 import com.instalogger.app.util.VaultStorageManager
 import com.instalogger.app.util.cleanDisplayText
 import kotlinx.coroutines.Dispatchers
@@ -90,6 +91,7 @@ class ProfileInspector(
     private val archiveMutexMap = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
     private val lastHighlightTrayCheckMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val lastActiveStoriesCheckMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val lastPostsSyncCheckMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val lastFriendshipsCheckMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val unfollowedPrivateUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val missingPostStreakMap = java.util.concurrent.ConcurrentHashMap<String, Int>()
@@ -195,13 +197,19 @@ class ProfileInspector(
             val changeLogDao = database.changeLogDao()
             val avatarHistoryDao = database.avatarHistoryDao()
             val notificationDao = database.notificationDao()
+            val preExisting = targetDao.getTarget(cleanUser)
+            val profileGatewayPolicy = preExisting?.apiGatewayPolicy
 
         // 1. Live Instagram inspection (obtains live follower & following count)
         val cookie = sessionManager.getCookieString()
         var directSnapshot: InstagramProfileSnapshot? = null
-        val engineResult = instagramEngine.fetchProfile(cleanUser, cookie)
+        val engineResult = instagramEngine.fetchProfile(cleanUser, cookie, profileGatewayPolicy = profileGatewayPolicy)
         if (engineResult.isSuccess) {
             directSnapshot = engineResult.getOrNull()
+        } else if (engineResult.exceptionOrNull() is ProfileNotFoundException) {
+            val nf = engineResult.exceptionOrNull() as ProfileNotFoundException
+            AppLogger.w("ProfileInspector", "inspectTarget(@$cleanUser) NOT_FOUND: ${nf.message}")
+            return@withContext Result.failure(nf)
         }
 
         // 2. Local daemon snapshot at http://127.0.0.1:3000
@@ -234,7 +242,13 @@ class ProfileInspector(
             return@withContext Result.failure(engineResult.exceptionOrNull() ?: Exception(reason))
         }
 
-        val existing = targetDao.getTarget(cleanUser)
+        if (!InstagramEngine.isPlausibleProfileSnapshot(snapshot)) {
+            val reason = LanguageManager.getString(context, R.string.error_profile_not_found, cleanUser)
+            AppLogger.w("ProfileInspector", "inspectTarget(@$cleanUser) REJECTED implausible/empty profile snapshot")
+            return@withContext Result.failure(ProfileNotFoundException(cleanUser, reason))
+        }
+
+        val existing = preExisting ?: targetDao.getTarget(cleanUser)
         val now = System.currentTimeMillis()
         val vaultManager = VaultStorageManager.getInstance(context)
         var localAvatarPath = existing?.localAvatarPath
@@ -726,8 +740,25 @@ class ProfileInspector(
         }
 
         // 7. Check active 24-hour story update (only emit generic story_posted for inaccessible private accounts;
-        // accessible profiles emit rich per-story story_added cards with thumbnails in syncAndArchiveActiveStoriesInternal)
-        val resolvedLatestStoryAt = snapshot.latestStoryAt
+        // accessible profiles emit rich per-story story_added cards with thumbnails in syncAndArchiveActiveStoriesInternal).
+        // Preserve active latestStoryAt when profile tier (e.g. Cloud API /userInfo) does not return latest_reel_media!
+        val normalizedSnapStoryAt = TimestampNormalizer.toEpochMillis(snapshot.latestStoryAt, fallbackMs = 0L)
+        val existingLatestStoryAt = TimestampNormalizer.toEpochMillis(existing?.latestStoryAt ?: 0L, fallbackMs = 0L)
+        val storyWindowMs = 24L * 60L * 60L * 1000L
+        val existingStillActive = existingLatestStoryAt > 0L && (now - existingLatestStoryAt) in (-5L * 60_000L) until storyWindowMs
+        val resolvedLatestStoryAt = when {
+            normalizedSnapStoryAt > 0L -> maxOf(normalizedSnapStoryAt, if (existingStillActive) existingLatestStoryAt else 0L)
+            existingStillActive -> existingLatestStoryAt
+            else -> {
+                val latestArchived = database.highlightDao()
+                    .getArchivedStoriesListForUser(cleanUser)
+                    .asSequence()
+                    .filter { !it.isVanished }
+                    .map { TimestampNormalizer.toEpochMillis(it.takenAt, fallbackMs = 0L) }
+                    .maxOrNull() ?: 0L
+                if (latestArchived > 0L && (now - latestArchived) in (-5L * 60_000L) until storyWindowMs) latestArchived else 0L
+            }
+        }
         if (isInaccessiblePrivate && existing != null && resolvedLatestStoryAt > 0L && resolvedLatestStoryAt > existing.latestStoryAt) {
             val latestLog = changeLogDao.getLatestLogForEvent(cleanUser, "story_posted")
             if (latestLog?.newValue != resolvedLatestStoryAt.toString()) {
@@ -849,7 +880,15 @@ class ProfileInspector(
             poolFollowingBaseline = if (nextFollowingPoolState.baseline > 0L) nextFollowingPoolState.baseline else storedFollowingCount,
             poolFollowingStartedAt = if (nextFollowingPoolState.startedAt > 0L) nextFollowingPoolState.startedAt else now,
             poolFollowingLastAlertAt = nextFollowingPoolState.lastAlertAt,
-            poolPendingFlickerCount = nextFollowerPoolState.pendingFlickerCount
+            poolPendingFlickerCount = nextFollowerPoolState.pendingFlickerCount,
+            apiGatewayPolicy = freshInDb?.apiGatewayPolicy ?: existing?.apiGatewayPolicy ?: "GLOBAL",
+            syncStories = freshInDb?.syncStories ?: existing?.syncStories ?: true,
+            syncHighlights = freshInDb?.syncHighlights ?: existing?.syncHighlights ?: true,
+            syncPosts = freshInDb?.syncPosts ?: existing?.syncPosts ?: true,
+            syncReposts = freshInDb?.syncReposts ?: existing?.syncReposts ?: true,
+            syncAudience = freshInDb?.syncAudience ?: existing?.syncAudience ?: true,
+            storiesCheckIntervalMinutes = freshInDb?.storiesCheckIntervalMinutes ?: existing?.storiesCheckIntervalMinutes ?: 15,
+            postsCheckIntervalMinutes = freshInDb?.postsCheckIntervalMinutes ?: existing?.postsCheckIntervalMinutes ?: 30
         )
 
         if (isTargetDeleted(cleanUser)) {
@@ -858,6 +897,10 @@ class ProfileInspector(
 
         // IMMEDIATE DATABASE COMMIT
         targetDao.insertTarget(updatedTarget)
+        AppLogger.i(
+            "ProfileInspector",
+            "inspectTarget(@$cleanUser) OK: private=${updatedTarget.isPrivate} (wasP2P=$wasPrivateToPublic) followers=${updatedTarget.followersCount} following=${updatedTarget.followingCount} posts=${updatedTarget.mediaCount} interval=${updatedTarget.checkIntervalSeconds}s api=${updatedTarget.apiGatewayPolicy}"
+        )
 
         val isUnfollowedPrivate = snapshot.isPrivate && !snapshot.followedByViewer
         if (isUnfollowedPrivate) {
@@ -866,9 +909,18 @@ class ProfileInspector(
             unfollowedPrivateUntilMs.remove(cleanUser)
         }
 
-        // Check and archive followers & following lists in background (throttled to prevent HTTP 429)
+        if (wasPrivateToPublic) {
+            AppLogger.i("ProfileInspector", "PRIVATE -> PUBLIC transition for @$cleanUser! Clearing cooldowns & caches to archive highlights, stories & posts immediately.")
+            lastHighlightTrayCheckMs.remove(cleanUser)
+            lastActiveStoriesCheckMs.remove(cleanUser)
+            lastPostsSyncCheckMs.remove(cleanUser)
+            lastRepostsCheckMs.remove(cleanUser)
+            instagramEngine.clearProfileCaches(cleanUser)
+        }
+
+        // Check and archive followers & following lists in background (respects per-profile syncAudience & API policy)
         val targetId = snapshot.instagramId ?: existing?.instagramId
-        if (!targetId.isNullOrBlank() && !isUnfollowedPrivate) {
+        if (!targetId.isNullOrBlank() && !isUnfollowedPrivate && updatedTarget.syncAudience) {
             if (!cookie.isNullOrBlank() || wasPrivateToPublic || !snapshot.isPrivate) {
                 val countsChanged = existing == null ||
                     storedFollowersCount != existing.followersCount ||
@@ -877,14 +929,15 @@ class ProfileInspector(
                 val friendshipDue = wasPrivateToPublic || countsChanged || (now - lastFriendAt >= FRIENDSHIP_REFRESH_INTERVAL_MS)
                 if (friendshipDue) {
                     lastFriendshipsCheckMs[cleanUser] = now
-                    inspectFollowersList(cleanUser, targetId, cookie, now, storedFollowersCount, settingsManager.listCompletenessGuardEnabled.value)
-                    inspectFollowingList(cleanUser, targetId, cookie, now, storedFollowingCount, settingsManager.listCompletenessGuardEnabled.value)
+                    inspectFollowersList(cleanUser, targetId, cookie, now, storedFollowersCount, settingsManager.listCompletenessGuardEnabled.value, updatedTarget.apiGatewayPolicy)
+                    inspectFollowingList(cleanUser, targetId, cookie, now, storedFollowingCount, settingsManager.listCompletenessGuardEnabled.value, updatedTarget.apiGatewayPolicy)
                 }
             }
         }
 
         // 8. Auto archive highlights, active stories and posts (skip unfollowed private accounts)
         val storyGrew = existing != null && resolvedLatestStoryAt > 0L && resolvedLatestStoryAt > existing.latestStoryAt
+        val postCountGrew = existing != null && resolvedMediaCount > existing.mediaCount
         if (!isUnfollowedPrivate && (!snapshot.isPrivate || !cookie.isNullOrBlank())) {
             archiveHighlightsAndPosts(
                 username = cleanUser,
@@ -892,13 +945,13 @@ class ProfileInspector(
                 cookie = cookie,
                 wasPrivateToPublic = wasPrivateToPublic,
                 isPrivate = snapshot.isPrivate,
-                forceFullPagination = postCountDropped,
+                forceFullPagination = postCountDropped || postCountGrew || wasPrivateToPublic,
                 postCountDropped = postCountDropped,
                 storyGrew = storyGrew,
                 followedByViewer = snapshot.followedByViewer
             )
-            // 9. Privacy-aware background metadata-only Reposts auto-indexing (streams one-by-one in appBackgroundScope)
-            if (settingsManager.repostsEnabled.value && settingsManager.repostsBackgroundIndexEnabled.value) {
+            // 9. Privacy-aware background metadata-only Reposts auto-indexing (respects per-profile syncReposts)
+            if (updatedTarget.syncReposts && settingsManager.repostsEnabled.value && settingsManager.repostsBackgroundIndexEnabled.value) {
                 val lastRepostAt = lastRepostsCheckMs[cleanUser] ?: 0L
                 val existingRepostsCount = database.repostDao().getTotalCountForUser(cleanUser)
                 val intervalMs = settingsManager.repostsBackgroundIntervalMin.value.coerceIn(5, 180) * 60_000L
@@ -1125,6 +1178,14 @@ class ProfileInspector(
                                     archivedAt = System.currentTimeMillis()
                                 )
                             )
+                            val daemonTakenAt = TimestampNormalizer.extractTimestampMillis(
+                                obj,
+                                "taken_at",
+                                "takenAt",
+                                "timestamp",
+                                "created_at",
+                                fallbackMs = System.currentTimeMillis()
+                            )
                             highlightMedia.add(
                                 HighlightMediaEntity(
                                     id = id,
@@ -1133,7 +1194,7 @@ class ProfileInspector(
                                     mediaType = if (relPath?.endsWith(".mp4") == true) "video" else "image",
                                     mediaUrl = cdnUrl,
                                     localPath = localPath ?: cdnUrl,
-                                    takenAt = System.currentTimeMillis()
+                                    takenAt = daemonTakenAt
                                 )
                             )
                         } else {
@@ -1306,7 +1367,7 @@ class ProfileInspector(
             database.followerHistoryDao().deleteHistoryForTarget(cleanUser)
             database.notificationDao().deleteNotificationsForTarget(cleanUser)
         } catch (e: Exception) {
-            android.util.Log.e("ProfileInspector", "Error deleting target $cleanUser from Room", e)
+            AppLogger.e("ProfileInspector", "Error deleting target @$cleanUser from Room: ${e.message}", e)
         }
 
         // 3. Clean up internal avatar and archive files
@@ -1486,7 +1547,7 @@ class ProfileInspector(
                 null
             }
         } catch (e: Exception) {
-            Log.e("ProfileInspector", "Failed to download avatar to temp: ${e.message}")
+            AppLogger.e("ProfileInspector", "Failed to download avatar to temp: ${e.message}")
             try { tempFile.delete() } catch (_: Exception) {}
             null
         }
@@ -1538,7 +1599,7 @@ class ProfileInspector(
                     } catch (_: Exception) {}
                 }
             } catch (e: Exception) {
-                Log.e("ProfileInspector", "Failed to deduplicate avatars: ${e.message}")
+                AppLogger.e("ProfileInspector", "Failed to deduplicate avatars: ${e.message}")
             }
         }
     }
@@ -1709,8 +1770,9 @@ class ProfileInspector(
         if (targetId.isNullOrBlank()) return@withContext
         val now = System.currentTimeMillis()
         val guardEnabled = getSettingsManager().listCompletenessGuardEnabled.value
-        inspectFollowersList(cleanUser, targetId, cookie, now, followersTotal, guardEnabled)
-        inspectFollowingList(cleanUser, targetId, cookie, now, followingTotal, guardEnabled)
+        val gwPolicy = target?.apiGatewayPolicy
+        inspectFollowersList(cleanUser, targetId, cookie, now, followersTotal, guardEnabled, gwPolicy)
+        inspectFollowingList(cleanUser, targetId, cookie, now, followingTotal, guardEnabled, gwPolicy)
     }
 
     private suspend fun inspectFollowersList(
@@ -1719,14 +1781,15 @@ class ProfileInspector(
         cookie: String?,
         now: Long,
         reportedTotalCount: Long = 0L,
-        completenessGuardEnabled: Boolean = true
+        completenessGuardEnabled: Boolean = true,
+        profileGatewayPolicy: String? = null
     ) {
         try {
             val fetchLimit = when {
                 reportedTotalCount in 1..1500 -> (reportedTotalCount.toInt() + 50).coerceAtLeast(150)
                 else -> 1200
             }
-            val fetchResult = instagramEngine.fetchFollowersListDetailed(targetId, cookie, limit = fetchLimit, username = username)
+            val fetchResult = instagramEngine.fetchFollowersListDetailed(targetId, cookie, limit = fetchLimit, username = username, profileGatewayPolicy = profileGatewayPolicy)
             val freshUsers = fetchResult.users
             if (freshUsers.isEmpty() || fetchResult.rateLimited) return
 
@@ -1891,7 +1954,7 @@ class ProfileInspector(
             val newJson = gson.toJson(mergedBaseline.values.toList())
             ArchiveDirectoryManager.saveUserArchiveJson(context, username, "followers.json", newJson)
         } catch (e: Exception) {
-            Log.w("ProfileInspector", "Failed to inspect followers list for @$username: ${e.message}")
+            AppLogger.w("ProfileInspector", "Failed to inspect followers list for @$username: ${e.message}")
         }
     }
 
@@ -1901,14 +1964,15 @@ class ProfileInspector(
         cookie: String?,
         now: Long,
         reportedTotalCount: Long = 0L,
-        completenessGuardEnabled: Boolean = true
+        completenessGuardEnabled: Boolean = true,
+        profileGatewayPolicy: String? = null
     ) {
         try {
             val fetchLimit = when {
                 reportedTotalCount in 1..1500 -> (reportedTotalCount.toInt() + 50).coerceAtLeast(150)
                 else -> 1200
             }
-            val fetchResult = instagramEngine.fetchFollowingListDetailed(targetId, cookie, limit = fetchLimit, username = username)
+            val fetchResult = instagramEngine.fetchFollowingListDetailed(targetId, cookie, limit = fetchLimit, username = username, profileGatewayPolicy = profileGatewayPolicy)
             val freshUsers = fetchResult.users
             if (freshUsers.isEmpty() || fetchResult.rateLimited) return
 
@@ -2067,7 +2131,7 @@ class ProfileInspector(
             val newJson = gson.toJson(mergedBaseline.values.toList())
             ArchiveDirectoryManager.saveUserArchiveJson(context, username, "following.json", newJson)
         } catch (e: Exception) {
-            Log.w("ProfileInspector", "Failed to inspect following list for @$username: ${e.message}")
+            AppLogger.w("ProfileInspector", "Failed to inspect following list for @$username: ${e.message}")
         }
     }
 
@@ -2108,10 +2172,13 @@ class ProfileInspector(
             val resolvedCaption = rawPost.caption.cleanDisplayText().ifBlank { existingPost?.caption.orEmpty() }.ifBlank { null }
             val resolvedLikes = if (rawPost.likeCount > 0) rawPost.likeCount else (existingPost?.likeCount ?: 0)
             val resolvedComments = if (rawPost.commentCount > 0) rawPost.commentCount else (existingPost?.commentCount ?: 0)
-            val resolvedPostedAt = if (existingPost != null && rawPost.likeCount == 0 && existingPost.postedAt > 0L) {
+            val normalizedRawTs = TimestampNormalizer.toEpochMillis(rawPost.timestamp, fallbackMs = 0L)
+            val resolvedPostedAt = if (existingPost != null && rawPost.likeCount == 0 && existingPost.postedAt >= TimestampNormalizer.MIN_VALID_EPOCH_MS) {
                 existingPost.postedAt
+            } else if (normalizedRawTs > 0L) {
+                normalizedRawTs
             } else {
-                rawPost.timestamp
+                existingPost?.postedAt?.takeIf { it >= TimestampNormalizer.MIN_VALID_EPOCH_MS } ?: System.currentTimeMillis()
             }
 
             val entity = PostEntity(
@@ -2249,7 +2316,9 @@ class ProfileInspector(
         followedByViewer: Boolean = false
     ) = withContext(Dispatchers.IO) {
         val archiveMutex = archiveMutexMap.computeIfAbsent(cleanUser) { Mutex() }
-        if (!archiveMutex.tryLock()) {
+        if (wasPrivateToPublic || forceFullPagination) {
+            archiveMutex.lock()
+        } else if (!archiveMutex.tryLock()) {
             AppLogger.d("ProfileInspector", "archiveHighlightsAndPosts(@$cleanUser) already running; skipping duplicate")
             return@withContext
         }
@@ -2262,6 +2331,17 @@ class ProfileInspector(
             val settings = getSettingsManager()
             val speedPreset = settings.archiverSpeedPreset.value
             val maxPostsLimit = settings.maxPostsSyncLimit.value
+            val profileGwPolicy = targetRecord?.apiGatewayPolicy
+            val allowStories = targetRecord?.syncStories ?: true
+            val allowHighlights = targetRecord?.syncHighlights ?: true
+            val allowPosts = targetRecord?.syncPosts ?: true
+            val storyIntervalMs = (targetRecord?.storiesCheckIntervalMinutes ?: 15).coerceIn(3, 720) * 60_000L
+            val postsIntervalMs = (targetRecord?.postsCheckIntervalMinutes ?: 30).coerceIn(5, 720) * 60_000L
+
+            AppLogger.i(
+                "ProfileInspector",
+                "archiveHighlightsAndPosts(@$cleanUser) start: wasP2P=$wasPrivateToPublic force=$forceFullPagination private=$resolvedPrivate sync[S=$allowStories,H=$allowHighlights,P=$allowPosts] intervals[SH=${storyIntervalMs / 60000}m,P=${postsIntervalMs / 60000}m] api=$profileGwPolicy"
+            )
 
             // 1. Immediately import any media already cached on disk or daemon
             importLocalPostsAndHighlights(cleanUser, effectiveTargetId)
@@ -2271,6 +2351,7 @@ class ProfileInspector(
             val unfollowedPrivateBlocked = resolvedPrivate && !followedByViewer &&
                 (unfollowedPrivateUntilMs[cleanUser] ?: 0L) > System.currentTimeMillis()
             if ((resolvedPrivate && effectiveCookie.isNullOrBlank()) || (unfollowedPrivateBlocked && !forceFullPagination && !wasPrivateToPublic)) {
+                AppLogger.d("ProfileInspector", "archiveHighlightsAndPosts(@$cleanUser) blocked: private & no session/not followed")
                 _postSyncState.value = _postSyncState.value + (cleanUser to PostSyncStatus.REQUIRES_SESSION)
                 return@withContext
             }
@@ -2280,28 +2361,32 @@ class ProfileInspector(
             val expectedTotal = targetRecord?.mediaCount ?: 0L
             val existingPostsCount = database.postDao().getActivePostsCountForUser(cleanUser)
             val knownZeroPosts = targetRecord != null && targetRecord.lastCheckedAt != null && expectedTotal == 0L
+            val nowStartMs = System.currentTimeMillis()
+            val lastPostsAt = lastPostsSyncCheckMs[cleanUser] ?: 0L
+            val postsIntervalDue = lastPostsAt == 0L || (nowStartMs - lastPostsAt >= postsIntervalMs)
             val needsFullPagination = forceFullPagination ||
                 wasPrivateToPublic ||
-                (!knownZeroPosts && existingPostsCount == 0) ||
-                (expectedTotal > 0L && existingPostsCount.toLong() < expectedTotal && (maxPostsLimit == 0 || existingPostsCount < maxPostsLimit))
+                (!knownZeroPosts && existingPostsCount == 0 && postsIntervalDue) ||
+                (expectedTotal > 0L && existingPostsCount.toLong() < expectedTotal && (maxPostsLimit == 0 || existingPostsCount < maxPostsLimit) && postsIntervalDue)
 
             val (hlCount, fetchedCount) = coroutineScope {
                 val activeStoriesJob = async {
                     try {
-                        if (targetRecord != null && !unfollowedPrivateBlocked) {
+                        if (allowStories && targetRecord != null && !unfollowedPrivateBlocked) {
                             val nowStoryMs = System.currentTimeMillis()
                             val lastStoryAt = lastActiveStoriesCheckMs[cleanUser] ?: 0L
                             val shouldCheckStories = storyGrew ||
                                 forceFullPagination ||
                                 wasPrivateToPublic ||
                                 lastStoryAt == 0L ||
-                                (nowStoryMs - lastStoryAt >= ACTIVE_STORY_REFRESH_INTERVAL_MS)
+                                (nowStoryMs - lastStoryAt >= storyIntervalMs)
                             if (shouldCheckStories) {
                                 lastActiveStoriesCheckMs[cleanUser] = nowStoryMs
                                 syncAndArchiveActiveStoriesInternal(
                                     target = targetRecord.copy(instagramId = effectiveTargetId ?: targetRecord.instagramId),
                                     cookie = effectiveCookie,
-                                    notifyChanges = !wasPrivateToPublic
+                                    notifyChanges = !wasPrivateToPublic,
+                                    forceFresh = wasPrivateToPublic || forceFullPagination
                                 )
                             }
                         }
@@ -2312,6 +2397,10 @@ class ProfileInspector(
 
                 val highlightsJob = async {
                     var count = 0
+                    if (!allowHighlights) {
+                        AppLogger.d("ProfileInspector", "Highlights sync disabled for @$cleanUser; skipping")
+                        return@async 0
+                    }
                     try {
                         val highlightDao = database.highlightDao()
                         val existingHighlights = highlightDao.getHighlightsListForUser(cleanUser)
@@ -2323,17 +2412,24 @@ class ProfileInspector(
                         val shouldQueryTray = wasPrivateToPublic ||
                             forceFullPagination ||
                             neverCheckedTray ||
-                            (nowMs - lastTrayAt >= HIGHLIGHT_TRAY_REFRESH_INTERVAL_MS)
+                            (nowMs - lastTrayAt >= storyIntervalMs)
 
                         val highlightEntities = if (shouldQueryTray) {
-                            lastHighlightTrayCheckMs[cleanUser] = nowMs
                             val trayResult = instagramEngine.fetchUserHighlightsDetailed(
                                 userId = effectiveTargetId,
                                 cookieString = effectiveCookie,
                                 username = cleanUser,
-                                isPrivate = resolvedPrivate
+                                isPrivate = resolvedPrivate,
+                                profileGatewayPolicy = profileGwPolicy,
+                                forceFresh = wasPrivateToPublic || forceFullPagination
                             )
                             val highlights = trayResult.highlights
+                            // Only start cooldown timer if result was authoritative or non-empty (so transient failures right after Private->Public retry promptly)
+                            if (trayResult.authoritative || highlights.isNotEmpty()) {
+                                lastHighlightTrayCheckMs[cleanUser] = nowMs
+                            } else {
+                                AppLogger.w("ProfileInspector", "Highlights tray non-authoritative/empty for @$cleanUser (wasP2P=$wasPrivateToPublic); will allow retry on next cycle")
+                            }
                             if (trayResult.authoritative && hadHighlightBaseline) {
                                 val liveHlIds = highlights.map { it.id }.toHashSet()
                                 for (liveId in liveHlIds) {
@@ -2497,7 +2593,7 @@ class ProfileInspector(
                             // Phase B: Diff & queue stories inside each highlight tray (respecting manual pause)
                             val highlightsNeedingArchive = highlightEntities.filter { hlEntity ->
                                 val cachedMedia = highlightDao.getMediaListForHighlight(hlEntity.id)
-                                if (cachedMedia.isEmpty()) return@filter true
+                                if (wasPrivateToPublic || cachedMedia.isEmpty()) return@filter true
                                 val countChanged = hlEntity.mediaCount > 0 && hlEntity.mediaCount != cachedMedia.count { !it.isVanished }
                                 val anyMissingVault = cachedMedia.any { item ->
                                     !item.isVanished &&
@@ -2507,12 +2603,14 @@ class ProfileInspector(
                                             File(item.localPath).length() == 0L
                                         )
                                 }
-                                shouldQueryTray || countChanged || anyMissingVault
+                                forceFullPagination || countChanged || anyMissingVault
                             }
 
                             if (highlightsNeedingArchive.isNotEmpty()) {
-                                // Keep tray fetch concurrency modest (max 2) and share mediaCacheSemaphore (max 3)
-                                // so CDN media downloads never saturate OkHttp's per-host pool and time out.
+                                AppLogger.i(
+                                    "ProfileInspector",
+                                    "Highlights Phase B (@$cleanUser): fetching/archiving ${highlightsNeedingArchive.size}/${highlightEntities.size} trays (wasP2P=$wasPrivateToPublic)"
+                                )
                                 val storySem = Semaphore(2)
                                 highlightsNeedingArchive.map { hlEntity ->
                                     async {
@@ -2521,7 +2619,10 @@ class ProfileInspector(
                                                 archiveHighlightStoriesForEntity(
                                                     highlight = hlEntity,
                                                     cookie = effectiveCookie,
-                                                    notifyChanges = hadHighlightBaseline && !wasPrivateToPublic
+                                                    notifyChanges = hadHighlightBaseline && !wasPrivateToPublic,
+                                                    userInitiated = wasPrivateToPublic,
+                                                    profileGatewayPolicy = profileGwPolicy,
+                                                    forceFresh = wasPrivateToPublic || forceFullPagination
                                                 )
                                             } catch (e: Exception) {
                                                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -2531,6 +2632,8 @@ class ProfileInspector(
                                     }
                                 }.awaitAll()
                             }
+                            // Ensure any pending highlight media items already in DB are also queued into the download orchestrator
+                            mediaDownloadOrchestrator?.enqueuePendingHighlightsForUser(cleanUser, userInitiated = wasPrivateToPublic)
                         }
                     } catch (e: Exception) {
                         AppLogger.w("ProfileInspector", "Highlights parallel job failed for @$cleanUser: ${e.message}")
@@ -2539,10 +2642,21 @@ class ProfileInspector(
                 }
 
                 val postsJob = async {
+                    if (!allowPosts) {
+                        AppLogger.d("ProfileInspector", "Posts sync disabled for @$cleanUser; skipping")
+                        _postSyncState.value = _postSyncState.value + (cleanUser to PostSyncStatus.COMPLETED)
+                        return@async 0
+                    }
                     if (knownZeroPosts && !forceFullPagination && !wasPrivateToPublic && !postCountDropped) {
                         _postSyncState.value = _postSyncState.value + (cleanUser to PostSyncStatus.COMPLETED)
                         return@async 0
                     }
+                    if (!postsIntervalDue && !forceFullPagination && !wasPrivateToPublic && !postCountDropped && existingPostsCount > 0) {
+                        AppLogger.d("ProfileInspector", "Posts sync cooldown active for @$cleanUser (${(nowStartMs - lastPostsAt) / 60000}m/${postsIntervalMs / 60000}m); skipping")
+                        _postSyncState.value = _postSyncState.value + (cleanUser to PostSyncStatus.COMPLETED)
+                        return@async existingPostsCount
+                    }
+                    lastPostsSyncCheckMs[cleanUser] = System.currentTimeMillis()
                     var count = 0
                     val postResult = if (needsFullPagination) {
                         val effectiveTargetTotal = if (maxPostsLimit > 0 && expectedTotal > 0L) {
@@ -2560,7 +2674,8 @@ class ProfileInspector(
                             maxPosts = maxPostsLimit,
                             expectedTotal = expectedTotal,
                             isPrivate = resolvedPrivate,
-                            pageDelayMs = speedPreset.pageDelayMs
+                            pageDelayMs = speedPreset.pageDelayMs,
+                            profileGatewayPolicy = profileGwPolicy
                         ) { pageItems, discoveredTotal ->
                             persistAndEnqueuePostPage(cleanUser, pageItems)
                             val liveInDb = database.postDao().getActivePostsCountForUser(cleanUser)
@@ -2718,26 +2833,45 @@ class ProfileInspector(
             maxLimit > 0 -> minOf(target.mediaCount, maxLimit.toLong())
             else -> target.mediaCount
         }
-        val missingPosts = (effectiveExpected > 0L && activePosts.size.toLong() < effectiveExpected) ||
-            (activePosts.isEmpty() && target.mediaCount > 0L)
+        val nowMs = System.currentTimeMillis()
+        val postsIntervalMs = target.postsCheckIntervalMinutes.coerceIn(5, 720) * 60_000L
+        val lastPostsAt = lastPostsSyncCheckMs[cleanUser] ?: 0L
+        val postsIntervalDue = lastPostsAt == 0L || (nowMs - lastPostsAt >= postsIntervalMs)
+        val missingPosts = target.syncPosts && postsIntervalDue && (
+            (effectiveExpected > 0L && activePosts.size.toLong() < effectiveExpected) ||
+                (activePosts.isEmpty() && target.mediaCount > 0L)
+            )
 
         val highlights = database.highlightDao().getHighlightsListForUser(cleanUser)
+        val storyIntervalMs = target.storiesCheckIntervalMinutes.coerceIn(3, 720) * 60_000L
         val lastTrayCheckAt = lastHighlightTrayCheckMs[cleanUser] ?: 0L
-        val trayCheckDue = lastTrayCheckAt == 0L ||
-            (System.currentTimeMillis() - lastTrayCheckAt >= HIGHLIGHT_TRAY_REFRESH_INTERVAL_MS)
+        val trayCheckDue = target.syncHighlights && (lastTrayCheckAt == 0L || (nowMs - lastTrayCheckAt >= storyIntervalMs))
         val missingHighlights = trayCheckDue
-        val hasEmptyHighlightStories = highlights.any { hl ->
+        val hasEmptyHighlightStories = target.syncHighlights && highlights.any { hl ->
             !hl.isVanished && database.highlightDao().getMediaListForHighlight(hl.id).isEmpty()
         }
+        val pendingHighlightDownloads = if (target.syncHighlights || target.syncStories) {
+            (database.highlightDao().getAllHighlightMediaListForUser(cleanUser) +
+                database.highlightDao().getArchivedStoriesListForUser(cleanUser)).count { item ->
+                if (item.isVanished || item.downloadStatus in setOf("paused", "cancelled")) return@count false
+                val fileOk = !item.localPath.startsWith("http") &&
+                    File(item.localPath).exists() &&
+                    File(item.localPath).length() > 0L
+                !fileOk || item.downloadStatus != "complete"
+            }
+        } else 0
 
         if (pendingDownloads > 0 && mediaDownloadOrchestrator?.isAutoQueueSuppressed() != true) {
             mediaDownloadOrchestrator?.enqueuePendingForUser(cleanUser)
+        }
+        if (pendingHighlightDownloads > 0 && mediaDownloadOrchestrator?.isAutoQueueSuppressed() != true) {
+            mediaDownloadOrchestrator?.enqueuePendingHighlightsForUser(cleanUser)
         }
 
         if (missingPosts || missingHighlights || hasEmptyHighlightStories) {
             AppLogger.i(
                 "ProfileInspector",
-                "Auto-backfill @$cleanUser: posts=${posts.size}/${target.mediaCount} pendingDl=$pendingDownloads highlights=${highlights.size} emptyHl=$hasEmptyHighlightStories"
+                "Auto-backfill @$cleanUser: posts=${posts.size}/${target.mediaCount} pendingDl=$pendingDownloads pendingHlDl=$pendingHighlightDownloads highlights=${highlights.size} emptyHl=$hasEmptyHighlightStories"
             )
             archiveHighlightsAndPosts(
                 username = cleanUser,
@@ -2749,7 +2883,7 @@ class ProfileInspector(
             )
             return@withContext true
         }
-        pendingDownloads > 0
+        pendingDownloads > 0 || pendingHighlightDownloads > 0
     }
 
     suspend fun syncAllPostsNow(username: String): PostSyncStatus = withContext(Dispatchers.IO) {
@@ -2772,16 +2906,28 @@ class ProfileInspector(
         highlight: HighlightEntity,
         cookie: String?,
         notifyChanges: Boolean = false,
-        userInitiated: Boolean = false
+        userInitiated: Boolean = false,
+        profileGatewayPolicy: String? = null,
+        forceFresh: Boolean = false
     ): List<HighlightMediaEntity> = withContext(Dispatchers.IO) {
         val cleanUser = highlight.username.trim().trimStart('@').lowercase()
         val dao = database.highlightDao()
         val existingMedia = dao.getMediaListForHighlight(highlight.id)
         val existingById = existingMedia.associateBy { it.id }
         val existingByNormId = existingMedia.associateBy { normalizeMediaId(it.id) }
+        val effectiveGwPolicy = profileGatewayPolicy ?: database.targetDao().getTarget(cleanUser)?.apiGatewayPolicy
 
-        val stories = instagramEngine.fetchHighlightStories(highlight.id, cookie, username = cleanUser)
-        if (stories.isEmpty()) return@withContext existingMedia
+        val stories = instagramEngine.fetchHighlightStories(
+            highlightId = highlight.id,
+            cookieString = cookie,
+            username = cleanUser,
+            profileGatewayPolicy = effectiveGwPolicy,
+            forceFresh = forceFresh
+        )
+        if (stories.isEmpty()) {
+            AppLogger.w("ProfileInspector", "archiveHighlightStories('${highlight.title}', @$cleanUser, id=${highlight.id}): 0 items returned (cached=${existingMedia.size})")
+            return@withContext existingMedia
+        }
 
         val nowMs = System.currentTimeMillis()
         val vaultManager = VaultStorageManager.getInstance(context)
@@ -2814,6 +2960,13 @@ class ProfileInspector(
                 else -> "pending"
             }
 
+            val normalizedTakenAt = TimestampNormalizer.toEpochMillis(
+                story.takenAt,
+                fallbackMs = prev?.takenAt?.let { TimestampNormalizer.toEpochMillis(it, 0L) }?.takeIf { it > 0L }
+                    ?: prev?.archivedAt?.takeIf { it >= TimestampNormalizer.MIN_VALID_EPOCH_MS }
+                    ?: nowMs
+            )
+
             val ent = HighlightMediaEntity(
                 id = canonicalId,
                 highlightId = highlight.id,
@@ -2821,7 +2974,7 @@ class ProfileInspector(
                 mediaType = story.mediaType,
                 mediaUrl = story.mediaUrl,
                 localPath = localPath,
-                takenAt = story.takenAt,
+                takenAt = normalizedTakenAt,
                 fileSize = fileSize,
                 isVanished = false,
                 vanishedAt = null,
@@ -3010,7 +3163,8 @@ class ProfileInspector(
         target: TargetEntity,
         cookie: String?,
         notifyChanges: Boolean,
-        userInitiated: Boolean = false
+        userInitiated: Boolean = false,
+        forceFresh: Boolean = false
     ): List<HighlightMediaEntity> = withContext(Dispatchers.IO) {
         val cleanUser = target.username.trim().trimStart('@').lowercase()
         val virtualId = "active_story:$cleanUser"
@@ -3022,7 +3176,7 @@ class ProfileInspector(
 
         var resolvedTargetId = target.instagramId?.takeIf { it.isNotBlank() }
         if (resolvedTargetId == null || (viewerDsUserId != null && resolvedTargetId == viewerDsUserId)) {
-            val fresh = instagramEngine.fetchProfile(cleanUser, cookieString = null).getOrNull()
+            val fresh = instagramEngine.fetchProfile(cleanUser, cookieString = null, profileGatewayPolicy = target.apiGatewayPolicy).getOrNull()
             if (!fresh?.instagramId.isNullOrBlank()) {
                 resolvedTargetId = fresh!!.instagramId
                 database.targetDao().insertTarget(
@@ -3038,7 +3192,9 @@ class ProfileInspector(
         val feedResult = instagramEngine.fetchActiveUserStoriesDetailed(
             userId = resolvedTargetId,
             username = cleanUser,
-            cookieString = cookie
+            cookieString = cookie,
+            profileGatewayPolicy = target.apiGatewayPolicy,
+            forceFresh = forceFresh
         )
         val freshStories = feedResult.stories
         val nowMs = System.currentTimeMillis()
@@ -3073,6 +3229,13 @@ class ProfileInspector(
                     else -> "pending"
                 }
 
+                val normalizedTakenAt = TimestampNormalizer.toEpochMillis(
+                    story.takenAt,
+                    fallbackMs = prev?.takenAt?.let { TimestampNormalizer.toEpochMillis(it, 0L) }?.takeIf { it > 0L }
+                        ?: prev?.archivedAt?.takeIf { it >= TimestampNormalizer.MIN_VALID_EPOCH_MS }
+                        ?: nowMs
+                )
+
                 val ent = HighlightMediaEntity(
                     id = canonicalId,
                     highlightId = virtualId,
@@ -3080,7 +3243,7 @@ class ProfileInspector(
                     mediaType = story.mediaType,
                     mediaUrl = story.mediaUrl,
                     localPath = localPath,
-                    takenAt = story.takenAt,
+                    takenAt = normalizedTakenAt,
                     fileSize = fileSize,
                     isVanished = false,
                     vanishedAt = null,
@@ -3098,6 +3261,18 @@ class ProfileInspector(
 
             if (entities.isNotEmpty()) {
                 dao.insertHighlightMedia(entities)
+                val storyWindowMs = 24L * 60L * 60L * 1000L
+                val newestFetchedMs = entities.maxOf { it.takenAt }
+                val activeStoryTs = if (newestFetchedMs > 0L && (nowMs - newestFetchedMs) in (-5L * 60_000L) until storyWindowMs) {
+                    newestFetchedMs
+                } else {
+                    nowMs
+                }
+                database.targetDao().updateLatestStoryAt(cleanUser, activeStoryTs)
+                AppLogger.i(
+                    "ProfileInspector",
+                    "Updated @$cleanUser latestStoryAt=$activeStoryTs (${entities.size} active stories)"
+                )
             }
             if (unarchivedToQueue.isNotEmpty()) {
                 mediaDownloadOrchestrator?.enqueueHighlightMediaBatch(
@@ -3105,6 +3280,14 @@ class ProfileInspector(
                     highlightTitle = null,
                     userInitiated = userInitiated
                 )
+            }
+        } else if (feedResult.authoritative) {
+            val cutoff24h = nowMs - (24L * 60L * 60L * 1000L)
+            val remainingActive = existingStories.any { !it.isVanished && TimestampNormalizer.toEpochMillis(it.takenAt, 0L) >= cutoff24h }
+            val latestStoryMs = TimestampNormalizer.toEpochMillis(target.latestStoryAt, 0L)
+            val stillIndicatedByProfile = latestStoryMs > 0L && (nowMs - latestStoryMs) in (-5L * 60_000L) until (24L * 60L * 60L * 1000L)
+            if (!remainingActive && !stillIndicatedByProfile && target.latestStoryAt > 0L) {
+                database.targetDao().updateLatestStoryAt(cleanUser, 0L)
             }
         }
 
@@ -3311,7 +3494,9 @@ class ProfileInspector(
                 userId = target.instagramId,
                 cookieString = cookie,
                 username = cleanUser,
-                isPrivate = target.isPrivate
+                isPrivate = target.isPrivate,
+                profileGatewayPolicy = target.apiGatewayPolicy,
+                forceFresh = true
             )
             val nowMs = System.currentTimeMillis()
             val activeHighlights = if (trayResult.highlights.isNotEmpty()) {
@@ -3363,7 +3548,9 @@ class ProfileInspector(
                                     highlight = hlEntity,
                                     cookie = cookie,
                                     notifyChanges = false,
-                                    userInitiated = true
+                                    userInitiated = true,
+                                    profileGatewayPolicy = target.apiGatewayPolicy,
+                                    forceFresh = true
                                 ).size
                             } catch (e: Exception) {
                                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -3525,12 +3712,16 @@ class ProfileInspector(
                 val mediaId = com.instalogger.app.engine.comments.CommentTreeEngine.shortcodeToMediaId(cleanCode)
                 val pageDelay = getSettingsManager().archiverSpeedPreset.value.pageDelayMs
 
+                val targetGwPolicy = if (!effectiveRepostContext) {
+                    database.targetDao().getTarget(cleanUser)?.apiGatewayPolicy
+                } else null
                 val result = instagramEngine.fetchPostComments(
                     shortcode = cleanCode,
                     cookieString = cookie,
                     maxComments = maxComments,
                     reportedTotalCount = post.commentCount,
-                    pageDelayMs = pageDelay
+                    pageDelayMs = pageDelay,
+                    profileGatewayPolicy = targetGwPolicy
                 ) { batch, discoveredTotal ->
                     val now = System.currentTimeMillis()
                     val entities = batch.map { item ->

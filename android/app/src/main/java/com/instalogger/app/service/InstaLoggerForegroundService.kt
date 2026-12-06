@@ -237,7 +237,11 @@ class InstaLoggerForegroundService : Service() {
                             liveTargets.map { target ->
                                 async {
                                     targetSem.withPermit {
-                                        val intervalMs = if (target.isTurbo) 15_000L else (target.checkIntervalSeconds * 1000L)
+                                        val intervalMs = if (target.isTurbo) {
+                                            minOf(target.checkIntervalSeconds.coerceAtLeast(30L), 60L) * 1000L
+                                        } else {
+                                            target.checkIntervalSeconds.coerceAtLeast(30L) * 1000L
+                                        }
                                         val lastCheck = target.lastCheckedAt ?: 0L
                                         val backoffUntil = failureBackoffUntilMs[target.username] ?: 0L
 
@@ -250,9 +254,17 @@ class InstaLoggerForegroundService : Service() {
                                                 } else {
                                                     val failCount = (consecutiveFailures[target.username] ?: 0) + 1
                                                     consecutiveFailures[target.username] = failCount
-                                                    val delayMs = (30_000L shl (failCount - 1).coerceAtMost(4)).coerceAtMost(300_000L)
+                                                    val isNotFound = res.exceptionOrNull() is com.instalogger.app.engine.ProfileNotFoundException
+                                                    val delayMs = if (isNotFound) {
+                                                        30L * 60L * 1000L // 30m backoff for non-existent/deleted account
+                                                    } else {
+                                                        (30_000L shl (failCount - 1).coerceAtMost(4)).coerceAtMost(300_000L)
+                                                    }
                                                     failureBackoffUntilMs[target.username] = System.currentTimeMillis() + delayMs
-                                                    AppLogger.w("ForegroundService", "Backoff @${target.username} for ${delayMs / 1000}s after failure #$failCount")
+                                                    AppLogger.w(
+                                                        "ForegroundService",
+                                                        "Backoff @${target.username} for ${delayMs / 1000}s after failure #$failCount (${if (isNotFound) "NOT_FOUND" else res.exceptionOrNull()?.message?.take(80) ?: "unknown"})"
+                                                    )
                                                 }
                                             } catch (e: Exception) {
                                                 val failCount = (consecutiveFailures[target.username] ?: 0) + 1

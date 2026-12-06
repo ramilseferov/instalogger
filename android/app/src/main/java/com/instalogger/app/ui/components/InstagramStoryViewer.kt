@@ -52,6 +52,7 @@ import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.ShapeTokens
 import com.instalogger.app.ui.theme.StatusAmber
 import com.instalogger.app.ui.theme.StatusGreen
+import com.instalogger.app.util.TimestampNormalizer
 import com.instalogger.app.util.VaultPlaybackBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -470,8 +471,14 @@ private fun StoryMediaStage(
                             else -> ""
                         }
                     }
+                    val normalizedTakenAt = remember(currentMedia.takenAt, currentMedia.archivedAt) {
+                        TimestampNormalizer.toEpochMillis(
+                            currentMedia.takenAt,
+                            fallbackMs = TimestampNormalizer.toEpochMillis(currentMedia.archivedAt, fallbackMs = System.currentTimeMillis())
+                        )
+                    }
                     Text(
-                        text = "${safeIndex + 1}/${mediaList.size} · ${timeFormat.format(Date(currentMedia.takenAt))}$sizePart",
+                        text = "${safeIndex + 1}/${mediaList.size} · ${timeFormat.format(Date(normalizedTakenAt))}$sizePart",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.78f)
                     )

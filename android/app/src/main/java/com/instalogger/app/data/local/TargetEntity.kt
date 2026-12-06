@@ -42,10 +42,22 @@ data class TargetEntity(
     val poolFollowingBaseline: Long = 0L,
     val poolFollowingStartedAt: Long = 0L,
     val poolFollowingLastAlertAt: Long = 0L,
-    val poolPendingFlickerCount: Long = -1L
+    val poolPendingFlickerCount: Long = -1L,
+    // Per-profile monitoring & Cloud API Gateway overrides
+    val apiGatewayPolicy: String = "GLOBAL", // GLOBAL | FALLBACK | PRIORITY | OFF
+    val syncStories: Boolean = true,
+    val syncHighlights: Boolean = true,
+    val syncPosts: Boolean = true,
+    val syncReposts: Boolean = true,
+    val syncAudience: Boolean = true,
+    val storiesCheckIntervalMinutes: Int = 15,
+    val postsCheckIntervalMinutes: Int = 30
 ) {
     val hasActiveStory: Boolean
-        get() = latestStoryAt > 0L && (System.currentTimeMillis() - latestStoryAt) < ACTIVE_STORY_WINDOW_MS
+        get() {
+            val ms = com.instalogger.app.util.TimestampNormalizer.toEpochMillis(latestStoryAt, fallbackMs = 0L)
+            return ms > 0L && (System.currentTimeMillis() - ms) in (-5L * 60_000L) until ACTIVE_STORY_WINDOW_MS
+        }
 
     fun followerPoolState(): PoolMetricState = PoolMetricState(
         baseline = poolFollowerBaseline,

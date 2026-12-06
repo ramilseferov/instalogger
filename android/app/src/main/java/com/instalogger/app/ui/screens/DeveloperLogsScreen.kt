@@ -91,34 +91,43 @@ fun DeveloperLogsScreen(
 
     var selectedLevel by remember { mutableStateOf<LogLevel?>(null) }
     var selectedTag by remember { mutableStateOf<String?>(null) }
+    var selectedTarget by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var autoScroll by remember { mutableStateOf(true) }
     var showConfigPanel by remember { mutableStateOf(false) }
     var showExportMenu by remember { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val gwState by app.relayGatewayManager.state.collectAsStateWithLifecycle()
+    val activeDlCount by app.mediaDownloadOrchestrator.activeDownloadCount.collectAsStateWithLifecycle()
+    val queuedDlCount by app.mediaDownloadOrchestrator.queuedDownloadCount.collectAsStateWithLifecycle()
 
     val availableTags = remember(allLogs) {
         allLogs.map { it.tag }.distinct().sorted()
     }
+    val availableTargets = remember(allLogs) {
+        allLogs.mapNotNull { it.targetUsername }.distinct().sorted()
+    }
 
-    val filteredLogs = remember(allLogs, selectedLevel, selectedTag, searchQuery) {
+    val filteredLogs = remember(allLogs, selectedLevel, selectedTag, selectedTarget, searchQuery) {
         val q = searchQuery.trim()
         allLogs.filter { entry ->
             val levelOk = selectedLevel == null || entry.level == selectedLevel
             val tagOk = selectedTag == null || entry.tag == selectedTag
+            val targetOk = selectedTarget == null || entry.targetUsername.equals(selectedTarget, ignoreCase = true)
             val queryOk = q.isEmpty() ||
                 entry.tag.contains(q, ignoreCase = true) ||
                 entry.message.contains(q, ignoreCase = true) ||
+                (entry.targetUsername?.contains(q, ignoreCase = true) == true) ||
                 (entry.stackTrace?.contains(q, ignoreCase = true) == true)
-            levelOk && tagOk && queryOk
+            levelOk && tagOk && targetOk && queryOk
         }
     }
 
     val errorCount = remember(allLogs) { allLogs.count { it.level == LogLevel.ERROR } }
     val warnCount = remember(allLogs) { allLogs.count { it.level == LogLevel.WARN } }
 
-    LaunchedEffect(selectedLevel, selectedTag, searchQuery) {
+    LaunchedEffect(selectedLevel, selectedTag, selectedTarget, searchQuery) {
         if (filteredLogs.isNotEmpty()) {
             listState.scrollToItem(if (autoScroll) filteredLogs.lastIndex else 0)
         }
@@ -270,6 +279,19 @@ fun DeveloperLogsScreen(
                                     onClick = {
                                         showExportMenu = false
                                         copyToClipboard("InstaLogger Logs", AppLogger.formatDump(filteredLogs))
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.dev_logs_emit_diagnostics)) },
+                                    leadingIcon = { Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    onClick = {
+                                        showExportMenu = false
+                                        scope.launch(Dispatchers.IO) {
+                                            val header = AppLogger.buildDiagnosticHeader(context)
+                                            header.lineSequence().filter { it.isNotBlank() }.forEach { line ->
+                                                AppLogger.i("Diagnostics", line)
+                                            }
+                                        }
                                     }
                                 )
                             }
@@ -456,6 +478,56 @@ fun DeveloperLogsScreen(
                         )
                     }
 
+                    // Live telemetry summary strip (Session, Cloud API usage, Downloads)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val sessionOk = remember { app.sessionManager.hasSession() }
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = (if (sessionOk) StatusGreen else warnTint).copy(alpha = 0.13f)
+                        ) {
+                            Text(
+                                text = if (sessionOk) "Session: ON" else "Session: OFF",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (sessionOk) StatusGreen else warnTint,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = AccentBlue.copy(alpha = 0.12f)
+                        ) {
+                            Text(
+                                text = "API: ${gwState.mode.key} (${gwState.todayUsed}d / ${gwState.monthlyUsed}/${gwState.monthlyLimit}m)",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AccentBlue,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Text(
+                                text = "DL: $activeDlCount/$queuedDlCount",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
@@ -614,6 +686,60 @@ fun DeveloperLogsScreen(
                             }
                         }
                     }
+
+                    if (availableTargets.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val allTargetsActive = selectedTarget == null
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (allTargetsActive) infoTint.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(
+                                    if (allTargetsActive) 1.2.dp else 0.75.dp,
+                                    if (allTargetsActive) infoTint else MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { selectedTarget = null }
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.dev_logs_all_targets),
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (allTargetsActive) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (allTargetsActive) infoTint else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                            availableTargets.forEach { targetName ->
+                                val active = selectedTarget == targetName
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (active) infoTint.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(
+                                        if (active) 1.2.dp else 0.75.dp,
+                                        if (active) infoTint else MaterialTheme.colorScheme.outlineVariant
+                                    ),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { selectedTarget = if (active) null else targetName }
+                                ) {
+                                    Text(
+                                        text = "@$targetName",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (active) infoTint else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -659,7 +785,7 @@ fun DeveloperLogsScreen(
                         }
                     }
                 } else {
-                    key(selectedLevel, selectedTag) {
+                    key(selectedLevel, selectedTag, selectedTarget) {
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
@@ -789,12 +915,29 @@ private fun CleanLogEntryCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (entry.repeatCount > 1) {
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = AccentBlue.copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = "x${entry.repeatCount}",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = AccentBlue,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                 }
                 Text(
-                    text = timeStr,
+                    text = if (entry.threadName.isNotBlank()) "${entry.threadName} · $timeStr" else timeStr,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 10.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 

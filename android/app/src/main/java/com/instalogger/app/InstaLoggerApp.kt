@@ -280,7 +280,35 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
                     isReady = false
                 )
                 runCatching {
-                    database.targetDao().getActiveTargets()
+                    // Self-heal any legacy seconds-epoch timestamps (1970-01-21) safely on startup
+                    val wdb = database.openHelper.writableDatabase
+                    wdb.execSQL("UPDATE highlight_media SET takenAt = takenAt * 1000 WHERE takenAt >= 946684800 AND takenAt < 100000000000")
+                    wdb.execSQL("UPDATE highlight_media SET takenAt = archivedAt WHERE (takenAt <= 0 OR takenAt < 946684800000) AND archivedAt >= 946684800000")
+                    wdb.execSQL("UPDATE posts SET postedAt = postedAt * 1000 WHERE postedAt >= 946684800 AND postedAt < 100000000000")
+                    wdb.execSQL("UPDATE targets SET latestStoryAt = latestStoryAt * 1000 WHERE latestStoryAt >= 946684800 AND latestStoryAt < 100000000000")
+                    // Backfill targets.latestStoryAt from any active (<24h) non-vanished stories already in highlight_media
+                    val storyCutoffMs = System.currentTimeMillis() - (24L * 60L * 60L * 1000L)
+                    wdb.execSQL(
+                        """
+                        UPDATE targets
+                        SET latestStoryAt = COALESCE(
+                            (SELECT MAX(hm.takenAt)
+                             FROM highlight_media hm
+                             WHERE LOWER(hm.highlightId) = 'active_story:' || LOWER(targets.username)
+                               AND hm.isVanished = 0
+                               AND hm.takenAt >= ?),
+                            latestStoryAt
+                        )
+                        WHERE latestStoryAt < ?
+                        """.trimIndent(),
+                        arrayOf(storyCutoffMs, storyCutoffMs)
+                    )
+                    val allTargets = database.targetDao().getAllTargetsList()
+                    val gw = relayGatewayManager.state.value
+                    AppLogger.i(
+                        "Startup",
+                        "Engine ready: targets=${allTargets.size}, session=${sessionManager.hasSession()}, gwMode=${gw.mode.key}, gwUsed=${gw.todayUsed}d/${gw.monthlyUsed}/${gw.monthlyLimit}m"
+                    )
                 }
 
                 // Stage 3: Verify Instagram session state & run one-pass encrypted Vault migration sweep

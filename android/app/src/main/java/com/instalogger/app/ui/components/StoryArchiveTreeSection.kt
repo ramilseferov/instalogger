@@ -47,6 +47,7 @@ import com.instalogger.app.ui.theme.ShapeTokens
 import com.instalogger.app.ui.theme.StatusAmber
 import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.ui.theme.StatusRed
+import com.instalogger.app.util.TimestampNormalizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -78,12 +79,19 @@ data class StoryYearGroup(
     val totalCount: Int
 )
 
+fun normalizeStoryDisplayTimeMs(story: HighlightMediaEntity): Long {
+    val normalizedTaken = TimestampNormalizer.toEpochMillis(story.takenAt, fallbackMs = 0L)
+    if (normalizedTaken > 0L) return normalizedTaken
+    val normalizedArchived = TimestampNormalizer.toEpochMillis(story.archivedAt, fallbackMs = 0L)
+    return if (normalizedArchived > 0L) normalizedArchived else System.currentTimeMillis()
+}
+
 fun buildStoryChronologicalTree(stories: List<HighlightMediaEntity>): List<StoryYearGroup> {
     if (stories.isEmpty()) return emptyList()
     val cal = Calendar.getInstance()
 
     val byYear = stories.groupBy { s ->
-        cal.timeInMillis = s.takenAt
+        cal.timeInMillis = normalizeStoryDisplayTimeMs(s)
         cal.get(Calendar.YEAR)
     }
 
@@ -91,26 +99,26 @@ fun buildStoryChronologicalTree(stories: List<HighlightMediaEntity>): List<Story
         .sortedByDescending { it.key }
         .map { (year, yearStories) ->
             val byMonth = yearStories.groupBy { s ->
-                cal.timeInMillis = s.takenAt
+                cal.timeInMillis = normalizeStoryDisplayTimeMs(s)
                 cal.get(Calendar.MONTH)
             }
             val months = byMonth.entries
                 .sortedByDescending { it.key }
                 .map { (month, monthStories) ->
                     val byDay = monthStories.groupBy { s ->
-                        cal.timeInMillis = s.takenAt
+                        cal.timeInMillis = normalizeStoryDisplayTimeMs(s)
                         cal.get(Calendar.DAY_OF_MONTH)
                     }
                     val days = byDay.entries
                         .sortedByDescending { it.key }
                         .map { (day, dayStories) ->
-                            val sortedDay = dayStories.sortedByDescending { it.takenAt }
+                            val sortedDay = dayStories.sortedByDescending { normalizeStoryDisplayTimeMs(it) }
                             StoryDayGroup(
                                 dayKey = String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, day),
                                 year = year,
                                 month = month,
                                 dayOfMonth = day,
-                                sampleTimestamp = sortedDay.first().takenAt,
+                                sampleTimestamp = normalizeStoryDisplayTimeMs(sortedDay.first()),
                                 stories = sortedDay
                             )
                         }
@@ -118,7 +126,7 @@ fun buildStoryChronologicalTree(stories: List<HighlightMediaEntity>): List<Story
                         monthKey = String.format(Locale.US, "%04d-%02d", year, month + 1),
                         year = year,
                         month = month,
-                        sampleTimestamp = monthStories.maxOf { it.takenAt },
+                        sampleTimestamp = monthStories.maxOf { normalizeStoryDisplayTimeMs(it) },
                         days = days,
                         totalCount = monthStories.size
                     )
@@ -345,7 +353,7 @@ fun LazyListScope.storyArchiveTreeItems(
                                                         val storyIdx = indexById[story.id] ?: 0
                                                         StoryTreeGridCard(
                                                             story = story,
-                                                            isActiveNow = !story.isVanished && story.takenAt >= activeStoryCutoff,
+                                                            isActiveNow = !story.isVanished && normalizeStoryDisplayTimeMs(story) >= activeStoryCutoff,
                                                             downloadState = downloadStates[story.id],
                                                             locale = locale,
                                                             onOpen = { onOpenStory(storyIdx) },
@@ -762,8 +770,8 @@ private fun StoryTreeGridCard(
     val isDownloading = downloadState?.isActive == true
     val isPaused = downloadState?.isPaused == true || story.downloadStatus == "paused"
 
-    val timeLabel = remember(story.takenAt, locale) {
-        SimpleDateFormat("HH:mm", locale).format(Date(story.takenAt))
+    val timeLabel = remember(story.takenAt, story.archivedAt, locale) {
+        SimpleDateFormat("HH:mm", locale).format(Date(normalizeStoryDisplayTimeMs(story)))
     }
 
     val shape = RoundedCornerShape(12.dp)

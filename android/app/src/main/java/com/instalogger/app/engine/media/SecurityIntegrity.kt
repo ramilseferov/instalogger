@@ -42,10 +42,17 @@ object MediaUrlGuard {
         "instagram.com",
         "cdninstagram.com",
         "fbcdn.net",
-        "fbsbx.com"
+        "fbsbx.com",
+        "akamaized.net",
+        "cloudfront.net",
+        "scraperapi.to"
     )
 
-    fun isAllowedMediaUrl(url: String?, allowLocalHost: Boolean = false): Boolean {
+    fun isAllowedMediaUrl(
+        url: String?,
+        allowLocalHost: Boolean = false,
+        extraAllowedHost: String? = null
+    ): Boolean {
         if (url.isNullOrBlank()) return false
         return try {
             val uri = URI(url.trim())
@@ -59,6 +66,10 @@ object MediaUrlGuard {
             }
 
             if (scheme != "https") return false
+            if (!extraAllowedHost.isNullOrBlank()) {
+                val extra = extraAllowedHost.trim().lowercase(Locale.ROOT)
+                if (host == extra || host.endsWith(".$extra")) return true
+            }
             ALLOWED_HOST_SUFFIXES.any { suffix ->
                 host == suffix || host.endsWith(".$suffix")
             }

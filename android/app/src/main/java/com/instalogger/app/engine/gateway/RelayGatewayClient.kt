@@ -13,6 +13,7 @@ import com.instalogger.app.engine.InstagramProfileSnapshot
 import com.instalogger.app.engine.InstagramUserSummary
 import com.instalogger.app.engine.media.CarouselSlideHint
 import com.instalogger.app.util.AppLogger
+import com.instalogger.app.util.TimestampNormalizer
 import com.instalogger.app.util.cleanDisplayText
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -20,12 +21,14 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 enum class GatewayCallStatus {
     SUCCESS,
     EMPTY,
     PARTIAL,
+    NOT_FOUND,
     RATE_LIMITED,
     AUTH_ERROR,
     NETWORK_ERROR,
@@ -54,6 +57,7 @@ data class GatewayStoryMedia(
     val thumbnailUrl: String? = null,
     val audioUrl: String? = null,
     val takenAtSec: Long = 0L,
+    val takenAtMs: Long = TimestampNormalizer.toEpochMillis(takenAtSec),
     val durationSec: Double = 0.0
 )
 
@@ -77,6 +81,10 @@ class RelayGatewayClient(
     private val gson = Gson()
     private val paceLock = Any()
 
+    // Short-TTL in-memory response cache to prevent accidental double-billing of API key credits
+    private data class CachedGatewayResult(val storedAtMs: Long, val result: GatewayCallResult<*>)
+    private val responseCache = ConcurrentHashMap<String, CachedGatewayResult>()
+
     @Volatile
     private var lastRequestAtMs: Long = 0L
 
@@ -88,16 +96,61 @@ class RelayGatewayClient(
         .followSslRedirects(false)
         .build()
 
-    fun fetchUserInfo(username: String): GatewayCallResult<InstagramProfileSnapshot?> {
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> getCached(cacheKey: String, ttlMs: Long): GatewayCallResult<T>? {
+        val entry = responseCache[cacheKey] ?: return null
+        val ageMs = System.currentTimeMillis() - entry.storedAtMs
+        if (ageMs in 0L until ttlMs) {
+            AppLogger.d(TAG, "Gateway CACHE HIT key=$cacheKey age=${ageMs / 1000}s (0 API credits spent)")
+            return entry.result as? GatewayCallResult<T>
+        }
+        responseCache.remove(cacheKey)
+        return null
+    }
+
+    private fun <T> putCached(cacheKey: String, res: GatewayCallResult<T>): GatewayCallResult<T> {
+        if (res.status == GatewayCallStatus.SUCCESS || res.status == GatewayCallStatus.EMPTY || res.status == GatewayCallStatus.PARTIAL || res.status == GatewayCallStatus.NOT_FOUND) {
+            responseCache[cacheKey] = CachedGatewayResult(System.currentTimeMillis(), res)
+        }
+        return res
+    }
+
+    fun invalidateCacheForUser(username: String) {
         val clean = sanitizeUsername(username)
+        responseCache.keys.removeIf { it.endsWith(":$clean") }
+    }
+
+    fun fetchUserInfo(username: String, bypassCache: Boolean = false): GatewayCallResult<InstagramProfileSnapshot?> {
+        val clean = sanitizeUsername(username)
+        val cacheKey = "userInfo:$clean"
+        if (!bypassCache) {
+            getCached<InstagramProfileSnapshot?>(cacheKey, USER_INFO_CACHE_TTL_MS)?.let { return it }
+        }
         val raw = executePost("userInfo", mapOf("username" to clean))
-        if (!raw.isHttpOk) return raw.toErrorResult(null)
+        if (!raw.isHttpOk) {
+            val errRes = raw.toErrorResult<InstagramProfileSnapshot?>(null)
+            return if (errRes.status == GatewayCallStatus.NOT_FOUND) putCached(cacheKey, errRes) else errRes
+        }
+        if (looksLikeNotFoundPayload(raw.root)) {
+            AppLogger.w(TAG, "Gateway /userInfo(@$clean) explicitly reported NOT_FOUND")
+            return putCached(
+                cacheKey,
+                GatewayCallResult(
+                    GatewayCallStatus.NOT_FOUND,
+                    null,
+                    errorMessage = "Profile @$clean does not exist",
+                    latencyMs = raw.latencyMs,
+                    httpCode = raw.httpCode
+                )
+            )
+        }
         val parsed = parseUserInfo(raw.root, clean)
         return if (parsed != null) {
-            GatewayCallResult(GatewayCallStatus.SUCCESS, parsed, latencyMs = raw.latencyMs, httpCode = raw.httpCode)
+            putCached(cacheKey, GatewayCallResult(GatewayCallStatus.SUCCESS, parsed, latencyMs = raw.latencyMs, httpCode = raw.httpCode))
         } else {
+            AppLogger.w(TAG, "Gateway /userInfo(@$clean) returned empty user object -> treating as NOT_FOUND")
             GatewayCallResult(
-                GatewayCallStatus.API_ERROR,
+                GatewayCallStatus.NOT_FOUND,
                 null,
                 errorMessage = "Profile payload missing user data",
                 latencyMs = raw.latencyMs,
@@ -106,49 +159,80 @@ class RelayGatewayClient(
         }
     }
 
-    fun fetchStories(username: String): GatewayCallResult<List<GatewayStoryMedia>> {
+    fun fetchStories(username: String, bypassCache: Boolean = false): GatewayCallResult<List<GatewayStoryMedia>> {
         val clean = sanitizeUsername(username)
+        val cacheKey = "stories:$clean"
+        if (!bypassCache) {
+            getCached<List<GatewayStoryMedia>>(cacheKey, STORIES_CACHE_TTL_MS)?.let { return it }
+        }
         val raw = executePost("stories", mapOf("username" to clean))
         if (!raw.isHttpOk) return raw.toErrorResult(emptyList())
-        return parseStoriesEnvelope(raw.root, raw.latencyMs, raw.httpCode)
+        return putCached(cacheKey, parseStoriesEnvelope(raw.root, raw.latencyMs, raw.httpCode))
     }
 
-    fun fetchHighlights(username: String): GatewayCallResult<List<InstagramHighlight>> {
+    fun fetchHighlights(username: String, bypassCache: Boolean = false): GatewayCallResult<List<InstagramHighlight>> {
         val clean = sanitizeUsername(username)
+        val cacheKey = "highlights:$clean"
+        if (!bypassCache) {
+            getCached<List<InstagramHighlight>>(cacheKey, HIGHLIGHTS_CACHE_TTL_MS)?.let { return it }
+        }
         val raw = executePost("highlights", mapOf("username" to clean))
         if (!raw.isHttpOk) return raw.toErrorResult(emptyList())
-        return parseHighlightsEnvelope(raw.root, raw.latencyMs, raw.httpCode)
+        return putCached(cacheKey, parseHighlightsEnvelope(raw.root, raw.latencyMs, raw.httpCode))
     }
 
-    fun fetchHighlightStories(highlightId: String): GatewayCallResult<List<InstagramHighlightItem>> {
+    fun fetchHighlightStories(highlightId: String, bypassCache: Boolean = false): GatewayCallResult<List<InstagramHighlightItem>> {
         val normalizedId = normalizeHighlightId(highlightId)
+        val cacheKey = "highlightStories:$normalizedId"
+        if (!bypassCache) {
+            getCached<List<InstagramHighlightItem>>(cacheKey, HIGHLIGHT_ITEMS_CACHE_TTL_MS)?.let { return it }
+        }
         val raw = executePost("highlightStories", mapOf("highlightId" to normalizedId))
         if (!raw.isHttpOk) return raw.toErrorResult(emptyList())
         val storiesRes = parseStoriesEnvelope(raw.root, raw.latencyMs, raw.httpCode)
         val mapped = storiesRes.data.map { item ->
+            val resolvedMs = TimestampNormalizer.toEpochMillis(
+                item.takenAtMs.takeIf { it > 0L } ?: item.takenAtSec,
+                fallbackMs = 0L
+            )
             InstagramHighlightItem(
                 id = item.id,
                 highlightId = normalizedId,
                 mediaType = item.mediaType,
                 mediaUrl = item.mediaUrl,
-                takenAt = item.takenAtSec
+                takenAt = resolvedMs
             )
         }
-        return GatewayCallResult(
-            status = storiesRes.status,
-            data = mapped,
-            hasNextPage = storiesRes.hasNextPage,
-            errorMessage = storiesRes.errorMessage,
-            latencyMs = raw.latencyMs,
-            httpCode = raw.httpCode
+        return putCached(
+            cacheKey,
+            GatewayCallResult(
+                status = storiesRes.status,
+                data = mapped,
+                hasNextPage = storiesRes.hasNextPage,
+                errorMessage = storiesRes.errorMessage,
+                latencyMs = raw.latencyMs,
+                httpCode = raw.httpCode
+            )
         )
     }
 
-    fun fetchPosts(username: String): GatewayCallResult<List<InstagramPostItem>> =
-        fetchMediaCollection("posts", sanitizeUsername(username))
+    fun fetchPosts(username: String, bypassCache: Boolean = false): GatewayCallResult<List<InstagramPostItem>> {
+        val clean = sanitizeUsername(username)
+        val cacheKey = "posts:$clean"
+        if (!bypassCache) {
+            getCached<List<InstagramPostItem>>(cacheKey, POSTS_CACHE_TTL_MS)?.let { return it }
+        }
+        return putCached(cacheKey, fetchMediaCollection("posts", clean))
+    }
 
-    fun fetchReels(username: String): GatewayCallResult<List<InstagramPostItem>> =
-        fetchMediaCollection("reels", sanitizeUsername(username))
+    fun fetchReels(username: String, bypassCache: Boolean = false): GatewayCallResult<List<InstagramPostItem>> {
+        val clean = sanitizeUsername(username)
+        val cacheKey = "reels:$clean"
+        if (!bypassCache) {
+            getCached<List<InstagramPostItem>>(cacheKey, POSTS_CACHE_TTL_MS)?.let { return it }
+        }
+        return putCached(cacheKey, fetchMediaCollection("reels", clean))
+    }
 
     fun fetchTaggedPosts(username: String): GatewayCallResult<List<InstagramPostItem>> =
         fetchMediaCollection("taggedPosts", sanitizeUsername(username))
@@ -190,7 +274,7 @@ class RelayGatewayClient(
                 message = "API key is not configured"
             )
         }
-        val res = fetchUserInfo(probeUsername.ifBlank { "instagram" })
+        val res = fetchUserInfo(probeUsername.ifBlank { "instagram" }, bypassCache = true)
         val ok = res.status == GatewayCallStatus.SUCCESS && res.data != null
         val message = when {
             ok -> "Connected (@${res.data?.username})"
@@ -249,9 +333,16 @@ class RelayGatewayClient(
             manager.recordHealthOnly("error", 0L, urlError)
             return RawResponse(false, GatewayCallStatus.API_ERROR, errorMessage = urlError)
         }
+        if (state.isDailyQuotaExceeded) {
+            val msg = "Daily request cap reached (${state.todayUsed}/${state.dailyLimit})"
+            manager.recordHealthOnly("rate_limited", 0L, msg)
+            AppLogger.w(TAG, "Gateway /$endpoint BLOCKED: $msg payload=${payload.values.joinToString(",")}")
+            return RawResponse(false, GatewayCallStatus.RATE_LIMITED, errorMessage = msg)
+        }
         if (state.isQuotaExceeded) {
             val msg = "Monthly request budget reached (${state.monthlyUsed}/${state.monthlyLimit})"
             manager.recordHealthOnly("rate_limited", 0L, msg)
+            AppLogger.w(TAG, "Gateway /$endpoint BLOCKED: $msg payload=${payload.values.joinToString(",")}")
             return RawResponse(false, GatewayCallStatus.RATE_LIMITED, errorMessage = msg)
         }
 
@@ -259,6 +350,7 @@ class RelayGatewayClient(
 
         val targetUrl = "$baseUrl/$endpoint"
         val bodyJson = gson.toJson(payload)
+        val subjectLabel = payload.entries.joinToString(",") { "${it.key}=${it.value}" }
         val request = Request.Builder()
             .url(targetUrl)
             .header("Authorization", "Bearer $apiKey")
@@ -277,28 +369,45 @@ class RelayGatewayClient(
 
                 if (code == 401 || code == 403) {
                     val msg = extractErrorMessage(rawBody) ?: "HTTP $code authentication rejected"
-                    manager.recordRequestUsage("auth_error", latency, msg)
-                    AppLogger.w(TAG, "Gateway /$endpoint auth rejected (HTTP $code, ${latency}ms)")
+                    manager.recordRequestUsage("auth_error", latency, msg, endpoint)
+                    val st = manager.state.value
+                    AppLogger.w(TAG, "Gateway /$endpoint ($subjectLabel) AUTH_ERROR HTTP $code (${latency}ms, quota=${st.todayUsed}d/${st.monthlyUsed}m): $msg")
                     return RawResponse(false, GatewayCallStatus.AUTH_ERROR, httpCode = code, latencyMs = latency, errorMessage = msg)
+                }
+                if (code == 404) {
+                    val msg = extractErrorMessage(rawBody) ?: "HTTP 404 not found"
+                    manager.recordRequestUsage("not_found", latency, msg, endpoint)
+                    val st = manager.state.value
+                    AppLogger.w(TAG, "Gateway /$endpoint ($subjectLabel) NOT_FOUND HTTP 404 (${latency}ms, quota=${st.todayUsed}d/${st.monthlyUsed}m): $msg")
+                    return RawResponse(false, GatewayCallStatus.NOT_FOUND, httpCode = code, latencyMs = latency, errorMessage = msg)
                 }
                 if (code == 429) {
                     val msg = extractErrorMessage(rawBody) ?: "HTTP 429 rate limited"
-                    manager.recordRequestUsage("rate_limited", latency, msg)
-                    AppLogger.w(TAG, "Gateway /$endpoint rate limited (${latency}ms)")
+                    manager.recordRequestUsage("rate_limited", latency, msg, endpoint)
+                    val st = manager.state.value
+                    AppLogger.w(TAG, "Gateway /$endpoint ($subjectLabel) RATE_LIMITED HTTP 429 (${latency}ms, quota=${st.todayUsed}d/${st.monthlyUsed}m): $msg")
                     return RawResponse(false, GatewayCallStatus.RATE_LIMITED, httpCode = code, latencyMs = latency, errorMessage = msg)
                 }
                 if (code !in 200..299) {
                     val msg = extractErrorMessage(rawBody) ?: "HTTP $code from gateway"
-                    manager.recordRequestUsage("error", latency, msg)
-                    AppLogger.w(TAG, "Gateway /$endpoint failed HTTP $code (${latency}ms)")
-                    return RawResponse(false, GatewayCallStatus.API_ERROR, httpCode = code, latencyMs = latency, errorMessage = msg)
+                    val isNotFoundMsg = isNotFoundErrorText(msg)
+                    manager.recordRequestUsage(if (isNotFoundMsg) "not_found" else "error", latency, msg, endpoint)
+                    val st = manager.state.value
+                    AppLogger.w(TAG, "Gateway /$endpoint ($subjectLabel) HTTP $code (${latency}ms, quota=${st.todayUsed}d/${st.monthlyUsed}m): $msg")
+                    return RawResponse(
+                        false,
+                        if (isNotFoundMsg) GatewayCallStatus.NOT_FOUND else GatewayCallStatus.API_ERROR,
+                        httpCode = code,
+                        latencyMs = latency,
+                        errorMessage = msg
+                    )
                 }
 
                 val parsedRoot = runCatching { gson.fromJson(rawBody, JsonElement::class.java)?.asJsonObject }.getOrNull()
                 if (parsedRoot == null) {
                     val msg = "Invalid JSON response from gateway"
-                    manager.recordRequestUsage("error", latency, msg)
-                    AppLogger.w(TAG, "Gateway /$endpoint returned non-JSON payload (${latency}ms)")
+                    manager.recordRequestUsage("error", latency, msg, endpoint)
+                    AppLogger.w(TAG, "Gateway /$endpoint ($subjectLabel) non-JSON (${latency}ms, len=${rawBody.length})")
                     return RawResponse(false, GatewayCallStatus.API_ERROR, httpCode = code, latencyMs = latency, errorMessage = msg)
                 }
 
@@ -308,12 +417,22 @@ class RelayGatewayClient(
                     else null
                 }
                 if (!explicitError.isNullOrBlank()) {
-                    manager.recordRequestUsage("error", latency, explicitError)
-                    return RawResponse(false, GatewayCallStatus.API_ERROR, httpCode = code, latencyMs = latency, errorMessage = explicitError)
+                    val isNf = isNotFoundErrorText(explicitError)
+                    manager.recordRequestUsage(if (isNf) "not_found" else "error", latency, explicitError, endpoint)
+                    val st = manager.state.value
+                    AppLogger.w(TAG, "Gateway /$endpoint ($subjectLabel) explicit error (${latency}ms, quota=${st.todayUsed}d/${st.monthlyUsed}m): $explicitError")
+                    return RawResponse(
+                        false,
+                        if (isNf) GatewayCallStatus.NOT_FOUND else GatewayCallStatus.API_ERROR,
+                        httpCode = code,
+                        latencyMs = latency,
+                        errorMessage = explicitError
+                    )
                 }
 
-                manager.recordRequestUsage("ok", latency, null)
-                AppLogger.d(TAG, "Gateway /$endpoint OK (${latency}ms)")
+                manager.recordRequestUsage("ok", latency, null, endpoint)
+                val st = manager.state.value
+                AppLogger.i(TAG, "Gateway /$endpoint ($subjectLabel) OK HTTP $code (${latency}ms, ${rawBody.length}B, quota=${st.todayUsed}d/${st.monthlyUsed}/${st.monthlyLimit})")
                 RawResponse(true, GatewayCallStatus.SUCCESS, root = parsedRoot, httpCode = code, latencyMs = latency)
             }
         } catch (ioe: IOException) {
@@ -355,6 +474,53 @@ class RelayGatewayClient(
     companion object {
         private const val TAG = "RelayGateway"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private const val USER_INFO_CACHE_TTL_MS = 55_000L
+        private const val STORIES_CACHE_TTL_MS = 90_000L
+        private const val HIGHLIGHTS_CACHE_TTL_MS = 3L * 60_000L
+        private const val HIGHLIGHT_ITEMS_CACHE_TTL_MS = 5L * 60_000L
+        private const val POSTS_CACHE_TTL_MS = 5L * 60_000L
+
+        internal fun isNotFoundErrorText(raw: String?): Boolean {
+            if (raw.isNullOrBlank()) return false
+            val low = raw.lowercase(Locale.ROOT)
+            return low.contains("not found") ||
+                low.contains("not_found") ||
+                low.contains("user_not_found") ||
+                low.contains("doesn't exist") ||
+                low.contains("does not exist") ||
+                low.contains("no user") ||
+                low.contains("invalid username")
+        }
+
+        internal fun looksLikeNotFoundPayload(root: JsonObject?): Boolean {
+            if (root == null) return false
+            val topCandidates = listOf(
+                root.str("error"),
+                root.str("code"),
+                root.str("message"),
+                root.str("detail"),
+                root.str("statusMessage"),
+                root.obj("error")?.str("message"),
+                root.obj("error")?.str("code"),
+                root.obj("error")?.str("detail")
+            )
+            if (topCandidates.any { isNotFoundErrorText(it) }) return true
+            val resEl = root.get("result") ?: root.get("data")
+            if (resEl != null && resEl.isJsonNull) return true
+            if (resEl != null && resEl.isJsonObject) {
+                val resObj = resEl.asJsonObject
+                val userEl = resObj.get("user")
+                if (userEl != null && userEl.isJsonNull) return true
+                val resCandidates = listOf(
+                    resObj.str("message"),
+                    resObj.str("error"),
+                    resObj.str("code"),
+                    resObj.str("detail")
+                )
+                if (resCandidates.any { isNotFoundErrorText(it) }) return true
+            }
+            return false
+        }
 
         fun sanitizeUsername(username: String): String =
             username.trim().removePrefix("@").lowercase(Locale.ROOT)
@@ -385,7 +551,13 @@ class RelayGatewayClient(
         internal fun parseUserInfo(root: JsonObject?, fallbackUsername: String): InstagramProfileSnapshot? {
             val res = unwrapResult(root) ?: return null
             val u = res.obj("user") ?: res.obj("owner") ?: res.obj("profile") ?: res
-            val username = u.str("username")?.takeIf { it.isNotBlank() } ?: fallbackUsername
+            val returnedUsername = u.str("username")?.trim()?.removePrefix("@")
+            if (!returnedUsername.isNullOrBlank() && fallbackUsername.isNotBlank() &&
+                !returnedUsername.equals(fallbackUsername, ignoreCase = true)
+            ) {
+                return null
+            }
+            val username = returnedUsername?.takeIf { it.isNotBlank() } ?: fallbackUsername
             val igId = u.str("userId") ?: u.str("id") ?: u.str("pk")
             val fullName = (u.str("fullName") ?: u.str("full_name") ?: "").cleanDisplayText()
             val bio = (u.str("biography") ?: u.str("bio") ?: "").cleanDisplayText()
@@ -410,6 +582,21 @@ class RelayGatewayClient(
                 ?: u.obj("edge_owner_to_timeline_media")?.longVal("count")
                 ?: 0L
             val isPrivate = u.bool("isPrivate") || u.bool("is_private")
+            val parsedStoryMs = TimestampNormalizer.extractTimestampMillis(
+                u,
+                "latestStoryAt",
+                "latest_story_at",
+                "latestReelMedia",
+                "latest_reel_media",
+                "latestStoryTimestamp",
+                fallbackMs = 0L
+            )
+            val hasStoriesFlag = u.bool("hasStories") || u.bool("has_stories") || u.bool("hasActiveStory") || u.bool("has_active_story")
+            val latestStoryAtMs = when {
+                parsedStoryMs > 0L -> parsedStoryMs
+                hasStoriesFlag -> System.currentTimeMillis()
+                else -> 0L
+            }
 
             // Guard against completely empty object masquerading as user
             if (igId.isNullOrBlank() && avatar.isNullOrBlank() && followers == 0L && mediaCount == 0L && fullName.isEmpty() && bio.isEmpty()) {
@@ -426,7 +613,8 @@ class RelayGatewayClient(
                 followersCount = followers,
                 followingCount = following,
                 mediaCount = mediaCount,
-                profilePicUrl = avatar
+                profilePicUrl = avatar,
+                latestStoryAt = latestStoryAtMs
             )
         }
 
@@ -461,7 +649,22 @@ class RelayGatewayClient(
                     ?: continue
                 val thumbUrl = obj.str("thumbnailUrl") ?: obj.str("thumbnail_url") ?: obj.str("displayUrl")
                 val audioUrl = obj.obj("audio")?.str("url") ?: obj.str("audioUrl")
-                val takenAt = normalizeEpochSeconds(obj.longVal("takenAt") ?: obj.longVal("taken_at") ?: obj.longVal("timestamp") ?: 0L)
+                val takenAtMs = TimestampNormalizer.extractTimestampMillis(
+                    obj,
+                    "takenAt",
+                    "taken_at",
+                    "taken_at_timestamp",
+                    "takenAtTimestamp",
+                    "createdAt",
+                    "created_at",
+                    "timestamp",
+                    "publishedAt",
+                    "published_at",
+                    "date",
+                    "device_timestamp",
+                    fallbackMs = 0L
+                )
+                val takenAtSec = if (takenAtMs > 0L) takenAtMs / 1000L else 0L
                 val duration = obj.doubleVal("duration") ?: 0.0
                 parsed.add(
                     GatewayStoryMedia(
@@ -470,7 +673,8 @@ class RelayGatewayClient(
                         mediaUrl = primaryUrl,
                         thumbnailUrl = thumbUrl,
                         audioUrl = audioUrl,
-                        takenAtSec = takenAt,
+                        takenAtSec = takenAtSec,
+                        takenAtMs = takenAtMs,
                         durationSec = duration
                     )
                 )
@@ -591,7 +795,20 @@ class RelayGatewayClient(
                         ?: obj.obj("caption")?.str("text")
                         ?: ""
                     ).cleanDisplayText()
-                val takenAt = normalizeEpochSeconds(obj.longVal("takenAt") ?: obj.longVal("taken_at") ?: obj.longVal("timestamp") ?: 0L)
+                val takenAtMs = TimestampNormalizer.extractTimestampMillis(
+                    obj,
+                    "takenAt",
+                    "taken_at",
+                    "taken_at_timestamp",
+                    "takenAtTimestamp",
+                    "createdAt",
+                    "created_at",
+                    "timestamp",
+                    "publishedAt",
+                    "published_at",
+                    "date",
+                    fallbackMs = 0L
+                )
                 val likes = (obj.longVal("likesCount") ?: obj.longVal("likeCount") ?: obj.longVal("like_count") ?: 0L).toInt()
                 val comments = (obj.longVal("commentsCount") ?: obj.longVal("commentCount") ?: obj.longVal("comment_count") ?: 0L).toInt()
 
@@ -603,7 +820,7 @@ class RelayGatewayClient(
                         displayUrl = displayUrl,
                         videoUrl = videoUrl,
                         caption = caption,
-                        timestamp = takenAt,
+                        timestamp = takenAtMs,
                         likeCount = likes,
                         commentCount = comments,
                         slides = slides
@@ -683,8 +900,16 @@ class RelayGatewayClient(
                 val author = c.obj("owner") ?: c.obj("user") ?: c.obj("author")
                 val username = author?.str("username") ?: c.str("username") ?: c.str("authorUsername") ?: "unknown"
                 val text = (c.str("text") ?: c.str("comment") ?: "").cleanDisplayText()
-                val createdAtSec = normalizeEpochSeconds(c.longVal("createdAt") ?: c.longVal("created_at") ?: c.longVal("takenAt") ?: 0L)
-                val createdAtMs = if (createdAtSec > 0L) createdAtSec * 1000L else System.currentTimeMillis()
+                val createdAtMs = TimestampNormalizer.extractTimestampMillis(
+                    c,
+                    "createdAt",
+                    "created_at",
+                    "takenAt",
+                    "taken_at",
+                    "timestamp",
+                    "date",
+                    fallbackMs = System.currentTimeMillis()
+                )
                 parsed.add(
                     InstagramCommentItem(
                         id = id,

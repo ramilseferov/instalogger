@@ -51,15 +51,20 @@ data class DevLogEntry(
     val level: LogLevel,
     val tag: String,
     val message: String,
-    val stackTrace: String? = null
+    val stackTrace: String? = null,
+    val threadName: String = "",
+    val targetUsername: String? = null,
+    val repeatCount: Int = 1
 ) {
     fun formatTerminalLine(): String {
         val sdf = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
         val ts = sdf.format(Date(timestampMs))
+        val repeatSuffix = if (repeatCount > 1) " [x$repeatCount]" else ""
+        val threadPart = if (threadName.isNotBlank()) "[$threadName]" else ""
         return if (stackTrace.isNullOrBlank()) {
-            "$ts [${level.code}][$tag] $message"
+            "$ts [${level.code}][$tag]$threadPart $message$repeatSuffix"
         } else {
-            "$ts [${level.code}][$tag] $message\n$stackTrace"
+            "$ts [${level.code}][$tag]$threadPart $message$repeatSuffix\n$stackTrace"
         }
     }
 }
@@ -84,6 +89,8 @@ object AppLogger {
     private const val MAX_CHUNKS_ON_DISK = 10
     private const val PERSIST_DEBOUNCE_MS = 1500L
     private const val UI_EMIT_COALESCE_MS = 120L
+    private const val DEDUP_WINDOW_MS = 60_000L
+    private val TARGET_MENTION_REGEX = Regex("@([a-zA-Z0-9._]{1,30})")
 
     private val gson = Gson()
     private val idCounter = AtomicLong(1L)
@@ -214,23 +221,19 @@ object AppLogger {
 
         val sanitized = LogSanitizer.redact(rawMessage).replace("\r", " ").trim()
         val sanitizedStack = stackTrace?.let { LogSanitizer.redact(it).trim() }?.takeIf { it.isNotEmpty() }
-        val entry = DevLogEntry(
-            id = idCounter.getAndIncrement(),
-            timestampMs = System.currentTimeMillis(),
-            level = level,
-            tag = tag.take(32),
-            message = sanitized,
-            stackTrace = sanitizedStack
-        )
+        val nowMs = System.currentTimeMillis()
+        val threadShort = Thread.currentThread().name.take(24)
+        val extractedTarget = TARGET_MENTION_REGEX.find(sanitized)?.groupValues?.getOrNull(1)?.lowercase(Locale.ROOT)
+        val cleanTag = tag.take(32)
 
         // Mirror to standard Android Logcat safely (works in JVM unit tests too)
         try {
             val logcatMsg = if (sanitizedStack != null) "$sanitized\n$sanitizedStack" else sanitized
             when (level) {
-                LogLevel.DEBUG -> Log.d(tag, logcatMsg)
-                LogLevel.INFO -> Log.i(tag, logcatMsg)
-                LogLevel.WARN -> Log.w(tag, logcatMsg)
-                LogLevel.ERROR -> Log.e(tag, logcatMsg)
+                LogLevel.DEBUG -> Log.d(cleanTag, logcatMsg)
+                LogLevel.INFO -> Log.i(cleanTag, logcatMsg)
+                LogLevel.WARN -> Log.w(cleanTag, logcatMsg)
+                LogLevel.ERROR -> Log.e(cleanTag, logcatMsg)
             }
         } catch (_: Throwable) {
             // Unit test environment without Android Log stub
@@ -238,13 +241,95 @@ object AppLogger {
 
         val cap = effectiveCap()
         synchronized(lock) {
-            while (ringBuffer.size >= cap) {
-                ringBuffer.removeFirst()
+            val last = ringBuffer.lastOrNull()
+            if (last != null &&
+                last.level == level &&
+                last.tag == cleanTag &&
+                last.message == sanitized &&
+                last.stackTrace == sanitizedStack &&
+                (nowMs - last.timestampMs) in 0L..DEDUP_WINDOW_MS
+            ) {
+                ringBuffer.removeLast()
+                ringBuffer.addLast(
+                    last.copy(
+                        timestampMs = nowMs,
+                        repeatCount = last.repeatCount + 1
+                    )
+                )
+            } else {
+                while (ringBuffer.size >= cap) {
+                    ringBuffer.removeFirst()
+                }
+                ringBuffer.addLast(
+                    DevLogEntry(
+                        id = idCounter.getAndIncrement(),
+                        timestampMs = nowMs,
+                        level = level,
+                        tag = cleanTag,
+                        message = sanitized,
+                        stackTrace = sanitizedStack,
+                        threadName = threadShort,
+                        targetUsername = extractedTarget,
+                        repeatCount = 1
+                    )
+                )
             }
-            ringBuffer.addLast(entry)
         }
         scheduleUiEmit()
         scheduleEncryptedPersist()
+    }
+
+    fun buildDiagnosticHeader(context: Context? = appContext): String {
+        val sb = StringBuilder(512)
+        val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+        sb.append("=== InstaLogger Diagnostic Report (").append(sdf.format(Date())).append(") ===\n")
+        val app = context?.applicationContext as? com.instalogger.app.InstaLoggerApp
+        if (app != null) {
+            val pkgInfo = runCatching { app.packageManager.getPackageInfo(app.packageName, 0) }.getOrNull()
+            val verName = pkgInfo?.versionName ?: "?"
+            val verCode = if (android.os.Build.VERSION.SDK_INT >= 28) pkgInfo?.longVersionCode ?: 0L else 0L
+            val gw = app.relayGatewayManager.state.value
+            val hasSession = app.sessionManager.hasSession()
+            val speed = app.settingsManager.archiverSpeedPreset.value
+            val dlActive = app.mediaDownloadOrchestrator.activeDownloadCount.value
+            val dlQueued = app.mediaDownloadOrchestrator.queuedDownloadCount.value
+            val dlPaused = app.mediaDownloadOrchestrator.isQueuePaused.value
+            sb.append("App: v").append(verName).append(" (build ").append(verCode).append(") | Android API ")
+                .append(android.os.Build.VERSION.SDK_INT).append(" (").append(android.os.Build.MODEL).append(")\n")
+            sb.append("Session: ").append(if (hasSession) "CONNECTED" else "NONE (sessionless)")
+                .append(" | SpeedPreset: ").append(speed.key)
+                .append(" | Downloads: active=").append(dlActive).append(", queued=").append(dlQueued)
+                .append(", paused=").append(dlPaused).append("\n")
+            sb.append("CloudGateway: hasKey=").append(gw.hasKey)
+                .append(", mode=").append(gw.mode.key)
+                .append(", plan=").append(gw.plan.key)
+                .append(", today=").append(gw.todayUsed).append(if (gw.dailyLimit > 0) "/${gw.dailyLimit}" else "")
+                .append(", month=").append(gw.monthlyUsed).append("/").append(gw.monthlyLimit)
+                .append(", last=").append(gw.lastStatus).append(" (").append(gw.lastLatencyMs).append("ms)\n")
+            sb.append("GatewayFeatures: profiles=").append(gw.features.profiles)
+                .append(", stories=").append(gw.features.stories)
+                .append(", highlights=").append(gw.features.highlights)
+                .append(", posts=").append(gw.features.posts)
+                .append(", comments=").append(gw.features.comments)
+                .append(", audience=").append(gw.features.audience).append("\n")
+            if (gw.endpointUsage.isNotEmpty()) {
+                sb.append("GatewayEndpoints: ")
+                    .append(gw.endpointUsage.entries.sortedByDescending { it.value }.joinToString(", ") { "${it.key}=${it.value}" })
+                    .append("\n")
+            }
+            val targets = runCatching {
+                kotlinx.coroutines.runBlocking(Dispatchers.IO) { app.database.targetDao().getAllTargetsList() }
+            }.getOrDefault(emptyList())
+            sb.append("TrackedTargets (").append(targets.size).append("): ")
+                .append(
+                    targets.joinToString("; ") { t ->
+                        "@${t.username}[active=${t.isActive},priv=${t.isPrivate},int=${if (t.isTurbo) "15s(T)" else "${t.checkIntervalSeconds}s"},api=${t.apiGatewayPolicy},S=${t.syncStories}/H=${t.syncHighlights}/P=${t.syncPosts}]"
+                    }
+                )
+                .append("\n")
+        }
+        sb.append("==========================================================\n")
+        return sb.toString()
     }
 
     private fun scheduleUiEmit() {
@@ -277,16 +362,28 @@ object AppLogger {
         }
     }
 
-    fun formatDump(entries: List<DevLogEntry> = getCurrentSnapshot()): String {
+    fun formatDump(
+        entries: List<DevLogEntry> = getCurrentSnapshot(),
+        includeDiagnosticHeader: Boolean = true
+    ): String {
         if (entries.isEmpty()) return ""
-        val sb = StringBuilder(entries.size * 112)
+        val sb = StringBuilder(entries.size * 128 + 512)
+        if (includeDiagnosticHeader && appContext != null) {
+            sb.append(buildDiagnosticHeader(appContext))
+        }
         val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
         for (e in entries) {
             sb.append(sdf.format(Date(e.timestampMs)))
                 .append(" [").append(e.level.code).append("]")
-                .append("[").append(e.tag).append("] ")
-                .append(e.message)
-                .append('\n')
+                .append("[").append(e.tag).append("]")
+            if (e.threadName.isNotBlank()) {
+                sb.append("[").append(e.threadName).append("]")
+            }
+            sb.append(' ').append(e.message)
+            if (e.repeatCount > 1) {
+                sb.append(" [x").append(e.repeatCount).append(']')
+            }
+            sb.append('\n')
             if (!e.stackTrace.isNullOrBlank()) {
                 sb.append(e.stackTrace).append('\n')
             }
@@ -358,6 +455,9 @@ object AppLogger {
                         addProperty("l", e.level.code)
                         addProperty("g", e.tag)
                         addProperty("m", e.message)
+                        if (e.threadName.isNotBlank()) addProperty("th", e.threadName)
+                        if (!e.targetUsername.isNullOrBlank()) addProperty("u", e.targetUsername)
+                        if (e.repeatCount > 1) addProperty("r", e.repeatCount)
                         if (!e.stackTrace.isNullOrBlank()) {
                             addProperty("s", e.stackTrace)
                         }
@@ -401,6 +501,10 @@ object AppLogger {
                         val tag = obj.get("g")?.asString ?: "App"
                         val msg = obj.get("m")?.asString ?: ""
                         val stack = obj.get("s")?.asString?.takeIf { it.isNotBlank() }
+                        val th = obj.get("th")?.asString.orEmpty()
+                        val usr = obj.get("u")?.asString?.takeIf { it.isNotBlank() }
+                            ?: TARGET_MENTION_REGEX.find(msg)?.groupValues?.getOrNull(1)?.lowercase(Locale.ROOT)
+                        val rep = obj.get("r")?.asInt?.coerceAtLeast(1) ?: 1
                         restored.add(
                             DevLogEntry(
                                 id = idCounter.getAndIncrement(),
@@ -408,7 +512,10 @@ object AppLogger {
                                 level = lvl,
                                 tag = tag,
                                 message = msg,
-                                stackTrace = stack
+                                stackTrace = stack,
+                                threadName = th,
+                                targetUsername = usr,
+                                repeatCount = rep
                             )
                         )
                     } catch (_: Exception) {

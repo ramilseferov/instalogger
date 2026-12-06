@@ -90,6 +90,11 @@ class HeadlessInstagramScraper(context: Context) {
         return entry.second
     }
 
+    fun clearCachedHighlights(username: String) {
+        val clean = username.trim().trimStart('@').lowercase()
+        cachedProfileHighlights.remove(clean)
+    }
+
     suspend fun scrapePublicPosts(username: String, limit: Int = 24): HeadlessScrapeResult {
         val cleanUser = username.trim().trimStart('@').lowercase()
         if (cleanUser.isBlank()) return HeadlessScrapeResult.Failed("Empty username")
