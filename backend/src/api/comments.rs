@@ -745,14 +745,15 @@ async fn resolve_cached_comment_media_bytes(
 
     // 1. Check single-copy deduplicated disk cache first
     if let Some(rel_path) = asset.cache_relative_path.as_deref() {
-        let full_path = std::path::Path::new("archives").join(rel_path);
-        if let Ok(bytes) = tokio::fs::read(&full_path).await {
-            if !bytes.is_empty() {
-                let (ext, mime) = detect_media_format(&bytes, &asset.remote_url);
-                let _ = state
-                    .db
-                    .touch_comment_media_cache(dedup_key, rel_path, bytes.len() as i64);
-                return Ok((bytes, ext, mime));
+        if let Some(full_path) = crate::vault::resolve_archive_path(rel_path) {
+            if let Ok(bytes) = tokio::fs::read(&full_path).await {
+                if !bytes.is_empty() {
+                    let (ext, mime) = detect_media_format(&bytes, &asset.remote_url);
+                    let _ = state
+                        .db
+                        .touch_comment_media_cache(dedup_key, rel_path, bytes.len() as i64);
+                    return Ok((bytes, ext, mime));
+                }
             }
         }
     }
@@ -787,17 +788,18 @@ async fn resolve_cached_comment_media_bytes(
     let (ext, mime) = detect_media_format(&bytes, &asset.remote_url);
     let safe_key = sanitize_dedup_key(dedup_key);
     let rel_path = format!("_comment_media_cache/{}.{}", safe_key, ext);
-    let full_path = std::path::Path::new("archives").join(&rel_path);
-    if let Some(parent) = full_path.parent() {
-        let _ = tokio::fs::create_dir_all(parent).await;
-    }
+    let cache_root = crate::vault::comment_cache_dir();
+    crate::vault::ensure_private_dir(&cache_root);
+    let full_path = cache_root.join(format!("{}.{}", safe_key, ext));
     if tokio::fs::write(&full_path, &bytes).await.is_ok() {
         if let Ok(evicted) = state
             .db
             .touch_comment_media_cache(dedup_key, &rel_path, bytes.len() as i64)
         {
             for old_rel in evicted {
-                let _ = tokio::fs::remove_file(std::path::Path::new("archives").join(old_rel)).await;
+                if let Some(old_path) = crate::vault::resolve_archive_path(&old_rel) {
+                    let _ = tokio::fs::remove_file(old_path).await;
+                }
             }
         }
     }

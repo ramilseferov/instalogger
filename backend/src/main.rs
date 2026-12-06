@@ -20,11 +20,17 @@ async fn main() -> Result<()> {
 
     info!("Starting InstaLogger Daemon...");
 
-    // Create storage directories
+    // Create storage directories & initialize private archive vault
     let _ = std::fs::create_dir_all("data");
-    let _ = std::fs::create_dir_all("archives");
     let _ = std::fs::create_dir_all("sessions");
     let _ = std::fs::create_dir_all("logs");
+    let (vault_root, migrated_files) = instalogger_backend::vault::initialize_and_migrate();
+    info!(
+        "Archive vault ready at {:?} (isolated={}, migrated={})",
+        vault_root,
+        instalogger_backend::vault::is_vault_isolated(),
+        migrated_files
+    );
 
     let db_path = "data/instalogger.db";
     let db = Database::init(db_path)?;

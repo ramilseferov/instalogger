@@ -60,6 +60,18 @@ pub struct PinSetupPayload {
     pub pin: String,
     pub current_pin: Option<String>,
     pub timeout_minutes: Option<i64>,
+    #[serde(default)]
+    pub lock_immediately: bool,
+}
+
+#[derive(Deserialize)]
+pub struct PinDisablePayload {
+    pub current_pin: String,
+}
+
+#[derive(Deserialize)]
+pub struct PinTimeoutPayload {
+    pub timeout_minutes: i64,
 }
 
 #[derive(Deserialize)]
@@ -207,9 +219,16 @@ pub async fn require_session(
         return error(StatusCode::UNAUTHORIZED, "Dashboard locked").into_response();
     }
     let mut response = next.run(request).await;
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    let resp_headers = response.headers_mut();
+    resp_headers.insert(
+        header::CACHE_CONTROL,
+        "private, no-store, no-cache, must-revalidate".parse().unwrap(),
+    );
+    resp_headers.insert(header::PRAGMA, "no-cache".parse().unwrap());
+    resp_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        "nosniff".parse().unwrap(),
+    );
     response
 }
 
@@ -228,7 +247,8 @@ pub async fn get_auth_status(
             "status": "ok",
             "enabled": enabled,
             "locked": locked,
-            "timeout_minutes": timeout(&state.db)?
+            "timeout_minutes": timeout(&state.db)?,
+            "vault_isolated": crate::vault::is_vault_isolated()
         }),
     ))
 }
@@ -236,20 +256,31 @@ pub async fn get_auth_status(
 fn issue(guard: &mut Sessions, minutes: i64) -> Response {
     let token = random_hex(24);
     let now = Instant::now();
+    let ttl_secs = (minutes.max(1) as u64) * 60;
     guard.tokens.retain(|_, deadline| *deadline > now);
-    guard.tokens.insert(
-        token.clone(),
-        now + Duration::from_secs(minutes as u64 * 60),
-    );
+    guard
+        .tokens
+        .insert(token.clone(), now + Duration::from_secs(ttl_secs));
     guard.failures = 0;
     guard.retry_after = None;
-    let cookie = format!("instalogger_session={token}; Path=/; HttpOnly; SameSite=Strict");
+    let cookie = format!(
+        "instalogger_session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={ttl_secs}"
+    );
     (
         [
             (header::SET_COOKIE, cookie),
-            (header::CACHE_CONTROL, "no-store".into()),
+            (
+                header::CACHE_CONTROL,
+                "private, no-store, no-cache, must-revalidate".into(),
+            ),
         ],
-        Json(json!({"status":"ok","enabled":true,"token":token})),
+        Json(json!({
+            "status": "ok",
+            "enabled": true,
+            "locked": false,
+            "timeout_minutes": minutes,
+            "token": token
+        })),
     )
         .into_response()
 }
@@ -290,7 +321,98 @@ pub async fn setup_pin(
         )
         .map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE, "Could not update PIN"))?;
     guard.tokens.clear();
+    guard.failures = 0;
+    guard.retry_after = None;
+    if payload.lock_immediately {
+        return Ok((
+            [
+                (
+                    header::SET_COOKIE,
+                    "instalogger_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0".to_string(),
+                ),
+                (
+                    header::CACHE_CONTROL,
+                    "private, no-store, no-cache, must-revalidate".to_string(),
+                ),
+            ],
+            Json(json!({
+                "status": "ok",
+                "enabled": true,
+                "locked": true,
+                "timeout_minutes": minutes
+            })),
+        )
+            .into_response());
+    }
     Ok(issue(&mut guard, minutes))
+}
+
+pub async fn disable_pin(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<PinDisablePayload>,
+) -> Result<Response, ApiError> {
+    let mut guard = sessions(&state)?;
+    if guard.retry_after.is_some_and(|t| t > Instant::now()) {
+        return Err(error(StatusCode::TOO_MANY_REQUESTS, "Try again later"));
+    }
+    let stored = stored_pin(&state.db)?;
+    let current = payload.current_pin.trim();
+    if !verify_stored_pin(&stored, current) {
+        guard.failures += 1;
+        if guard.failures >= 5 {
+            guard.failures = 0;
+            guard.retry_after = Some(Instant::now() + Duration::from_secs(60));
+        }
+        return Err(error(StatusCode::UNAUTHORIZED, "Invalid current PIN"));
+    }
+    state
+        .db
+        .clear_dashboard_pin()
+        .map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE, "Could not disable PIN"))?;
+    guard.tokens.clear();
+    guard.failures = 0;
+    guard.retry_after = None;
+    Ok((
+        [
+            (
+                header::SET_COOKIE,
+                "instalogger_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0".to_string(),
+            ),
+            (
+                header::CACHE_CONTROL,
+                "private, no-store, no-cache, must-revalidate".to_string(),
+            ),
+        ],
+        Json(json!({
+            "status": "ok",
+            "enabled": false,
+            "locked": false
+        })),
+    )
+        .into_response())
+}
+
+pub async fn update_lock_timeout(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<PinTimeoutPayload>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let minutes = payload.timeout_minutes.clamp(1, 1440);
+    state
+        .db
+        .update_dashboard_lock_timeout(minutes)
+        .map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE, "Could not update timeout"))?;
+    if let Some(tok) = token(&headers) {
+        if let Ok(mut guard) = sessions(&state) {
+            if let Some(deadline) = guard.tokens.get_mut(tok) {
+                *deadline = Instant::now() + Duration::from_secs(minutes as u64 * 60);
+            }
+        }
+    }
+    Ok(Json(json!({
+        "status": "ok",
+        "timeout_minutes": minutes
+    })))
 }
 
 pub async fn unlock_pin(
@@ -322,14 +444,48 @@ pub async fn lock_dashboard(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
-    if let Some(tok) = token(&headers) {
-        sessions(&state)?.tokens.remove(tok);
+    if let Ok(mut guard) = sessions(&state) {
+        if let Some(tok) = token(&headers) {
+            guard.tokens.remove(tok);
+        } else {
+            guard.tokens.clear();
+        }
     }
     Ok((
-        [(
-            header::SET_COOKIE,
-            "instalogger_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0",
-        )],
-        Json(json!({"status":"ok"})),
+        [
+            (
+                header::SET_COOKIE,
+                "instalogger_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0",
+            ),
+            (
+                header::CACHE_CONTROL,
+                "private, no-store, no-cache, must-revalidate",
+            ),
+        ],
+        Json(json!({"status":"ok","locked":true})),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn salted_pin_hash_verifies_and_rejects_wrong_pin() {
+        let salt = "0123456789abcdef0123456789abcdef";
+        let stored = format!("{}:{}", salt, hash_pin_salted("2580", salt));
+        assert!(verify_stored_pin(&stored, "2580"));
+        assert!(!verify_stored_pin(&stored, "2581"));
+        assert!(!verify_stored_pin(&stored, ""));
+        assert!(!verify_stored_pin("corrupted", "2580"));
+    }
+
+    #[test]
+    fn valid_pin_enforces_4_to_12_digits() {
+        assert!(!valid_pin("123"));
+        assert!(valid_pin("1234"));
+        assert!(valid_pin("123456789012"));
+        assert!(!valid_pin("1234567890123"));
+        assert!(!valid_pin("12a4"));
+    }
 }

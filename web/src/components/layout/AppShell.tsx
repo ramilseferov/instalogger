@@ -34,6 +34,8 @@ interface AppShellProps {
   unreadNotificationsCount: number;
   activeDownloadsCount: number;
   updateBadgeVersion: string | null;
+  pinEnabled?: boolean;
+  onLockNow?: () => void;
   onNavigate: (view: NavSection) => void;
   onSelectTarget: (target: Target) => void;
   onOpenAddTarget: () => void;
@@ -48,6 +50,8 @@ export const AppShell: React.FC<AppShellProps> = ({
   unreadNotificationsCount,
   activeDownloadsCount,
   updateBadgeVersion,
+  pinEnabled = false,
+  onLockNow,
   onNavigate,
   onSelectTarget,
   onOpenAddTarget,
@@ -296,8 +300,22 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
       </div>
 
-      {/* Footer Quick Controls: Theme & Language */}
-      <div className="p-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
+      {/* Footer Quick Controls: Lock, Theme & Language */}
+      <div className="p-3 border-t border-[var(--border-subtle)] space-y-2 shrink-0">
+        {pinEnabled && onLockNow && (
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              onLockNow();
+            }}
+            className="w-full h-8 px-2.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/15 border border-amber-500/25 text-xs font-medium text-amber-700 dark:text-amber-400 inline-flex items-center justify-center gap-1.5 transition-colors duration-150"
+          >
+            <Lock size={13} strokeWidth={1.6} />
+            <span>{language === 'az' ? 'Paneli kilidlə' : language === 'ru' ? 'Заблокировать' : language === 'tr' ? 'Paneli kilitle' : 'Lock dashboard'}</span>
+          </button>
+        )}
+        <div className="flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={cycleTheme}
@@ -328,6 +346,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             </option>
           ))}
         </select>
+        </div>
       </div>
     </div>
   );
@@ -382,6 +401,17 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {pinEnabled && onLockNow && (
+              <button
+                type="button"
+                onClick={onLockNow}
+                title={language === 'az' ? 'Paneli kilidlə' : 'Lock dashboard'}
+                aria-label={language === 'az' ? 'Paneli kilidlə' : 'Lock dashboard'}
+                className="w-9 h-9 rounded-lg bg-amber-500/10 border border-amber-500/25 flex items-center justify-center text-amber-700 dark:text-amber-400"
+              >
+                <Lock size={15} strokeWidth={1.6} />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onNavigate('notifications')}

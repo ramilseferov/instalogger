@@ -42,6 +42,9 @@ fn dir_size_and_count(path: &FsPath) -> (u64, usize) {
     let mut count = 0usize;
     if let Ok(entries) = std::fs::read_dir(path) {
         for entry in entries.flatten() {
+            if entry.file_name() == ".nomedia" {
+                continue;
+            }
             let p = entry.path();
             if p.is_dir() {
                 let (b, c) = dir_size_and_count(&p);
@@ -64,10 +67,11 @@ pub async fn get_storage_overview(State(state): State<Arc<AppState>>) -> impl In
         + std::fs::metadata("data/instalogger.db-wal")
             .map(|m| m.len())
             .unwrap_or(0);
+    let archives_root = crate::vault::archives_root();
     let (logs_bytes, _) = dir_size_and_count(FsPath::new("logs"));
-    let (repost_cache_bytes, _) = dir_size_and_count(FsPath::new("archives/_repost_cache"));
+    let (repost_cache_bytes, _) = dir_size_and_count(&crate::vault::repost_cache_dir());
     let (comment_cache_bytes, comment_cache_files) =
-        dir_size_and_count(FsPath::new("archives/_comment_media_cache"));
+        dir_size_and_count(&crate::vault::comment_cache_dir());
 
     let mut per_target = Vec::new();
     let mut archives_total_bytes = 0u64;
@@ -76,11 +80,10 @@ pub async fn get_storage_overview(State(state): State<Arc<AppState>>) -> impl In
     known_dirs.insert("_comment_media_cache".to_string());
 
     for t in &targets {
-        let safe_id = t.id.replace('/', "").replace('\\', "").replace("..", "");
+        let safe_id = crate::vault::sanitize_id(&t.id);
         known_dirs.insert(safe_id.clone());
-        let root = format!("archives/{}", safe_id);
-        let root_path = FsPath::new(&root);
-        let (total_bytes, file_count) = dir_size_and_count(root_path);
+        let root_path = crate::vault::target_dir(&t.id);
+        let (total_bytes, file_count) = dir_size_and_count(&root_path);
         let (posts_bytes, _) = dir_size_and_count(&root_path.join("posts"));
         let (reels_bytes, _) = dir_size_and_count(&root_path.join("reels"));
         let (stories_bytes, _) = dir_size_and_count(&root_path.join("stories"));
@@ -105,7 +108,7 @@ pub async fn get_storage_overview(State(state): State<Arc<AppState>>) -> impl In
 
     let mut orphan_bytes = 0u64;
     let mut orphan_dirs = 0usize;
-    if let Ok(entries) = std::fs::read_dir("archives") {
+    if let Ok(entries) = std::fs::read_dir(&archives_root) {
         for entry in entries.flatten() {
             let p = entry.path();
             if p.is_dir() {
@@ -132,6 +135,8 @@ pub async fn get_storage_overview(State(state): State<Arc<AppState>>) -> impl In
             "comment_cache_files": comment_cache_files,
             "orphan_bytes": orphan_bytes,
             "orphan_dirs": orphan_dirs,
+            "vault_isolated": crate::vault::is_vault_isolated(),
+            "vault_nomedia": archives_root.join(".nomedia").exists(),
             "targets": per_target
         })),
     )
@@ -163,7 +168,9 @@ pub async fn cleanup_storage(
             (StatusCode::OK, Json(json!({ "status": "ok" })))
         }
         "comment_media_cache" => {
-            let _ = std::fs::remove_dir_all("archives/_comment_media_cache");
+            let cache_dir = crate::vault::comment_cache_dir();
+            let _ = std::fs::remove_dir_all(&cache_dir);
+            crate::vault::ensure_private_dir(&cache_dir);
             let _ = state.db.clear_all_comment_media_cache();
             crate::api::dev_logs::push_dev_log("I", "Storage", "Cleared deduplicated comment GIF/media cache");
             (StatusCode::OK, Json(json!({ "status": "ok" })))
@@ -173,9 +180,9 @@ pub async fn cleanup_storage(
                 Ok(v) => v,
                 Err(resp) => return resp,
             };
+            let base = crate::vault::target_dir(&safe_id);
             for sub in ["posts", "reels", "stories", "highlights"] {
-                let p = format!("archives/{}/{}", safe_id, sub);
-                let _ = std::fs::remove_dir_all(&p);
+                let _ = std::fs::remove_dir_all(base.join(sub));
             }
             let _ = state.db.delete_media_by_target(&tid);
             crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared all archived media for {}", safe_id));
@@ -186,7 +193,7 @@ pub async fn cleanup_storage(
                 Ok(v) => v,
                 Err(resp) => return resp,
             };
-            let _ = std::fs::remove_dir_all(format!("archives/{}/posts", safe_id));
+            let _ = std::fs::remove_dir_all(crate::vault::target_dir(&safe_id).join("posts"));
             let _ = state.db.delete_media_by_target_and_type(&tid, "post");
             crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared archived posts for {}", safe_id));
             (StatusCode::OK, Json(json!({ "status": "ok" })))
@@ -196,7 +203,7 @@ pub async fn cleanup_storage(
                 Ok(v) => v,
                 Err(resp) => return resp,
             };
-            let _ = std::fs::remove_dir_all(format!("archives/{}/reels", safe_id));
+            let _ = std::fs::remove_dir_all(crate::vault::target_dir(&safe_id).join("reels"));
             let _ = state.db.delete_media_by_target_and_type(&tid, "reel");
             crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared archived reels for {}", safe_id));
             (StatusCode::OK, Json(json!({ "status": "ok" })))
@@ -206,7 +213,7 @@ pub async fn cleanup_storage(
                 Ok(v) => v,
                 Err(resp) => return resp,
             };
-            let _ = std::fs::remove_dir_all(format!("archives/{}/stories", safe_id));
+            let _ = std::fs::remove_dir_all(crate::vault::target_dir(&safe_id).join("stories"));
             let _ = state.db.delete_media_by_target_and_type(&tid, "story");
             crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared archived stories for {}", safe_id));
             (StatusCode::OK, Json(json!({ "status": "ok" })))
@@ -216,7 +223,7 @@ pub async fn cleanup_storage(
                 Ok(v) => v,
                 Err(resp) => return resp,
             };
-            let _ = std::fs::remove_dir_all(format!("archives/{}/highlights", safe_id));
+            let _ = std::fs::remove_dir_all(crate::vault::target_dir(&safe_id).join("highlights"));
             let _ = state.db.delete_media_by_target_and_type(&tid, "highlight");
             crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared archived highlights for {}", safe_id));
             (StatusCode::OK, Json(json!({ "status": "ok" })))
@@ -226,7 +233,7 @@ pub async fn cleanup_storage(
                 Ok(v) => v,
                 Err(resp) => return resp,
             };
-            let _ = std::fs::remove_dir_all(format!("archives/{}/profile", safe_id));
+            let _ = std::fs::remove_dir_all(crate::vault::target_dir(&safe_id).join("profile"));
             crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared avatar history for {}", safe_id));
             (StatusCode::OK, Json(json!({ "status": "ok" })))
         }
@@ -266,7 +273,7 @@ pub async fn cleanup_storage(
             known.insert("_repost_cache".to_string());
             known.insert("_comment_media_cache".to_string());
             let mut removed = 0usize;
-            if let Ok(entries) = std::fs::read_dir("archives") {
+            if let Ok(entries) = std::fs::read_dir(crate::vault::archives_root()) {
                 for entry in entries.flatten() {
                     let p = entry.path();
                     if p.is_dir() {
@@ -302,8 +309,8 @@ pub async fn export_target_archive_zip(
         }
     };
 
-    let safe_id = target.id.replace('/', "").replace('\\', "").replace("..", "");
-    let src_dir = format!("archives/{}", safe_id);
+    let safe_id = crate::vault::sanitize_id(&target.id);
+    let src_dir = crate::vault::target_dir(&target.id).to_string_lossy().to_string();
     let tmp_zip = format!("/data/data/com.termux/files/usr/tmp/instalogger_{}.zip", safe_id);
     let fallback_tmp = format!("data/export_{}.zip", safe_id);
     let zip_path = if FsPath::new("/data/data/com.termux/files/usr/tmp").exists() {
@@ -312,7 +319,7 @@ pub async fn export_target_archive_zip(
         fallback_tmp
     };
 
-    let py_script = "import os, sys, zipfile\nsrc, dst = sys.argv[1], sys.argv[2]\nwith zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zf:\n  if os.path.isdir(src):\n    for root, _, files in os.walk(src):\n      for f in files:\n        fp = os.path.join(root, f)\n        zf.write(fp, os.path.relpath(fp, src))\n";
+    let py_script = "import os, sys, zipfile\nsrc, dst = sys.argv[1], sys.argv[2]\nwith zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zf:\n  if os.path.isdir(src):\n    for root, _, files in os.walk(src):\n      for f in files:\n        if f == '.nomedia': continue\n        fp = os.path.join(root, f)\n        zf.write(fp, os.path.relpath(fp, src))\n";
     let status = tokio::process::Command::new("python3")
         .arg("-c")
         .arg(py_script)

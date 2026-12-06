@@ -213,6 +213,12 @@ impl WorkerBridge {
         }
     }
 
+    fn python_cmd(&self) -> Command {
+        let mut cmd = Command::new(&self.python_bin);
+        cmd.env("INSTALOGGER_ARCHIVES_DIR", crate::vault::archives_root());
+        cmd
+    }
+
     fn forward_worker_stderr(action: &str, stderr: &str) {
         for raw_line in stderr.lines() {
             let trimmed = raw_line.trim();
@@ -247,7 +253,7 @@ impl WorkerBridge {
         target: &str,
         session_path: Option<&str>,
     ) -> Result<ProfileSnapshot> {
-        let mut cmd = Command::new(&self.python_bin);
+        let mut cmd = self.python_cmd();
         cmd.arg(&self.script_path)
             .arg("check_profile")
             .arg("--target")
@@ -296,7 +302,7 @@ impl WorkerBridge {
         session_path: Option<&str>,
         limit: i64,
     ) -> Result<BlitzResult> {
-        let mut cmd = Command::new(&self.python_bin);
+        let mut cmd = self.python_cmd();
         cmd.arg(&self.script_path)
             .arg("archive_blitz")
             .arg("--target")
@@ -344,7 +350,7 @@ impl WorkerBridge {
         quality: &str,
         yt_dlp_enabled: bool,
     ) -> Result<HydrateSingleResult> {
-        let mut cmd = Command::new(&self.python_bin);
+        let mut cmd = self.python_cmd();
         cmd.kill_on_drop(true)
             .arg(&self.script_path)
             .arg("hydrate_single")
@@ -404,7 +410,7 @@ impl WorkerBridge {
         input_json_path: &str,
         output_dir: &str,
     ) -> Result<()> {
-        let mut cmd = Command::new(&self.python_bin);
+        let mut cmd = self.python_cmd();
         cmd.arg(&self.script_path)
             .arg("hydrate_assets")
             .arg("--target-id")
@@ -439,7 +445,7 @@ impl WorkerBridge {
         session_path: Option<&str>,
         limit: usize,
     ) -> Result<RelationshipsResult> {
-        let mut cmd = Command::new(&self.python_bin);
+        let mut cmd = self.python_cmd();
         cmd.arg(&self.script_path)
             .arg("fetch_relationships")
             .arg("--target")
@@ -479,7 +485,7 @@ impl WorkerBridge {
         session_path: Option<&str>,
         limit: usize,
     ) -> Result<FetchCommentsResult> {
-        let mut cmd = Command::new(&self.python_bin);
+        let mut cmd = self.python_cmd();
         cmd.arg(&self.script_path)
             .arg("fetch_comments")
             .arg("--shortcode")
@@ -551,7 +557,7 @@ impl WorkerBridge {
         session_path: Option<&str>,
         limit: usize,
     ) -> Result<FetchRepostsResult> {
-        let mut cmd = Command::new(&self.python_bin);
+        let mut cmd = self.python_cmd();
         cmd.arg(&self.script_path)
             .arg("fetch_reposts")
             .arg("--target")
@@ -587,7 +593,7 @@ impl WorkerBridge {
         should_cache: bool,
         quality: &str,
     ) -> Result<ResolveRepostMediaResult> {
-        let mut cmd = Command::new(&self.python_bin);
+        let mut cmd = self.python_cmd();
         cmd.arg(&self.script_path)
             .arg("resolve_repost_media")
             .arg("--shortcode")
@@ -621,7 +627,7 @@ impl WorkerBridge {
     }
 
     pub async fn test_relay_gateway(&self, probe: &str) -> Result<RelayGatewayTestResult> {
-        let mut cmd = Command::new(&self.python_bin);
+        let mut cmd = self.python_cmd();
         cmd.arg(&self.script_path)
             .arg("test_relay_gateway")
             .arg("--probe")

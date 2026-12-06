@@ -4,7 +4,7 @@ import { ProviderHealth, StorageCleanupScope, StorageOverview } from '../../type
 import { useI18n } from '../../i18n';
 import { Card } from '../common/Card';
 import { Button } from '../common/Button';
-import { HardDrive, Trash2, Download, RefreshCw, Activity } from 'lucide-react';
+import { HardDrive, Trash2, Download, RefreshCw, Activity, ShieldCheck } from 'lucide-react';
 
 interface StorageManagerViewProps {
   onBack?: () => void;
@@ -106,6 +106,32 @@ export const StorageManagerView: React.FC<StorageManagerViewProps> = () => {
         </div>
       ) : (
         <>
+          {/* Private Archive Vault Isolation Status */}
+          <div className="rounded-2xl bg-emerald-500/8 border border-emerald-500/20 px-4 py-3 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <ShieldCheck size={16} strokeWidth={1.6} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                  {isAz
+                    ? storage.vault_isolated
+                      ? 'Gizli Arxiv Anbarı aktivdir'
+                      : 'Arxivlər .nomedia ilə qorunur'
+                    : storage.vault_isolated
+                    ? 'Private Archive Vault active'
+                    : 'Archives protected with .nomedia'}
+                </div>
+                <p className="text-[11px] text-[var(--text-secondary)]">
+                  {isAz
+                    ? 'Media faylları cihaz qalereyasından və fayl menecerlərindən təcrid olunub; yalnız panel üzərindən açılır.'
+                    : 'Media files are isolated from device Gallery and file managers, accessible only through the authenticated panel.'}
+                </p>
+              </div>
+            </div>
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 shrink-0">
+              {storage.vault_nomedia ? '.nomedia' : '0700'}
+            </span>
+          </div>
+
           {/* Summary Metrics */}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             <div className="bg-[var(--bg-surface)] rounded-2xl px-4 py-3.5 border border-[var(--border-subtle)] shadow-[var(--shadow-card)]">

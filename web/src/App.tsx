@@ -50,6 +50,8 @@ export const App: React.FC = () => {
   const [unreadNotifCount, setUnreadNotifCount] = useState(0);
   const [updateBadgeVersion, setUpdateBadgeVersion] = useState<string | null>(null);
   const [isLocked, setIsLocked] = useState(true);
+  const [pinEnabled, setPinEnabled] = useState(false);
+  const [lockTimeoutMinutes, setLockTimeoutMinutes] = useState(15);
   const [toast, setToast] = useState<{ kind: 'info' | 'err'; text: string } | null>(null);
 
   const showToast = useCallback((kind: 'info' | 'err', text: string) => {
@@ -84,15 +86,78 @@ export const App: React.FC = () => {
       .catch(() => {});
   }, []);
 
-  useEffect(() => {
-    const lock = () => setIsLocked(true);
-    window.addEventListener('instalogger:locked', lock);
+  const clearSensitiveStateAndLock = useCallback(() => {
+    setTargets([]);
+    setRecentNotifications([]);
+    setSelectedTarget(null);
+    setUnreadNotifCount(0);
+    setActiveDownloadsCount(0);
+    setLoading(true);
+    setIsLocked(true);
+  }, []);
+
+  const handleLockNow = useCallback(async () => {
+    await api.lockDashboard();
+    clearSensitiveStateAndLock();
+  }, [clearSensitiveStateAndLock]);
+
+  const syncAuthStatus = useCallback(() => {
     api
       .getAuthStatus()
-      .then((st) => setIsLocked(Boolean(st.enabled && st.locked)))
+      .then((st) => {
+        setPinEnabled(Boolean(st.enabled));
+        setLockTimeoutMinutes(st.timeout_minutes || 15);
+        if (st.enabled && st.locked) {
+          clearSensitiveStateAndLock();
+        } else {
+          setIsLocked(false);
+        }
+      })
       .catch(() => {});
-    return () => window.removeEventListener('instalogger:locked', lock);
-  }, []);
+  }, [clearSensitiveStateAndLock]);
+
+  useEffect(() => {
+    const lock = () => clearSensitiveStateAndLock();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncAuthStatus();
+      }
+    };
+    window.addEventListener('instalogger:locked', lock);
+    document.addEventListener('visibilitychange', onVisibility);
+    syncAuthStatus();
+    return () => {
+      window.removeEventListener('instalogger:locked', lock);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [clearSensitiveStateAndLock, syncAuthStatus]);
+
+  // Automatic inactivity lock when PIN is active
+  useEffect(() => {
+    if (!pinEnabled || isLocked) return;
+    const timeoutMs = Math.max(1, lockTimeoutMinutes) * 60 * 1000;
+    let timer = window.setTimeout(() => {
+      handleLockNow();
+    }, timeoutMs);
+
+    const resetTimer = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        handleLockNow();
+      }, timeoutMs);
+    };
+
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'touchstart', 'scroll'];
+    for (const ev of events) {
+      window.addEventListener(ev, resetTimer, { passive: true });
+    }
+    return () => {
+      window.clearTimeout(timer);
+      for (const ev of events) {
+        window.removeEventListener(ev, resetTimer);
+      }
+    };
+  }, [pinEnabled, isLocked, lockTimeoutMinutes, handleLockNow]);
 
   useEffect(() => {
     if (isLocked) return;
@@ -233,7 +298,14 @@ export const App: React.FC = () => {
   };
 
   if (isLocked) {
-    return <AppLockOverlay onUnlocked={() => setIsLocked(false)} />;
+    return (
+      <AppLockOverlay
+        onUnlocked={() => {
+          setIsLocked(false);
+          syncAuthStatus();
+        }}
+      />
+    );
   }
 
   const filterLabels: Record<TargetFilter, string> = {
@@ -329,6 +401,14 @@ export const App: React.FC = () => {
             onOpenDevLogs={() => handleNavigate('dev_logs')}
             onOpenDownloads={() => handleNavigate('downloads')}
             onOpenStorage={() => handleNavigate('storage')}
+            onLockNow={handleLockNow}
+            onAuthStateChanged={(enabled, timeoutMins, lockedNow) => {
+              setPinEnabled(enabled);
+              setLockTimeoutMinutes(timeoutMins);
+              if (lockedNow) {
+                clearSensitiveStateAndLock();
+              }
+            }}
           />
         </div>
       );
@@ -613,6 +693,8 @@ export const App: React.FC = () => {
       unreadNotificationsCount={unreadNotifCount}
       activeDownloadsCount={activeDownloadsCount}
       updateBadgeVersion={updateBadgeVersion}
+      pinEnabled={pinEnabled}
+      onLockNow={handleLockNow}
       onNavigate={handleNavigate}
       onSelectTarget={(tgt) => {
         setProfileInitialTab('gallery');

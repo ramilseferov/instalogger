@@ -191,24 +191,112 @@ async fn test_api_health_and_targets_list() {
 }
 
 #[tokio::test]
-async fn uninitialized_router_requires_operator_bootstrap() {
+async fn pin_setup_lock_immediately_timeout_and_disable_flow() {
     let db = Database::init(":memory:").unwrap();
     let notify = Arc::new(Notifier::new(db.clone()));
     let worker = Arc::new(WorkerBridge::new("engine/worker.py".into()));
     let (scheduler, _) = Scheduler::new(db.clone(), notify, worker);
     let app = create_router(db.clone(), Arc::new(scheduler));
-    let response = app
+
+    // Initial PIN setup with lock_immediately=true stores PIN and locks immediately
+    let setup = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/api/auth/setup")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"pin":"123456","timeout_minutes":5,"lock_immediately":true}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(setup.status(), StatusCode::OK);
+    assert!(!db
+        .get_setting("dashboard_pin_hash")
+        .unwrap()
+        .unwrap_or_default()
+        .is_empty());
+
+    // Immediately after lock_immediately setup, API & /archives must return 401
+    for path in ["/api/targets", "/archives/1000000101/posts/photo.jpg"] {
+        let locked_res = app
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(locked_res.status(), StatusCode::UNAUTHORIZED, "{path}");
+    }
+
+    // Unlock with the new PIN
+    let unlock = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/unlock")
                 .header("content-type", "application/json")
                 .body(Body::from(r#"{"pin":"123456"}"#))
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(unlock.status(), StatusCode::OK);
+    let set_cookie = unlock.headers()["set-cookie"].to_str().unwrap().to_owned();
+    assert!(set_cookie.contains("HttpOnly"));
+    assert!(set_cookie.contains("SameSite=Strict"));
+    assert!(set_cookie.contains("Max-Age=300"));
+    let cookie = set_cookie.split(';').next().unwrap().to_owned();
+
+    // Update timeout
+    let timeout_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/timeout")
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"timeout_minutes":30}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(timeout_res.status(), StatusCode::OK);
+
+    // Disable with wrong PIN must fail
+    let bad_disable = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/disable")
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"current_pin":"000000"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_disable.status(), StatusCode::UNAUTHORIZED);
+
+    // Disable with correct PIN clears PIN cleanly
+    let ok_disable = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/disable")
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"current_pin":"123456"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_disable.status(), StatusCode::OK);
     assert!(db
         .get_setting("dashboard_pin_hash")
         .unwrap()

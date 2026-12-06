@@ -114,6 +114,44 @@ def dhash_hamming_distance(h1: Optional[str], h2: Optional[str]) -> Optional[int
         return None
 
 
+def get_archives_root() -> str:
+    env_root = os.environ.get("INSTALOGGER_ARCHIVES_DIR", "").strip()
+    if env_root:
+        return env_root
+    cwd = os.getcwd()
+    home = os.environ.get("HOME", "").strip()
+    if home and (
+        cwd.startswith("/storage/")
+        or cwd.startswith("/sdcard/")
+        or cwd.startswith("/mnt/sdcard/")
+        or cwd.startswith("/mnt/runtime/")
+    ):
+        return os.path.join(home, ".instalogger", "vault", "archives")
+    return "archives"
+
+
+def ensure_private_dir(path: str) -> None:
+    os.makedirs(path, exist_ok=True)
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+    nomedia = os.path.join(path, ".nomedia")
+    if not os.path.exists(nomedia):
+        try:
+            with open(nomedia, "wb"):
+                pass
+        except OSError:
+            pass
+
+
+def resolve_archive_fs_path(logical_path: str) -> str:
+    clean = (logical_path or "").strip().lstrip("/")
+    if clean.startswith("archives/"):
+        clean = clean[len("archives/"):]
+    return os.path.join(get_archives_root(), clean)
+
+
 def sync_profile_avatar(profile: Dict[str, Any], session: Optional[requests.Session] = None) -> Optional[str]:
     """Download avatar and preserve historical copies only when visually changed (dHash deduplication)."""
     url = profile.get("profile_pic_url")
@@ -122,8 +160,11 @@ def sync_profile_avatar(profile: Dict[str, Any], session: Optional[requests.Sess
         return None
 
     safe_target_id = sanitize_identifier(target_id)
-    profile_dir = os.path.join("archives", safe_target_id, "profile")
-    os.makedirs(profile_dir, exist_ok=True)
+    archives_root = get_archives_root()
+    ensure_private_dir(archives_root)
+    profile_dir = os.path.join(archives_root, safe_target_id, "profile")
+    ensure_private_dir(os.path.join(archives_root, safe_target_id))
+    ensure_private_dir(profile_dir)
     key_file = os.path.join(profile_dir, ".avatar_key")
     current_path = os.path.join(profile_dir, "avatar_current.jpg")
     asset_key = extract_avatar_asset_key(url)
@@ -141,7 +182,7 @@ def sync_profile_avatar(profile: Dict[str, Any], session: Optional[requests.Sess
                     stored_hash = parts[1]
                     stored_rel = parts[2]
                     stored_sha = parts[3] if len(parts) >= 4 else ""
-                    if stored_asset_key == asset_key and os.path.exists(stored_rel):
+                    if stored_asset_key == asset_key and os.path.exists(resolve_archive_fs_path(stored_rel)):
                         profile["avatar_hash"] = stored_hash
                         return stored_rel
         except Exception:
@@ -171,7 +212,7 @@ def sync_profile_avatar(profile: Dict[str, Any], session: Optional[requests.Sess
             dist = dhash_hamming_distance(baseline_dhash, cand_dhash)
             same_visual = dist is not None and dist <= AVATAR_DHASH_THRESHOLD
 
-            if (same_bytes or same_visual) and stored_rel and os.path.exists(stored_rel):
+            if (same_bytes or same_visual) and stored_rel and os.path.exists(resolve_archive_fs_path(stored_rel)):
                 stable_hash = baseline_dhash or effective_hash
                 profile["avatar_hash"] = stable_hash
                 try:
@@ -200,7 +241,7 @@ def sync_profile_avatar(profile: Dict[str, Any], session: Optional[requests.Sess
     except Exception as e:
         sys.stderr.write(f"Avatar sync error: {e}\n")
 
-    if stored_rel and os.path.exists(stored_rel):
+    if stored_rel and os.path.exists(resolve_archive_fs_path(stored_rel)):
         if baseline_dhash or stored_hash:
             profile["avatar_hash"] = baseline_dhash or stored_hash
         return stored_rel
@@ -478,7 +519,7 @@ def _hydrate_one_item(
     item_id = item.get("id") or f"{media_type}_{shortcode}"
     rel_path = item.get("relative_file_path", "")
     dest_path = Path(os.path.join(output_dir, rel_path.replace(f"archives/{target_id}/", "")))
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(str(dest_path.parent))
 
     # Check if either target path or alternate extension already exists
     existing_file: Optional[Path] = None
@@ -518,10 +559,13 @@ def _hydrate_one_item(
     actual_rel = rel_path
     if actual_file and actual_file.exists():
         try:
-            rel_from_cwd = os.path.relpath(str(actual_file), os.getcwd()).replace("\\", "/")
-            actual_rel = rel_from_cwd
+            rel_from_vault = os.path.relpath(str(actual_file), get_archives_root()).replace("\\", "/")
+            if not rel_from_vault.startswith(".."):
+                actual_rel = f"archives/{rel_from_vault}"
+            else:
+                actual_rel = os.path.relpath(str(actual_file), os.getcwd()).replace("\\", "/")
         except Exception:
-            actual_rel = str(actual_file).replace("\\", "/")
+            actual_rel = rel_path
 
     # Save sidecar caption & metadata
     if ok and actual_file:
@@ -1138,8 +1182,8 @@ def action_resolve_repost_media(
     except Exception:
         pass
 
-    # 2. If caching enabled, download into archives/_repost_cache/
-    os.makedirs(cache_dir, exist_ok=True)
+    # 2. If caching enabled, download into private repost cache
+    ensure_private_dir(cache_dir)
     is_vid = resolved_type in ("video", "reel")
     ext = "mp4" if is_vid else "jpg"
     local_path = os.path.join(cache_dir, f"{safe_code}.{ext}")
@@ -1225,9 +1269,10 @@ def main():
     p_check.add_argument("--target", required=True, help="Target username")
     p_check.add_argument("--session", default=None, help="Session file path")
 
+    default_archives = get_archives_root()
     p_blitz = subparsers.add_parser("archive_blitz")
     p_blitz.add_argument("--target", required=True, help="Target username")
-    p_blitz.add_argument("--output-dir", default="archives", help="Storage output directory")
+    p_blitz.add_argument("--output-dir", default=default_archives, help="Storage output directory")
     p_blitz.add_argument("--session", default=None, help="Session file path")
     p_blitz.add_argument("--limit", type=int, default=24, help="Max posts limit (0=unlimited)")
 
@@ -1255,7 +1300,7 @@ def main():
 
     p_hl = subparsers.add_parser("check_highlights")
     p_hl.add_argument("--target", required=True, help="Target username")
-    p_hl.add_argument("--output-dir", default="archives", help="Storage output directory")
+    p_hl.add_argument("--output-dir", default=default_archives, help="Storage output directory")
     p_hl.add_argument("--session", default=None, help="Session file path")
 
     p_rel = subparsers.add_parser("fetch_relationships")
@@ -1278,7 +1323,7 @@ def main():
     p_rep_res.add_argument("--shortcode", required=True, help="Original post/reel shortcode")
     p_rep_res.add_argument("--media-type", default="image", help="Media type hint")
     p_rep_res.add_argument("--session", default=None, help="Session file path")
-    p_rep_res.add_argument("--cache-dir", default="archives/_repost_cache", help="Repost cache directory")
+    p_rep_res.add_argument("--cache-dir", default=os.path.join(default_archives, "_repost_cache"), help="Repost cache directory")
     p_rep_res.add_argument("--should-cache", default="true", help="Whether to save into repost cache")
     p_rep_res.add_argument("--quality", default="BEST", help="Video quality preset")
 

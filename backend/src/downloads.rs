@@ -404,7 +404,9 @@ impl DownloadManager {
             let q = quality.clone();
             let item_id = item.id.clone();
             let task = tokio::spawn(async move {
-                let out_dir = format!("archives/{}", item.target_id);
+                let out_path = crate::vault::target_dir(&item.target_id);
+                crate::vault::ensure_private_dir(&out_path);
+                let out_dir = out_path.to_string_lossy().to_string();
                 let session_file = format!("sessions/session_{}.json", item.username);
                 let cookie_opt = if std::path::Path::new(&session_file).exists() {
                     Some(session_file)

@@ -5,4 +5,5 @@ pub mod models;
 pub mod notify;
 pub mod pool;
 pub mod scheduler;
+pub mod vault;
 pub mod worker;

@@ -109,6 +109,8 @@ pub fn create_router(db: Database, scheduler: Arc<Scheduler>) -> Router {
         .route("/providers/health", get(storage::list_provider_health))
         .route("/providers/health/reset", post(storage::reset_provider_health))
         .route("/auth/setup", post(auth::setup_pin))
+        .route("/auth/disable", post(auth::disable_pin))
+        .route("/auth/timeout", post(auth::update_lock_timeout))
         .route("/auth/lock", post(auth::lock_dashboard))
         .route("/downloads", get(downloads::list_downloads))
         .route("/downloads/pause-all", post(downloads::pause_all_downloads))
@@ -158,9 +160,12 @@ pub fn create_router(db: Database, scheduler: Arc<Scheduler>) -> Router {
             header::HeaderName::from_static("x-auth-token"),
         ]);
 
+    let archives_dir = crate::vault::archives_root();
+    crate::vault::ensure_private_dir(&archives_dir);
+
     Router::new()
         .nest("/api", api_routes)
-        .nest_service("/archives", ServeDir::new("archives"))
+        .nest_service("/archives", ServeDir::new(archives_dir))
         .layer(axum::middleware::from_fn_with_state(state.clone(), auth::require_session))
         .route("/api/health", get(health_check))
         .route("/api/auth/status", get(auth::get_auth_status))

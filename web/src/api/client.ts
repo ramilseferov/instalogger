@@ -477,22 +477,61 @@ export const api = {
   async getAuthStatus(): Promise<AuthStatus> {
     const res = await fetch(`${BASE_URL}/auth/status`);
     const data = await parseJsonOrThrow(res);
-    return { enabled: Boolean(data.enabled), locked: Boolean(data.locked), timeout_minutes: data.timeout_minutes || 15 };
+    return {
+      enabled: Boolean(data.enabled),
+      locked: Boolean(data.locked),
+      timeout_minutes: data.timeout_minutes || 15,
+      vault_isolated: Boolean(data.vault_isolated),
+    };
   },
 
-  async setupPin(pin: string, current_pin?: string, timeout_minutes?: number): Promise<{ enabled: boolean; token?: string }> {
+  async setupPin(
+    pin: string,
+    current_pin?: string,
+    timeout_minutes?: number,
+    lock_immediately: boolean = false
+  ): Promise<{ enabled: boolean; locked: boolean; timeout_minutes: number; token?: string }> {
     const res = await fetch(`${BASE_URL}/auth/setup`, {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pin, current_pin, timeout_minutes }),
+      body: JSON.stringify({ pin, current_pin, timeout_minutes, lock_immediately }),
     });
     const data = await parseJsonOrThrow(res);
-    return { enabled: Boolean(data.enabled), token: data.token };
+    return {
+      enabled: Boolean(data.enabled),
+      locked: Boolean(data.locked),
+      timeout_minutes: data.timeout_minutes || timeout_minutes || 15,
+      token: data.token,
+    };
+  },
+
+  async disablePin(current_pin: string): Promise<{ enabled: boolean }> {
+    const res = await fetch(`${BASE_URL}/auth/disable`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ current_pin }),
+    });
+    const data = await parseJsonOrThrow(res);
+    return { enabled: Boolean(data.enabled) };
+  },
+
+  async updateLockTimeout(timeout_minutes: number): Promise<{ timeout_minutes: number }> {
+    const res = await fetch(`${BASE_URL}/auth/timeout`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ timeout_minutes }),
+    });
+    const data = await parseJsonOrThrow(res);
+    return { timeout_minutes: data.timeout_minutes || timeout_minutes };
   },
 
   async unlockPin(pin: string): Promise<string> {
     const res = await fetch(`${BASE_URL}/auth/unlock`, {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pin }),
     });
@@ -502,8 +541,7 @@ export const api = {
   },
 
   async lockDashboard(): Promise<void> {
-    await fetch(`${BASE_URL}/auth/lock`, { method: 'POST' }).catch(() => {});
-
+    await fetch(`${BASE_URL}/auth/lock`, { method: 'POST', credentials: 'same-origin' }).catch(() => {});
   },
 
   async checkSystemUpdate(force = false): Promise<UpdateCheckResult> {

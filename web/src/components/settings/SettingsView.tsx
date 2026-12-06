@@ -39,7 +39,9 @@ import {
   Share2,
   HardDrive,
   Shield,
+  ShieldCheck,
   Lock,
+  Unlock,
   Clock,
   RefreshCw,
   ExternalLink,
@@ -50,6 +52,8 @@ interface SettingsViewProps {
   onOpenDevLogs: () => void;
   onOpenDownloads?: () => void;
   onOpenStorage?: () => void;
+  onLockNow?: () => void;
+  onAuthStateChanged?: (enabled: boolean, timeoutMinutes: number, lockedNow: boolean) => void;
 }
 
 const SPEED_WORKERS: Record<ArchiverSpeedPreset, number> = {
@@ -78,6 +82,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenDevLogs,
   onOpenDownloads,
   onOpenStorage,
+  onLockNow,
+  onAuthStateChanged,
 }) => {
   const { language, setLanguage, themeMode, setThemeMode, t } = useI18n();
   const [settings, setSettings] = useState<SystemSettings | null>(null);
@@ -119,9 +125,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [activeRule, setActiveRule] = useState<NotificationRule>(DEFAULT_RULE('global'));
   const [savingRule, setSavingRule] = useState(false);
 
-  // PIN Lock state
+  // PIN Lock & Privacy state
   const [pinEnabled, setPinEnabled] = useState(false);
+  const [pinTimeout, setPinTimeout] = useState(15);
+  const [vaultIsolated, setVaultIsolated] = useState(false);
   const [currentPin, setCurrentPin] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
+  const [lockAfterSave, setLockAfterSave] = useState(true);
+  const [disablePinInput, setDisablePinInput] = useState('');
+  const [showDisablePin, setShowDisablePin] = useState(false);
+  const [savingPin, setSavingPin] = useState(false);
+  const [pinFeedback, setPinFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   // GitHub Release Update Check state
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
@@ -142,8 +157,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   useEffect(() => {
     api.checkSystemUpdate(false).then(setUpdateInfo).catch(() => {});
   }, []);
-  const [newPin, setNewPin] = useState('');
-  const [savingPin, setSavingPin] = useState(false);
 
   const loadSettings = async () => {
     try {
@@ -151,12 +164,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         api.getSettings(),
         api.getTargets().catch(() => [] as Target[]),
         api.getNotificationRules().catch(() => [] as NotificationRule[]),
-        api.getAuthStatus().catch(() => ({ enabled: false, locked: false, timeout_minutes: 15 })),
+        api.getAuthStatus().catch(() => ({ enabled: false, locked: false, timeout_minutes: 15, vault_isolated: false })),
       ]);
       setSettings(s);
       setTargets(tgtList);
       setRules(ruleList);
       setPinEnabled(Boolean(authStatus.enabled));
+      setPinTimeout(authStatus.timeout_minutes || 15);
+      setVaultIsolated(Boolean(authStatus.vault_isolated));
       const existing = ruleList.find((r) => r.scope_key === selectedScope);
       setActiveRule(existing ? { ...existing } : DEFAULT_RULE(selectedScope));
       setEnableTermux(s.enable_termux_api);
@@ -1113,79 +1128,316 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </Card>
         </section>
 
-        {/* Section 7: Dashboard PIN Lock */}
+        {/* Section 7: Dashboard PIN Lock & Archive Vault Privacy */}
         <section className="space-y-2.5">
           <h2 className="text-xs font-medium text-[var(--text-muted)] px-1">
             {t.pin_lock_title}
           </h2>
           <Card className="space-y-4">
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="w-8 h-8 rounded-lg bg-[var(--bg-subtle)] text-[var(--text-secondary)] flex items-center justify-center shrink-0">
-                  <Shield size={16} strokeWidth={1.75} />
+                  <Shield size={16} strokeWidth={1.6} />
                 </div>
                 <div className="min-w-0">
                   <div className="text-sm font-medium text-[var(--text-primary)]">{t.pin_lock_title}</div>
                   <div className="text-xs text-[var(--text-muted)]">{t.pin_lock_desc}</div>
                 </div>
               </div>
-              <span
-                className={`shrink-0 text-xs font-medium px-2.5 py-1 rounded-lg border ${
-                  pinEnabled
-                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/20'
-                    : 'bg-[var(--bg-subtle)] text-[var(--text-muted)] border-[var(--border-subtle)]'
-                }`}
-              >
-                {pinEnabled ? t.session_connected : t.batch_off}
-              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <span
+                  className={`text-xs font-medium px-2.5 py-1 rounded-lg border tabular-nums ${
+                    pinEnabled
+                      ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/20'
+                      : 'bg-[var(--bg-subtle)] text-[var(--text-muted)] border-[var(--border-subtle)]'
+                  }`}
+                >
+                  {pinEnabled
+                    ? `${t.session_connected} · ${pinTimeout}m`
+                    : t.batch_off}
+                </span>
+                {pinEnabled && onLockNow && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    icon={<Lock size={13} strokeWidth={1.6} />}
+                    onClick={onLockNow}
+                  >
+                    {language === 'az' ? 'İndi kilidlə' : 'Lock now'}
+                  </Button>
+                )}
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {pinEnabled && (
+            {/* Archive Vault Isolation Banner */}
+            <div className="rounded-xl bg-emerald-500/8 border border-emerald-500/20 px-3.5 py-2.5 flex items-start gap-2.5 text-xs">
+              <ShieldCheck size={15} strokeWidth={1.6} className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5 min-w-0">
+                <div className="font-medium text-emerald-700 dark:text-emerald-400">
+                  {language === 'az'
+                    ? vaultIsolated
+                      ? 'Gizli Arxiv Anbarı aktivdir (.nomedia + təcrid)'
+                      : 'Arxiv qoruması aktivdir (.nomedia + PIN)'
+                    : vaultIsolated
+                    ? 'Private Archive Vault active (.nomedia + isolated)'
+                    : 'Archive protection active (.nomedia + PIN)'}
+                </div>
+                <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                  {language === 'az'
+                    ? 'Arxivlənmiş media faylları cihaz qalereyasından və fayl menecerlərindən gizlədilir; veb üzərindən bütün /archives sorğuları PIN aktiv olduqda bloklanır.'
+                    : 'Archived media is isolated from device Gallery and file managers; web /archives endpoints require an unlocked PIN session.'}
+                </p>
+              </div>
+            </div>
+
+            {/* Auto-lock Timeout Selector */}
+            <div className="space-y-2 pt-1 border-t border-[var(--border-subtle)]">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-medium text-[var(--text-secondary)]">
+                  {language === 'az' ? 'Avtomatik kilidləmə müddəti' : 'Auto-lock inactivity timeout'}
+                </label>
+                <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
+                  {pinTimeout}m
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {[1, 5, 15, 30, 60].map((mins) => (
+                  <button
+                    key={mins}
+                    type="button"
+                    disabled={savingPin}
+                    onClick={async () => {
+                      setPinTimeout(mins);
+                      if (pinEnabled) {
+                        setSavingPin(true);
+                        setPinFeedback(null);
+                        try {
+                          const res = await api.updateLockTimeout(mins);
+                          setPinTimeout(res.timeout_minutes);
+                          onAuthStateChanged?.(true, res.timeout_minutes, false);
+                          setPinFeedback({
+                            kind: 'ok',
+                            text:
+                              language === 'az'
+                                ? `Avtomatik kilid müddəti ${res.timeout_minutes} dəqiqə təyin edildi.`
+                                : `Auto-lock timeout updated to ${res.timeout_minutes} min.`,
+                          });
+                        } catch (e: any) {
+                          setPinFeedback({ kind: 'err', text: e?.message || t.toast_check_failed });
+                        } finally {
+                          setSavingPin(false);
+                        }
+                      }
+                    }}
+                    className={`h-8 px-3 rounded-lg text-xs font-mono tabular-nums border transition-colors ${
+                      pinTimeout === mins
+                        ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)] font-medium'
+                        : 'bg-[var(--bg-subtle)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+                    }`}
+                  >
+                    {mins}m
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Set / Change PIN Form */}
+            <div className="space-y-3 pt-2 border-t border-[var(--border-subtle)]">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {pinEnabled && (
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={12}
+                    placeholder={language === 'az' ? 'Hazırkı PIN' : 'Current PIN'}
+                    value={currentPin}
+                    onChange={(e) => {
+                      setPinFeedback(null);
+                      setCurrentPin(e.target.value.replace(/\D/g, ''));
+                    }}
+                    className="w-full h-10 bg-[var(--bg-subtle)] border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-xl px-3.5 text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                  />
+                )}
                 <input
                   type="password"
                   inputMode="numeric"
-                  placeholder="Current PIN"
-                  value={currentPin}
-                  onChange={(e) => setCurrentPin(e.target.value)}
-                  className="w-full h-10 bg-[var(--bg-subtle)] border border-[var(--border-subtle)] focus:border-[#0C7FF2] rounded-xl px-3.5 text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                  maxLength={12}
+                  placeholder={language === 'az' ? 'Yeni PIN (4–12 rəqəm)' : 'New PIN (4–12 digits)'}
+                  value={newPin}
+                  onChange={(e) => {
+                    setPinFeedback(null);
+                    setNewPin(e.target.value.replace(/\D/g, ''));
+                  }}
+                  className="w-full h-10 bg-[var(--bg-subtle)] border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-xl px-3.5 text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
                 />
-              )}
-              <input
-                type="password"
-                inputMode="numeric"
-                placeholder="4-12 digits PIN"
-                value={newPin}
-                onChange={(e) => setNewPin(e.target.value)}
-                className="w-full h-10 bg-[var(--bg-subtle)] border border-[var(--border-subtle)] focus:border-[#0C7FF2] rounded-xl px-3.5 text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
-              />
-            </div>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={12}
+                  placeholder={language === 'az' ? 'Yeni PIN təkrarı' : 'Confirm new PIN'}
+                  value={confirmPin}
+                  onChange={(e) => {
+                    setPinFeedback(null);
+                    setConfirmPin(e.target.value.replace(/\D/g, ''));
+                  }}
+                  className="w-full h-10 bg-[var(--bg-subtle)] border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-xl px-3.5 text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                />
+              </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="primary"
-                icon={<Lock size={13} strokeWidth={1.75} />}
-                disabled={savingPin || newPin.trim().length < 4 || (pinEnabled && currentPin.trim().length < 4)}
-                onClick={async () => {
-                  setSavingPin(true);
-                  setErrorMsg(null);
-                  try {
-                    await api.setupPin(newPin.trim(), pinEnabled ? currentPin.trim() : undefined);
-                    setPinEnabled(true);
-                    setCurrentPin('');
-                    setNewPin('');
-                    flashSaved();
-                  } catch (e: any) {
-                    setErrorMsg(e?.message || t.pin_incorrect);
-                  } finally {
-                    setSavingPin(false);
+              <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={lockAfterSave}
+                  onChange={(e) => setLockAfterSave(e.target.checked)}
+                  className="accent-[var(--accent)] w-4 h-4 rounded"
+                />
+                <span>
+                  {language === 'az'
+                    ? 'PIN yadda saxlandıqdan dərhal sonra paneli kilidlə (təsdiqləmək üçün)'
+                    : 'Lock dashboard immediately after saving PIN to verify'}
+                </span>
+              </label>
+
+              {pinFeedback && (
+                <div
+                  className={`rounded-xl px-3 py-2 text-xs border ${
+                    pinFeedback.kind === 'ok'
+                      ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-700 dark:text-emerald-400'
+                      : 'bg-rose-500/10 border-rose-500/20 text-rose-600 dark:text-rose-400'
+                  }`}
+                >
+                  {pinFeedback.text}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="primary"
+                  icon={<Lock size={13} strokeWidth={1.6} />}
+                  disabled={
+                    savingPin ||
+                    newPin.trim().length < 4 ||
+                    confirmPin.trim().length < 4 ||
+                    (pinEnabled && currentPin.trim().length < 4)
                   }
-                }}
-              >
-                {t.pin_set_btn}
-              </Button>
+                  onClick={async () => {
+                    if (newPin.trim() !== confirmPin.trim()) {
+                      setPinFeedback({
+                        kind: 'err',
+                        text:
+                          language === 'az'
+                            ? 'Yeni PIN kodları uyğun gəlmir.'
+                            : 'New PIN entries do not match.',
+                      });
+                      return;
+                    }
+                    setSavingPin(true);
+                    setErrorMsg(null);
+                    setPinFeedback(null);
+                    try {
+                      const res = await api.setupPin(
+                        newPin.trim(),
+                        pinEnabled ? currentPin.trim() : undefined,
+                        pinTimeout,
+                        lockAfterSave
+                      );
+                      setPinEnabled(true);
+                      setPinTimeout(res.timeout_minutes);
+                      setCurrentPin('');
+                      setNewPin('');
+                      setConfirmPin('');
+                      onAuthStateChanged?.(true, res.timeout_minutes, res.locked);
+                      if (!res.locked) {
+                        flashSaved();
+                        setPinFeedback({
+                          kind: 'ok',
+                          text:
+                            language === 'az'
+                              ? 'PIN aktivləşdirildi. Paneli test etmək üçün "İndi kilidlə" düyməsinə toxunun.'
+                              : 'PIN saved. Click "Lock now" to test the lock screen.',
+                        });
+                      }
+                    } catch (e: any) {
+                      setPinFeedback({ kind: 'err', text: e?.message || t.pin_incorrect });
+                    } finally {
+                      setSavingPin(false);
+                    }
+                  }}
+                >
+                  {pinEnabled
+                    ? language === 'az'
+                      ? 'PIN-i yenilə'
+                      : 'Update PIN'
+                    : t.pin_set_btn}
+                </Button>
+
+                {pinEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDisablePin((v) => !v);
+                      setDisablePinInput('');
+                      setPinFeedback(null);
+                    }}
+                    className="text-xs font-medium text-rose-600 dark:text-rose-400 hover:underline inline-flex items-center gap-1"
+                  >
+                    <Unlock size={13} strokeWidth={1.6} />
+                    <span>{language === 'az' ? 'PIN kilidini ləğv et' : 'Disable PIN lock'}</span>
+                  </button>
+                )}
+              </div>
+
+              {pinEnabled && showDisablePin && (
+                <div className="rounded-xl bg-rose-500/8 border border-rose-500/20 p-3 flex flex-col sm:flex-row sm:items-center gap-2.5">
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={12}
+                    placeholder={
+                      language === 'az'
+                        ? 'Ləğv etmək üçün hazırkı PIN'
+                        : 'Enter current PIN to disable'
+                    }
+                    value={disablePinInput}
+                    onChange={(e) => setDisablePinInput(e.target.value.replace(/\D/g, ''))}
+                    className="flex-1 h-9 bg-[var(--bg-surface)] border border-rose-500/25 focus:border-rose-500 rounded-lg px-3 text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="danger"
+                    disabled={savingPin || disablePinInput.trim().length < 4}
+                    onClick={async () => {
+                      setSavingPin(true);
+                      setPinFeedback(null);
+                      try {
+                        await api.disablePin(disablePinInput.trim());
+                        setPinEnabled(false);
+                        setShowDisablePin(false);
+                        setDisablePinInput('');
+                        setCurrentPin('');
+                        onAuthStateChanged?.(false, pinTimeout, false);
+                        setPinFeedback({
+                          kind: 'ok',
+                          text:
+                            language === 'az'
+                              ? 'PIN kilidi ləğv edildi.'
+                              : 'PIN lock disabled.',
+                        });
+                      } catch (e: any) {
+                        setPinFeedback({ kind: 'err', text: e?.message || t.pin_incorrect });
+                      } finally {
+                        setSavingPin(false);
+                      }
+                    }}
+                  >
+                    {language === 'az' ? 'Təsdiqlə və ləğv et' : 'Confirm disable'}
+                  </Button>
+                </div>
+              )}
             </div>
           </Card>
         </section>

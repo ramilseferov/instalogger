@@ -292,6 +292,8 @@ export interface StorageOverview {
   comment_cache_bytes?: number;
   orphan_bytes: number;
   orphan_dirs: number;
+  vault_isolated?: boolean;
+  vault_nomedia?: boolean;
   targets: TargetStorageBreakdown[];
 }
 
@@ -313,6 +315,7 @@ export interface AuthStatus {
   enabled: boolean;
   locked: boolean;
   timeout_minutes: number;
+  vault_isolated?: boolean;
 }
 
 export interface UpdateCheckResult {

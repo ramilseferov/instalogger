@@ -767,10 +767,12 @@ impl Scheduler {
         info!("Initiating Full Archive for @{} ({})", username, target_id);
         self.downloads.mark_archiving(target_id, true);
 
-        let out_dir = format!("archives/{}", target_id);
-        if let Err(e) = std::fs::create_dir_all(&out_dir) {
+        let out_path = crate::vault::target_dir(target_id);
+        crate::vault::ensure_private_dir(&out_path);
+        let out_dir = out_path.to_string_lossy().to_string();
+        if !out_path.exists() {
             self.downloads.mark_archiving(target_id, false);
-            return Err(e.into());
+            return Err(anyhow::anyhow!("Failed to initialize archive directory {:?}", out_path));
         }
 
         let max_posts_limit = self

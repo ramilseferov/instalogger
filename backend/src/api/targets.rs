@@ -318,12 +318,11 @@ pub async fn delete_target_media_item(
     let mut freed_bytes: u64 = 0;
     if let Ok(Some(item)) = state.db.delete_media_item(&media_id) {
         let rel = item.relative_file_path.trim_start_matches('/');
-        if rel.starts_with("archives/") && !rel.contains("..") {
-            let p = std::path::Path::new(rel);
-            if let Ok(meta) = std::fs::metadata(p) {
+        if let Some(p) = crate::vault::resolve_archive_path(rel) {
+            if let Ok(meta) = std::fs::metadata(&p) {
                 freed_bytes = freed_bytes.saturating_add(meta.len());
             }
-            let _ = std::fs::remove_file(p);
+            let _ = std::fs::remove_file(&p);
             if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
                 if let Some(parent) = p.parent() {
                     for suffix in ["_thumb.jpg", "_caption.txt", "_meta.json"] {
@@ -362,8 +361,7 @@ pub async fn delete_target_avatar(
             Json(json!({ "status": "error", "message": "Invalid avatar filename" })),
         );
     }
-    let safe_id = target.id.replace('/', "").replace('\\', "").replace("..", "");
-    let path = format!("archives/{}/profile/{}", safe_id, filename);
+    let path = crate::vault::target_dir(&target.id).join("profile").join(&filename);
     let _ = std::fs::remove_file(&path);
     (StatusCode::OK, Json(json!({ "status": "ok" })))
 }
@@ -563,8 +561,8 @@ pub async fn get_target_avatars(
         }
     };
 
-    let safe_id = target.id.replace('/', "").replace('\\', "").replace("..", "");
-    let profile_dir = format!("archives/{}/profile", safe_id);
+    let safe_id = crate::vault::sanitize_id(&target.id);
+    let profile_dir = crate::vault::target_dir(&target.id).join("profile");
     let mut avatars = Vec::new();
 
     if let Ok(entries) = std::fs::read_dir(&profile_dir) {
@@ -579,7 +577,7 @@ pub async fn get_target_avatars(
     avatars.sort();
     avatars.reverse();
 
-    if avatars.is_empty() && std::path::Path::new(&format!("{}/avatar_current.jpg", profile_dir)).exists() {
+    if avatars.is_empty() && profile_dir.join("avatar_current.jpg").exists() {
         avatars.push(format!("archives/{}/profile/avatar_current.jpg", safe_id));
     }
 

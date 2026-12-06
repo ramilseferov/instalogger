@@ -768,6 +768,26 @@ impl Database {
         Ok(())
     }
 
+    pub fn update_dashboard_lock_timeout(&self, minutes: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO system_settings (key,value) VALUES ('dashboard_lock_timeout',?1)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![minutes.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_dashboard_pin(&self) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO system_settings (key,value) VALUES ('dashboard_pin_hash','')
+             ON CONFLICT(key) DO UPDATE SET value=''",
+            [],
+        )?;
+        Ok(())
+    }
+
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(

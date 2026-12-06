@@ -26,6 +26,9 @@ fn dir_stats(dir: &FsPath) -> (u64, usize) {
     let mut count = 0usize;
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
+            if entry.file_name() == ".nomedia" {
+                continue;
+            }
             let p = entry.path();
             if p.is_file() {
                 if let Ok(meta) = entry.metadata() {
@@ -76,18 +79,21 @@ pub fn enforce_repost_cache_limits(state: &AppState) {
         let Some(ref rel) = item.cache_relative_path else {
             continue;
         };
-        let p = FsPath::new(rel);
+        let Some(p) = crate::vault::resolve_archive_path(rel) else {
+            let _ = state.db.update_repost_cache(&item.id, None, 0, None);
+            continue;
+        };
         if !p.exists() {
             let _ = state.db.update_repost_cache(&item.id, None, 0, None);
             continue;
         }
         let accessed = item.last_accessed_at.unwrap_or(item.first_seen_at);
         if accessed < cutoff_ts {
-            let _ = std::fs::remove_file(p);
+            let _ = std::fs::remove_file(&p);
             let _ = state.db.update_repost_cache(&item.id, None, 0, None);
             continue;
         }
-        let fsize = std::fs::metadata(p).map(|m| m.len() as i64).unwrap_or(item.cache_size_bytes);
+        let fsize = std::fs::metadata(&p).map(|m| m.len() as i64).unwrap_or(item.cache_size_bytes);
         total_bytes += fsize;
         active.push(item);
     }
@@ -97,11 +103,12 @@ pub fn enforce_repost_cache_limits(state: &AppState) {
             break;
         }
         if let Some(ref rel) = item.cache_relative_path {
-            let p = FsPath::new(rel);
-            let fsize = std::fs::metadata(p).map(|m| m.len() as i64).unwrap_or(item.cache_size_bytes);
-            let _ = std::fs::remove_file(p);
-            let _ = state.db.update_repost_cache(&item.id, None, 0, None);
-            total_bytes = (total_bytes - fsize).max(0);
+            if let Some(p) = crate::vault::resolve_archive_path(rel) {
+                let fsize = std::fs::metadata(&p).map(|m| m.len() as i64).unwrap_or(item.cache_size_bytes);
+                let _ = std::fs::remove_file(&p);
+                let _ = state.db.update_repost_cache(&item.id, None, 0, None);
+                total_bytes = (total_bytes - fsize).max(0);
+            }
         }
     }
 }
@@ -139,7 +146,9 @@ pub async fn list_target_reposts(
             if let Ok(Some((media, owner_u))) =
                 state.db.find_completed_archive_by_shortcode(&r.original_shortcode, &target.id)
             {
-                if FsPath::new(&media.relative_file_path).exists() {
+                if crate::vault::resolve_archive_path(&media.relative_file_path)
+                    .is_some_and(|p| p.exists())
+                {
                     if media.target_id == target.id {
                         quick_source = "own_archive".to_string();
                     } else {
@@ -152,7 +161,9 @@ pub async fn list_target_reposts(
 
         if quick_source == "online_only" {
             if let Some(ref rel) = r.cache_relative_path {
-                if !rel.is_empty() && FsPath::new(rel).exists() {
+                if !rel.is_empty()
+                    && crate::vault::resolve_archive_path(rel).is_some_and(|p| p.exists())
+                {
                     quick_source = "repost_cache".to_string();
                 }
             }
@@ -244,7 +255,9 @@ pub async fn open_repost(
             .db
             .find_completed_archive_by_shortcode(&repost.original_shortcode, &target.id)
         {
-            if FsPath::new(&media.relative_file_path).exists() {
+            if crate::vault::resolve_archive_path(&media.relative_file_path)
+                .is_some_and(|p| p.exists())
+            {
                 let source = if media.target_id == target.id {
                     "own_archive"
                 } else {
@@ -268,7 +281,7 @@ pub async fn open_repost(
 
     // TIER 2: Existing Repost Cache Hit
     if let Some(ref rel) = repost.cache_relative_path {
-        if !rel.is_empty() && FsPath::new(rel).exists() {
+        if !rel.is_empty() && crate::vault::resolve_archive_path(rel).is_some_and(|p| p.exists()) {
             let _ = state.db.touch_repost_accessed(&repost.id, now_ts);
             return (
                 StatusCode::OK,
@@ -312,6 +325,10 @@ pub async fn open_repost(
         .flatten()
         .unwrap_or_else(|| "BEST".to_string());
 
+    let repost_cache = crate::vault::repost_cache_dir();
+    crate::vault::ensure_private_dir(&repost_cache);
+    let repost_cache_str = repost_cache.to_string_lossy().to_string();
+
     match state
         .scheduler
         .worker
@@ -319,7 +336,7 @@ pub async fn open_repost(
             &repost.original_shortcode,
             &repost.media_type,
             session_path,
-            "archives/_repost_cache",
+            &repost_cache_str,
             cache_on_open,
             &quality,
         )
@@ -409,7 +426,7 @@ pub async fn get_repost_cache_stats(State(state): State<Arc<AppState>>) -> impl 
         .unwrap_or(30)
         .clamp(1, 365);
 
-    let (total_bytes, item_count) = dir_stats(FsPath::new("archives/_repost_cache"));
+    let (total_bytes, item_count) = dir_stats(&crate::vault::repost_cache_dir());
 
     (
         StatusCode::OK,
@@ -425,12 +442,12 @@ pub async fn get_repost_cache_stats(State(state): State<Arc<AppState>>) -> impl 
 }
 
 pub async fn clear_repost_cache(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let cache_dir = FsPath::new("archives/_repost_cache");
-    let (before_bytes, _) = dir_stats(cache_dir);
+    let cache_dir = crate::vault::repost_cache_dir();
+    let (before_bytes, _) = dir_stats(&cache_dir);
     if cache_dir.exists() {
-        let _ = std::fs::remove_dir_all(cache_dir);
+        let _ = std::fs::remove_dir_all(&cache_dir);
     }
-    let _ = std::fs::create_dir_all(cache_dir);
+    crate::vault::ensure_private_dir(&cache_dir);
     let _ = state.db.clear_all_repost_cache_metadata();
     crate::api::dev_logs::push_dev_log(
         "I",
