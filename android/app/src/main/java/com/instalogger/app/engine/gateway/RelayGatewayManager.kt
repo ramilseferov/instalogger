@@ -5,6 +5,10 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.google.gson.Gson
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,6 +18,7 @@ import java.security.KeyStore
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -67,6 +72,47 @@ enum class GatewayQuotaPlan(
     }
 }
 
+enum class GatewayKeyStatus(val key: String) {
+    ACTIVE("active"),
+    QUOTA_EXCEEDED("quota_exceeded"),
+    INVALID_KEY("invalid_key"),
+    PAUSED("paused");
+
+    companion object {
+        fun fromKey(raw: String?): GatewayKeyStatus {
+            val norm = raw?.trim()?.lowercase(Locale.ROOT) ?: return ACTIVE
+            return entries.firstOrNull { it.key == norm } ?: ACTIVE
+        }
+    }
+}
+
+data class GatewayKeySlot(
+    val id: String,
+    val label: String,
+    val maskedKey: String,
+    val plan: GatewayQuotaPlan = GatewayQuotaPlan.FREE,
+    val monthlyUsed: Int = 0,
+    val usageMonth: String = "",
+    val todayUsed: Int = 0,
+    val usageDate: String = "",
+    val status: GatewayKeyStatus = GatewayKeyStatus.ACTIVE,
+    val cooldownUntilMs: Long = 0L,
+    val lastError: String? = null,
+    val lastLatencyMs: Long = 0L,
+    val lastUsedAtMs: Long = 0L
+) {
+    val monthlyLimit: Int get() = plan.monthlyLimit
+    val usageFraction: Float
+        get() = if (monthlyLimit <= 0) 0f else (monthlyUsed.toFloat() / monthlyLimit.toFloat()).coerceIn(0f, 1f)
+    val isQuotaReached: Boolean
+        get() = status == GatewayKeyStatus.QUOTA_EXCEEDED || (monthlyLimit > 0 && monthlyUsed >= monthlyLimit)
+
+    fun isInCooldown(nowMs: Long = System.currentTimeMillis()): Boolean = cooldownUntilMs > nowMs
+
+    fun isUsable(nowMs: Long = System.currentTimeMillis()): Boolean =
+        status == GatewayKeyStatus.ACTIVE && !isQuotaReached && !isInCooldown(nowMs)
+}
+
 enum class GatewayFeature {
     PROFILES,
     POSTS,
@@ -80,13 +126,12 @@ enum class GatewayFeature {
 
 data class GatewayFeatureFlags(
     val profiles: Boolean = true,
-    val posts: Boolean = false,
+    val posts: Boolean = true,
     val stories: Boolean = true,
     val highlights: Boolean = true,
-    val comments: Boolean = false,
+    val comments: Boolean = true,
     val audience: Boolean = false
 ) {
-    // Backward-compatible aggregate views
     val storiesAndHighlights: Boolean get() = stories || highlights
     val profilesAndMedia: Boolean get() = profiles || posts
 
@@ -103,6 +148,7 @@ data class GatewayFeatureFlags(
 }
 
 data class RelayGatewayState(
+    val keys: List<GatewayKeySlot> = emptyList(),
     val hasKey: Boolean = false,
     val maskedKey: String = "",
     val mode: GatewayRoutingMode = GatewayRoutingMode.FALLBACK,
@@ -120,43 +166,63 @@ data class RelayGatewayState(
     val lastLatencyMs: Long = 0L,
     val lastCheckedAtMs: Long = 0L
 ) {
-    val monthlyLimit: Int get() = plan.monthlyLimit
+    val activeKeyCount: Int
+        get() = keys.count { it.status == GatewayKeyStatus.ACTIVE && !it.isQuotaReached }
+    val exhaustedKeyCount: Int
+        get() = keys.count { it.isQuotaReached }
+    val invalidKeyCount: Int
+        get() = keys.count { it.status == GatewayKeyStatus.INVALID_KEY }
+    val pausedKeyCount: Int
+        get() = keys.count { it.status == GatewayKeyStatus.PAUSED }
+    val hasActiveKey: Boolean
+        get() = activeKeyCount > 0
+
+    val monthlyLimit: Int
+        get() = if (keys.isNotEmpty()) {
+            keys.filter { it.status != GatewayKeyStatus.INVALID_KEY && it.status != GatewayKeyStatus.PAUSED }
+                .sumOf { it.monthlyLimit }
+                .takeIf { it > 0 } ?: keys.sumOf { it.monthlyLimit }
+        } else {
+            plan.monthlyLimit
+        }
+
     val usageFraction: Float
         get() = if (monthlyLimit <= 0) 0f else (monthlyUsed.toFloat() / monthlyLimit.toFloat()).coerceIn(0f, 1f)
     val isDailyQuotaExceeded: Boolean
         get() = dailyLimit > 0 && todayUsed >= dailyLimit
     val isQuotaExceeded: Boolean
-        get() = (monthlyLimit > 0 && monthlyUsed >= monthlyLimit) || isDailyQuotaExceeded
+        get() = isDailyQuotaExceeded || (hasKey && activeKeyCount == 0)
     val isOperational: Boolean
-        get() = hasKey && mode != GatewayRoutingMode.OFF && !isQuotaExceeded
+        get() = hasKey && activeKeyCount > 0 && mode != GatewayRoutingMode.OFF && !isDailyQuotaExceeded
 }
 
 /**
- * Hardware-backed Android Keystore (AES-256-GCM) vault and configuration store
- * for the Cloud API Gateway. Never persists or logs raw API keys in plaintext.
+ * Hardware-backed Android Keystore (AES-256-GCM) multi-key vault and configuration store
+ * for the Cloud API Gateway. Supports 1..N API keys with automatic quota deactivation and
+ * seamless rotation. Never persists or logs raw API keys in plaintext.
  */
 class RelayGatewayManager(context: Context) {
 
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    private val gson = Gson()
     private val stateLock = Any()
 
     @Volatile
     private var cachedSecretKey: SecretKey? = null
 
     @Volatile
-    private var hasCachedKey: Boolean = false
-
-    @Volatile
-    private var cachedApiKey: String = ""
+    private var cachedKeySecrets: MutableMap<String, String>? = null
 
     private val _state = MutableStateFlow(loadStateLocked())
     val state: StateFlow<RelayGatewayState> = _state.asStateFlow()
 
     fun resolveEffectiveMode(profilePolicy: String? = null): GatewayRoutingMode {
         val current = ensureCurrentPeriod(_state.value)
-        if (!current.hasKey || current.isQuotaExceeded) return GatewayRoutingMode.OFF
+        if (!current.hasKey || !current.hasActiveKey || current.isDailyQuotaExceeded) {
+            return GatewayRoutingMode.OFF
+        }
         return when (TargetGatewayPolicy.fromKey(profilePolicy)) {
             TargetGatewayPolicy.OFF -> GatewayRoutingMode.OFF
             TargetGatewayPolicy.FALLBACK -> GatewayRoutingMode.FALLBACK
@@ -173,9 +239,14 @@ class RelayGatewayManager(context: Context) {
     }
 
     /**
-     * Returns true ONLY when the effective mode is explicitly PRIORITY.
-     * FALLBACK mode ALWAYS tries free/direct methods first, even without a session,
-     * to prevent burning paid API credits on every poll cycle.
+     * Determines whether Cloud API Gateway should run BEFORE direct/native tiers.
+     * - PRIORITY mode: always true for enabled features.
+     * - FALLBACK mode:
+     *   - With a session: always tries direct authenticated tiers first.
+     *   - Without a session: stories, highlights, and comments strictly require login on Instagram's
+     *     native endpoints (where unauthenticated WebView/SSR fails or returns incomplete stubs),
+     *     so gateway-first is used automatically when operational. Profiles & posts still try fast
+     *     zero-login SSR first and fall back to gateway on miss/block.
      */
     fun shouldTryFirst(
         feature: GatewayFeature,
@@ -183,9 +254,18 @@ class RelayGatewayManager(context: Context) {
         profilePolicy: String? = null
     ): Boolean {
         val current = ensureCurrentPeriod(_state.value)
-        if (!current.hasKey || current.isQuotaExceeded || !current.features.isEnabled(feature)) return false
+        if (!current.hasActiveKey || current.isDailyQuotaExceeded || !current.features.isEnabled(feature)) {
+            return false
+        }
         val effectiveMode = resolveEffectiveMode(profilePolicy)
-        return effectiveMode == GatewayRoutingMode.PRIORITY
+        if (effectiveMode == GatewayRoutingMode.PRIORITY) return true
+        if (effectiveMode == GatewayRoutingMode.FALLBACK && !hasSession) {
+            return feature == GatewayFeature.STORIES ||
+                feature == GatewayFeature.HIGHLIGHTS ||
+                feature == GatewayFeature.STORIES_AND_HIGHLIGHTS ||
+                feature == GatewayFeature.COMMENTS
+        }
+        return false
     }
 
     fun shouldTryAsFallback(
@@ -193,7 +273,9 @@ class RelayGatewayManager(context: Context) {
         profilePolicy: String? = null
     ): Boolean {
         val current = ensureCurrentPeriod(_state.value)
-        if (!current.hasKey || current.isQuotaExceeded || !current.features.isEnabled(feature)) return false
+        if (!current.hasActiveKey || current.isDailyQuotaExceeded || !current.features.isEnabled(feature)) {
+            return false
+        }
         val effectiveMode = resolveEffectiveMode(profilePolicy)
         return effectiveMode == GatewayRoutingMode.FALLBACK
     }
@@ -202,71 +284,208 @@ class RelayGatewayManager(context: Context) {
         val current = ensureCurrentPeriod(_state.value)
         if (!current.hasKey) return "no_api_key"
         if (current.isDailyQuotaExceeded) return "daily_cap(${current.todayUsed}/${current.dailyLimit})"
-        if (current.isQuotaExceeded) return "monthly_cap(${current.monthlyUsed}/${current.monthlyLimit})"
+        if (!current.hasActiveKey) {
+            return "no_active_keys(total=${current.keys.size},exhausted=${current.exhaustedKeyCount},invalid=${current.invalidKeyCount},paused=${current.pausedKeyCount})"
+        }
         val policy = TargetGatewayPolicy.fromKey(profilePolicy)
         val effectiveMode = resolveEffectiveMode(profilePolicy)
         if (effectiveMode == GatewayRoutingMode.OFF) return "mode_off(global=${current.mode.key},profile=${policy.key})"
         if (!current.features.isEnabled(feature)) return "feature_disabled(${feature.name})"
-        return "allowed(mode=${effectiveMode.key},profile=${policy.key},used=${current.todayUsed}d/${current.monthlyUsed}m)"
+        return "allowed(mode=${effectiveMode.key},profile=${policy.key},keys=${current.activeKeyCount}/${current.keys.size},used=${current.todayUsed}d/${current.monthlyUsed}m)"
     }
 
+    /**
+     * Backward-compatible accessor returning the first active key (or first key if none active).
+     */
     fun getApiKey(): String {
-        if (hasCachedKey) return cachedApiKey
-        val stored = prefs.getString(KEY_API_SECRET, "") ?: ""
-        if (stored.isBlank()) {
-            cachedApiKey = ""
-            hasCachedKey = true
-            return ""
+        val candidates = selectCandidateKeys(includeInactiveFallback = true)
+        return candidates.firstOrNull()?.second.orEmpty()
+    }
+
+    /**
+     * Returns ordered candidate (slot, rawKey) pairs ready to execute a request right now.
+     * Excludes QUOTA_EXCEEDED, INVALID_KEY, PAUSED, and keys currently in burst cooldown.
+     */
+    fun selectCandidateKeys(
+        preferredKeyId: String? = null,
+        includeInactiveFallback: Boolean = false
+    ): List<Pair<GatewayKeySlot, String>> {
+        val current = ensureCurrentPeriod(_state.value)
+        val nowMs = System.currentTimeMillis()
+        synchronized(stateLock) {
+            val secrets = loadSecretsLocked()
+            val slots = current.keys
+            if (preferredKeyId != null) {
+                val match = slots.firstOrNull { it.id == preferredKeyId }
+                val raw = match?.let { secrets[it.id] }.orEmpty()
+                return if (match != null && raw.isNotBlank()) listOf(match to raw) else emptyList()
+            }
+            val usable = slots.mapNotNull { slot ->
+                val raw = secrets[slot.id]?.trim().orEmpty()
+                if (raw.isNotBlank() && slot.isUsable(nowMs)) slot to raw else null
+            }
+            if (usable.isNotEmpty() || !includeInactiveFallback) return usable
+            return slots.mapNotNull { slot ->
+                val raw = secrets[slot.id]?.trim().orEmpty()
+                if (raw.isNotBlank()) slot to raw else null
+            }
         }
-        val decrypted = if (stored.startsWith(ENCRYPTED_PREFIX)) {
-            decrypt(stored)
-        } else {
-            // Migrate any legacy value to encrypted form immediately
-            val trimmed = stored.trim()
-            if (trimmed.isNotEmpty()) {
-                val enc = encrypt(trimmed)
-                if (enc != null) {
-                    prefs.edit().putString(KEY_API_SECRET, enc).apply()
+    }
+
+    fun addApiKey(
+        rawKey: String,
+        label: String = "",
+        plan: GatewayQuotaPlan = _state.value.plan
+    ): Result<GatewayKeySlot> {
+        val trimmed = rawKey.trim()
+        if (trimmed.length < 8) {
+            return Result.failure(IllegalArgumentException("API key is too short"))
+        }
+        synchronized(stateLock) {
+            val secrets = loadSecretsLocked()
+            if (secrets.values.any { it == trimmed }) {
+                return Result.failure(IllegalArgumentException("This API key is already in your pool"))
+            }
+            val currentSlots = loadSlotsMetaLocked(currentYearMonth(), currentYearMonthDay()).toMutableList()
+            if (currentSlots.size >= MAX_KEYS) {
+                return Result.failure(IllegalArgumentException("Maximum of $MAX_KEYS API keys supported"))
+            }
+            val slotId = "k_${UUID.randomUUID().toString().replace("-", "").take(10)}"
+            val cleanLabel = label.trim().ifBlank { "Key #${currentSlots.size + 1}" }.take(32)
+            val slot = GatewayKeySlot(
+                id = slotId,
+                label = cleanLabel,
+                maskedKey = maskApiKey(trimmed),
+                plan = plan,
+                monthlyUsed = 0,
+                usageMonth = currentYearMonth(),
+                todayUsed = 0,
+                usageDate = currentYearMonthDay(),
+                status = GatewayKeyStatus.ACTIVE
+            )
+            secrets[slotId] = trimmed
+            currentSlots.add(slot)
+            if (!saveSecretsLocked(secrets)) {
+                secrets.remove(slotId)
+                return Result.failure(IllegalStateException("Hardware encryption failed while saving key"))
+            }
+            val currentMode = GatewayRoutingMode.fromKey(prefs.getString(KEY_MODE, null))
+            val nextMode = if (currentMode == GatewayRoutingMode.OFF) GatewayRoutingMode.FALLBACK else currentMode
+            prefs.edit()
+                .putString(KEY_POOL_META_JSON, serializeSlots(currentSlots))
+                .putString(KEY_MODE, nextMode.key)
+                .remove(KEY_API_SECRET)
+                .apply()
+            _state.value = loadStateLocked()
+            return Result.success(slot)
+        }
+    }
+
+    fun removeApiKey(keyId: String) {
+        synchronized(stateLock) {
+            val secrets = loadSecretsLocked()
+            secrets.remove(keyId)
+            val updatedSlots = loadSlotsMetaLocked(currentYearMonth(), currentYearMonthDay())
+                .filterNot { it.id == keyId }
+            saveSecretsLocked(secrets)
+            val editor = prefs.edit()
+                .putString(KEY_POOL_META_JSON, serializeSlots(updatedSlots))
+                .remove(KEY_API_SECRET)
+            if (updatedSlots.isEmpty()) {
+                editor.putString(KEY_LAST_STATUS, "idle")
+                    .remove(KEY_LAST_ERROR)
+                    .putLong(KEY_LAST_LATENCY, 0L)
+            }
+            editor.apply()
+            _state.value = loadStateLocked()
+        }
+    }
+
+    fun toggleKeyPaused(keyId: String, paused: Boolean) {
+        synchronized(stateLock) {
+            val slots = loadSlotsMetaLocked(currentYearMonth(), currentYearMonthDay()).map { slot ->
+                if (slot.id != keyId) slot
+                else {
+                    val nextStatus = when {
+                        paused -> GatewayKeyStatus.PAUSED
+                        slot.monthlyLimit > 0 && slot.monthlyUsed >= slot.monthlyLimit -> GatewayKeyStatus.QUOTA_EXCEEDED
+                        else -> GatewayKeyStatus.ACTIVE
+                    }
+                    slot.copy(
+                        status = nextStatus,
+                        cooldownUntilMs = if (!paused) 0L else slot.cooldownUntilMs
+                    )
                 }
             }
-            trimmed
+            prefs.edit().putString(KEY_POOL_META_JSON, serializeSlots(slots)).apply()
+            _state.value = loadStateLocked()
         }
-        cachedApiKey = decrypted
-        hasCachedKey = true
-        return decrypted
     }
 
+    fun updateKeyMeta(keyId: String, label: String, plan: GatewayQuotaPlan) {
+        synchronized(stateLock) {
+            val slots = loadSlotsMetaLocked(currentYearMonth(), currentYearMonthDay()).map { slot ->
+                if (slot.id != keyId) slot
+                else {
+                    val cleanLabel = label.trim().ifBlank { slot.label }.take(32)
+                    val nextStatus = if (slot.status == GatewayKeyStatus.QUOTA_EXCEEDED && slot.monthlyUsed < plan.monthlyLimit) {
+                        GatewayKeyStatus.ACTIVE
+                    } else if (slot.status == GatewayKeyStatus.ACTIVE && slot.monthlyUsed >= plan.monthlyLimit) {
+                        GatewayKeyStatus.QUOTA_EXCEEDED
+                    } else {
+                        slot.status
+                    }
+                    slot.copy(label = cleanLabel, plan = plan, status = nextStatus)
+                }
+            }
+            prefs.edit().putString(KEY_POOL_META_JSON, serializeSlots(slots)).apply()
+            _state.value = loadStateLocked()
+        }
+    }
+
+    fun resetKeyUsage(keyId: String) {
+        synchronized(stateLock) {
+            val month = currentYearMonth()
+            val today = currentYearMonthDay()
+            val slots = loadSlotsMetaLocked(month, today).map { slot ->
+                if (slot.id != keyId) slot
+                else slot.copy(
+                    monthlyUsed = 0,
+                    usageMonth = month,
+                    todayUsed = 0,
+                    usageDate = today,
+                    status = if (slot.status == GatewayKeyStatus.PAUSED) GatewayKeyStatus.PAUSED else GatewayKeyStatus.ACTIVE,
+                    cooldownUntilMs = 0L,
+                    lastError = null
+                )
+            }
+            prefs.edit()
+                .putString(KEY_POOL_META_JSON, serializeSlots(slots))
+                .apply()
+            _state.value = loadStateLocked()
+        }
+    }
+
+    /**
+     * Backward-compatible single-key save: adds to pool if new, or replaces first slot if empty.
+     */
     fun saveApiKey(rawKey: String): Boolean {
         val trimmed = rawKey.trim()
         if (trimmed.isEmpty()) {
             clearApiKey()
             return true
         }
-        val encrypted = encrypt(trimmed) ?: return false
-        synchronized(stateLock) {
-            cachedApiKey = trimmed
-            hasCachedKey = true
-            val currentMode = GatewayRoutingMode.fromKey(prefs.getString(KEY_MODE, null))
-            val nextMode = if (currentMode == GatewayRoutingMode.OFF) {
-                GatewayRoutingMode.FALLBACK
-            } else {
-                currentMode
-            }
-            prefs.edit()
-                .putString(KEY_API_SECRET, encrypted)
-                .putString(KEY_MODE, nextMode.key)
-                .apply()
-            _state.value = loadStateLocked()
-        }
-        return true
+        val res = addApiKey(trimmed)
+        return res.isSuccess
     }
 
     fun clearApiKey() {
         synchronized(stateLock) {
-            cachedApiKey = ""
-            hasCachedKey = true
+            cachedKeySecrets = linkedMapOf()
             prefs.edit()
                 .remove(KEY_API_SECRET)
+                .remove(KEY_POOL_SECRETS_ENC)
+                .remove(KEY_POOL_META_JSON)
                 .putString(KEY_LAST_STATUS, "idle")
                 .remove(KEY_LAST_ERROR)
                 .putLong(KEY_LAST_LATENCY, 0L)
@@ -315,14 +534,90 @@ class RelayGatewayManager(context: Context) {
             prefs.edit()
                 .putBoolean(KEY_FEAT_PROFILES_ONLY, next.profiles)
                 .putBoolean(KEY_FEAT_POSTS, next.posts)
+                .putBoolean(KEY_FEAT_POSTS_V3, true)
                 .putBoolean(KEY_FEAT_STORIES_ONLY, next.stories)
                 .putBoolean(KEY_FEAT_HIGHLIGHTS, next.highlights)
                 .putBoolean(KEY_FEAT_COMMENTS, next.comments)
+                .putBoolean(KEY_FEAT_COMMENTS_V3, true)
                 .putBoolean(KEY_FEAT_AUDIENCE, next.audience)
-                // Keep legacy keys in sync
                 .putBoolean(KEY_FEAT_STORIES, next.stories || next.highlights)
                 .putBoolean(KEY_FEAT_PROFILES, next.profiles || next.posts)
                 .apply()
+            _state.value = loadStateLocked()
+        }
+    }
+
+    fun recordKeyOutcome(
+        keyId: String,
+        status: String,
+        latencyMs: Long = 0L,
+        errorMessage: String? = null,
+        endpoint: String? = null,
+        countUsage: Boolean = true,
+        markQuotaExceeded: Boolean = false,
+        markInvalidKey: Boolean = false,
+        cooldownMs: Long = 0L
+    ) {
+        synchronized(stateLock) {
+            val month = currentYearMonth()
+            val today = currentYearMonthDay()
+            val nowMs = System.currentTimeMillis()
+            val storedMonth = prefs.getString(KEY_USAGE_MONTH, "") ?: ""
+            val epMap = if (storedMonth == month) {
+                parseEndpointUsage(prefs.getString(KEY_ENDPOINT_USAGE, ""))
+            } else {
+                mutableMapOf()
+            }
+            if (countUsage && !endpoint.isNullOrBlank()) {
+                epMap[endpoint] = (epMap[endpoint] ?: 0) + 1
+            }
+
+            val slots = loadSlotsMetaLocked(month, today).map { slot ->
+                if (slot.id != keyId) slot
+                else {
+                    val nextMonthly = if (countUsage) slot.monthlyUsed + 1 else slot.monthlyUsed
+                    val nextToday = if (countUsage) slot.todayUsed + 1 else slot.todayUsed
+                    val limitHit = markQuotaExceeded || (slot.monthlyLimit > 0 && nextMonthly >= slot.monthlyLimit)
+                    val nextStatus = when {
+                        markInvalidKey -> GatewayKeyStatus.INVALID_KEY
+                        limitHit -> GatewayKeyStatus.QUOTA_EXCEEDED
+                        slot.status == GatewayKeyStatus.PAUSED -> GatewayKeyStatus.PAUSED
+                        else -> GatewayKeyStatus.ACTIVE
+                    }
+                    val nextCooldown = if (cooldownMs > 0L) nowMs + cooldownMs else 0L
+                    slot.copy(
+                        monthlyUsed = if (markQuotaExceeded && slot.monthlyLimit > 0) maxOf(nextMonthly, slot.monthlyLimit) else nextMonthly,
+                        usageMonth = month,
+                        todayUsed = nextToday,
+                        usageDate = today,
+                        status = nextStatus,
+                        cooldownUntilMs = nextCooldown,
+                        lastError = errorMessage?.take(200),
+                        lastLatencyMs = latencyMs.coerceAtLeast(0L),
+                        lastUsedAtMs = nowMs
+                    )
+                }
+            }
+
+            val aggMonthly = slots.sumOf { it.monthlyUsed }
+            val aggToday = slots.sumOf { it.todayUsed }
+
+            val editor = prefs.edit()
+                .putString(KEY_POOL_META_JSON, serializeSlots(slots))
+                .putString(KEY_USAGE_MONTH, month)
+                .putInt(KEY_USAGE_COUNT, aggMonthly)
+                .putString(KEY_USAGE_DATE, today)
+                .putInt(KEY_USAGE_TODAY_COUNT, aggToday)
+                .putString(KEY_ENDPOINT_USAGE, serializeEndpointUsage(epMap))
+                .putString(KEY_LAST_STATUS, status)
+                .putLong(KEY_LAST_LATENCY, latencyMs.coerceAtLeast(0L))
+                .putLong(KEY_LAST_CHECKED_AT, nowMs)
+            if (errorMessage.isNullOrBlank()) {
+                editor.remove(KEY_LAST_ERROR)
+            } else {
+                editor.putString(KEY_LAST_ERROR, errorMessage.take(220))
+            }
+            editor.apply()
             _state.value = loadStateLocked()
         }
     }
@@ -333,35 +628,12 @@ class RelayGatewayManager(context: Context) {
         errorMessage: String? = null,
         endpoint: String? = null
     ) {
-        synchronized(stateLock) {
-            val month = currentYearMonth()
-            val today = currentYearMonthDay()
-            val storedMonth = prefs.getString(KEY_USAGE_MONTH, "") ?: ""
-            val storedDate = prefs.getString(KEY_USAGE_DATE, "") ?: ""
-            val prevMonthly = if (storedMonth == month) prefs.getInt(KEY_USAGE_COUNT, 0) else 0
-            val prevDaily = if (storedDate == today) prefs.getInt(KEY_USAGE_TODAY_COUNT, 0) else 0
-
-            val epMap = if (storedMonth == month) parseEndpointUsage(prefs.getString(KEY_ENDPOINT_USAGE, "")) else mutableMapOf()
-            if (!endpoint.isNullOrBlank()) {
-                epMap[endpoint] = (epMap[endpoint] ?: 0) + 1
-            }
-
-            val editor = prefs.edit()
-                .putString(KEY_USAGE_MONTH, month)
-                .putInt(KEY_USAGE_COUNT, prevMonthly + 1)
-                .putString(KEY_USAGE_DATE, today)
-                .putInt(KEY_USAGE_TODAY_COUNT, prevDaily + 1)
-                .putString(KEY_ENDPOINT_USAGE, serializeEndpointUsage(epMap))
-                .putString(KEY_LAST_STATUS, status)
-                .putLong(KEY_LAST_LATENCY, latencyMs.coerceAtLeast(0L))
-                .putLong(KEY_LAST_CHECKED_AT, System.currentTimeMillis())
-            if (errorMessage.isNullOrBlank()) {
-                editor.remove(KEY_LAST_ERROR)
-            } else {
-                editor.putString(KEY_LAST_ERROR, errorMessage.take(220))
-            }
-            editor.apply()
-            _state.value = loadStateLocked()
+        val firstId = _state.value.keys.firstOrNull { it.status == GatewayKeyStatus.ACTIVE }?.id
+            ?: _state.value.keys.firstOrNull()?.id
+        if (firstId != null) {
+            recordKeyOutcome(firstId, status, latencyMs, errorMessage, endpoint, countUsage = true)
+        } else {
+            recordHealthOnly(status, latencyMs, errorMessage)
         }
     }
 
@@ -383,10 +655,24 @@ class RelayGatewayManager(context: Context) {
 
     fun resetMonthlyUsage() {
         synchronized(stateLock) {
+            val month = currentYearMonth()
+            val today = currentYearMonthDay()
+            val slots = loadSlotsMetaLocked(month, today).map { slot ->
+                slot.copy(
+                    monthlyUsed = 0,
+                    usageMonth = month,
+                    todayUsed = 0,
+                    usageDate = today,
+                    status = if (slot.status == GatewayKeyStatus.QUOTA_EXCEEDED) GatewayKeyStatus.ACTIVE else slot.status,
+                    cooldownUntilMs = 0L,
+                    lastError = if (slot.status == GatewayKeyStatus.QUOTA_EXCEEDED) null else slot.lastError
+                )
+            }
             prefs.edit()
-                .putString(KEY_USAGE_MONTH, currentYearMonth())
+                .putString(KEY_POOL_META_JSON, serializeSlots(slots))
+                .putString(KEY_USAGE_MONTH, month)
                 .putInt(KEY_USAGE_COUNT, 0)
-                .putString(KEY_USAGE_DATE, currentYearMonthDay())
+                .putString(KEY_USAGE_DATE, today)
                 .putInt(KEY_USAGE_TODAY_COUNT, 0)
                 .remove(KEY_ENDPOINT_USAGE)
                 .apply()
@@ -399,15 +685,15 @@ class RelayGatewayManager(context: Context) {
         val today = currentYearMonthDay()
         if (current.usageMonth == month && current.usageDate == today) return current
         synchronized(stateLock) {
+            val refreshedSlots = loadSlotsMetaLocked(month, today)
             val editor = prefs.edit()
+                .putString(KEY_POOL_META_JSON, serializeSlots(refreshedSlots))
+                .putString(KEY_USAGE_MONTH, month)
+                .putInt(KEY_USAGE_COUNT, refreshedSlots.sumOf { it.monthlyUsed })
+                .putString(KEY_USAGE_DATE, today)
+                .putInt(KEY_USAGE_TODAY_COUNT, refreshedSlots.sumOf { it.todayUsed })
             if (current.usageMonth != month) {
-                editor.putString(KEY_USAGE_MONTH, month)
-                    .putInt(KEY_USAGE_COUNT, 0)
-                    .remove(KEY_ENDPOINT_USAGE)
-            }
-            if (current.usageDate != today) {
-                editor.putString(KEY_USAGE_DATE, today)
-                    .putInt(KEY_USAGE_TODAY_COUNT, 0)
+                editor.remove(KEY_ENDPOINT_USAGE)
             }
             editor.apply()
             val refreshed = loadStateLocked()
@@ -416,15 +702,175 @@ class RelayGatewayManager(context: Context) {
         }
     }
 
+    private fun loadSecretsLocked(): MutableMap<String, String> {
+        cachedKeySecrets?.let { return it }
+        val map = linkedMapOf<String, String>()
+        val rawEnc = prefs.getString(KEY_POOL_SECRETS_ENC, "") ?: ""
+        if (rawEnc.startsWith(ENCRYPTED_PREFIX)) {
+            val jsonStr = decrypt(rawEnc)
+            if (jsonStr.isNotBlank()) {
+                runCatching {
+                    val obj = JsonParser.parseString(jsonStr).asJsonObject
+                    for ((k, v) in obj.entrySet()) {
+                        if (v.isJsonPrimitive) {
+                            val token = v.asString.trim()
+                            if (token.isNotEmpty()) map[k] = token
+                        }
+                    }
+                }
+            }
+        }
+        // One-time migration from legacy single KEY_API_SECRET
+        if (map.isEmpty()) {
+            val legacy = prefs.getString(KEY_API_SECRET, "") ?: ""
+            if (legacy.isNotBlank()) {
+                val decrypted = if (legacy.startsWith(ENCRYPTED_PREFIX)) decrypt(legacy) else legacy.trim()
+                if (decrypted.isNotBlank()) {
+                    val slotId = "k_primary"
+                    map[slotId] = decrypted
+                    val nowMonth = currentYearMonth()
+                    val nowDate = currentYearMonthDay()
+                    val storedMonth = prefs.getString(KEY_USAGE_MONTH, "") ?: ""
+                    val storedDate = prefs.getString(KEY_USAGE_DATE, "") ?: ""
+                    val legacyMonthly = if (storedMonth == nowMonth) prefs.getInt(KEY_USAGE_COUNT, 0).coerceAtLeast(0) else 0
+                    val legacyToday = if (storedDate == nowDate) prefs.getInt(KEY_USAGE_TODAY_COUNT, 0).coerceAtLeast(0) else 0
+                    val legacyPlan = GatewayQuotaPlan.fromKey(prefs.getString(KEY_PLAN, GatewayQuotaPlan.FREE.key))
+                    val migratedSlot = GatewayKeySlot(
+                        id = slotId,
+                        label = "Key #1",
+                        maskedKey = maskApiKey(decrypted),
+                        plan = legacyPlan,
+                        monthlyUsed = legacyMonthly,
+                        usageMonth = nowMonth,
+                        todayUsed = legacyToday,
+                        usageDate = nowDate,
+                        status = if (legacyMonthly >= legacyPlan.monthlyLimit) GatewayKeyStatus.QUOTA_EXCEEDED else GatewayKeyStatus.ACTIVE,
+                        lastError = prefs.getString(KEY_LAST_ERROR, null),
+                        lastLatencyMs = prefs.getLong(KEY_LAST_LATENCY, 0L),
+                        lastUsedAtMs = prefs.getLong(KEY_LAST_CHECKED_AT, 0L)
+                    )
+                    if (saveSecretsLocked(map)) {
+                        prefs.edit()
+                            .putString(KEY_POOL_META_JSON, serializeSlots(listOf(migratedSlot)))
+                            .remove(KEY_API_SECRET)
+                            .apply()
+                    }
+                }
+            }
+        }
+        cachedKeySecrets = map
+        return map
+    }
+
+    private fun saveSecretsLocked(secrets: Map<String, String>): Boolean {
+        val obj = JsonObject()
+        for ((k, v) in secrets) {
+            if (v.isNotBlank()) obj.addProperty(k, v)
+        }
+        val enc = encrypt(gson.toJson(obj)) ?: return false
+        cachedKeySecrets = LinkedHashMap(secrets)
+        prefs.edit().putString(KEY_POOL_SECRETS_ENC, enc).apply()
+        return true
+    }
+
+    private fun loadSlotsMetaLocked(nowMonth: String, nowDate: String): List<GatewayKeySlot> {
+        val raw = prefs.getString(KEY_POOL_META_JSON, "").orEmpty()
+        if (raw.isBlank()) return emptyList()
+        val parsed = mutableListOf<GatewayKeySlot>()
+        runCatching {
+            val arr = JsonParser.parseString(raw).asJsonArray
+            for (el in arr) {
+                if (!el.isJsonObject) continue
+                val o = el.asJsonObject
+                val id = o.get("id")?.asString?.takeIf { it.isNotBlank() } ?: continue
+                val label = o.get("label")?.asString?.takeIf { it.isNotBlank() } ?: "Key"
+                val masked = o.get("maskedKey")?.asString ?: "••••"
+                val plan = GatewayQuotaPlan.fromKey(o.get("plan")?.asString)
+                val slotMonth = o.get("usageMonth")?.asString ?: ""
+                val slotDate = o.get("usageDate")?.asString ?: ""
+                val rawMonthly = if (slotMonth == nowMonth) (o.get("monthlyUsed")?.asInt ?: 0).coerceAtLeast(0) else 0
+                val rawToday = if (slotDate == nowDate) (o.get("todayUsed")?.asInt ?: 0).coerceAtLeast(0) else 0
+                var status = GatewayKeyStatus.fromKey(o.get("status")?.asString)
+                // Auto-recover QUOTA_EXCEEDED keys when a brand new calendar month starts
+                if (slotMonth.isNotBlank() && slotMonth != nowMonth && status == GatewayKeyStatus.QUOTA_EXCEEDED) {
+                    status = GatewayKeyStatus.ACTIVE
+                }
+                if (status == GatewayKeyStatus.ACTIVE && plan.monthlyLimit > 0 && rawMonthly >= plan.monthlyLimit) {
+                    status = GatewayKeyStatus.QUOTA_EXCEEDED
+                }
+                val cooldown = o.get("cooldownUntilMs")?.asLong ?: 0L
+                val lastError = o.get("lastError")?.takeIf { !it.isJsonNull }?.asString
+                val lastLatency = o.get("lastLatencyMs")?.asLong ?: 0L
+                val lastUsed = o.get("lastUsedAtMs")?.asLong ?: 0L
+                parsed.add(
+                    GatewayKeySlot(
+                        id = id,
+                        label = label,
+                        maskedKey = masked,
+                        plan = plan,
+                        monthlyUsed = rawMonthly,
+                        usageMonth = nowMonth,
+                        todayUsed = rawToday,
+                        usageDate = nowDate,
+                        status = status,
+                        cooldownUntilMs = cooldown,
+                        lastError = lastError,
+                        lastLatencyMs = lastLatency,
+                        lastUsedAtMs = lastUsed
+                    )
+                )
+            }
+        }
+        return parsed
+    }
+
+    private fun serializeSlots(slots: List<GatewayKeySlot>): String {
+        val arr = JsonArray()
+        for (slot in slots) {
+            val o = JsonObject().apply {
+                addProperty("id", slot.id)
+                addProperty("label", slot.label)
+                addProperty("maskedKey", slot.maskedKey)
+                addProperty("plan", slot.plan.key)
+                addProperty("monthlyUsed", slot.monthlyUsed)
+                addProperty("usageMonth", slot.usageMonth)
+                addProperty("todayUsed", slot.todayUsed)
+                addProperty("usageDate", slot.usageDate)
+                addProperty("status", slot.status.key)
+                addProperty("cooldownUntilMs", slot.cooldownUntilMs)
+                if (!slot.lastError.isNullOrBlank()) addProperty("lastError", slot.lastError)
+                addProperty("lastLatencyMs", slot.lastLatencyMs)
+                addProperty("lastUsedAtMs", slot.lastUsedAtMs)
+            }
+            arr.add(o)
+        }
+        return gson.toJson(arr)
+    }
+
     private fun loadStateLocked(): RelayGatewayState {
-        val rawKey = getApiKey()
-        val hasKey = rawKey.isNotBlank()
-        val storedMonth = prefs.getString(KEY_USAGE_MONTH, "") ?: ""
+        // Ensure legacy single key is migrated first before reading slots
+        val secrets = loadSecretsLocked()
         val nowMonth = currentYearMonth()
-        val used = if (storedMonth == nowMonth) prefs.getInt(KEY_USAGE_COUNT, 0).coerceAtLeast(0) else 0
-        val storedDate = prefs.getString(KEY_USAGE_DATE, "") ?: ""
         val nowDate = currentYearMonthDay()
-        val todayUsed = if (storedDate == nowDate) prefs.getInt(KEY_USAGE_TODAY_COUNT, 0).coerceAtLeast(0) else 0
+        val slots = loadSlotsMetaLocked(nowMonth, nowDate).filter { secrets.containsKey(it.id) }
+        val hasKey = slots.isNotEmpty()
+        val primaryMasked = slots.firstOrNull { it.status == GatewayKeyStatus.ACTIVE && !it.isQuotaReached }?.maskedKey
+            ?: slots.firstOrNull()?.maskedKey.orEmpty()
+
+        val storedMonth = prefs.getString(KEY_USAGE_MONTH, "") ?: ""
+        val aggMonthly = if (slots.isNotEmpty()) {
+            slots.sumOf { it.monthlyUsed }
+        } else if (storedMonth == nowMonth) {
+            prefs.getInt(KEY_USAGE_COUNT, 0).coerceAtLeast(0)
+        } else 0
+
+        val storedDate = prefs.getString(KEY_USAGE_DATE, "") ?: ""
+        val aggToday = if (slots.isNotEmpty()) {
+            slots.sumOf { it.todayUsed }
+        } else if (storedDate == nowDate) {
+            prefs.getInt(KEY_USAGE_TODAY_COUNT, 0).coerceAtLeast(0)
+        } else 0
+
         val epMap = if (storedMonth == nowMonth) parseEndpointUsage(prefs.getString(KEY_ENDPOINT_USAGE, "")) else emptyMap()
         val savedUrl = prefs.getString(KEY_BASE_URL, DEFAULT_BASE_URL)?.trim()?.trimEnd('/')
         val validUrl = if (!savedUrl.isNullOrBlank() && validateBaseUrl(savedUrl) == null) {
@@ -433,24 +879,30 @@ class RelayGatewayManager(context: Context) {
             DEFAULT_BASE_URL
         }
 
-        // Conservative defaults so enabling an API key never spams posts/comments/audience unprompted
         val legacyStories = prefs.getBoolean(KEY_FEAT_STORIES, true)
         val legacyProfiles = prefs.getBoolean(KEY_FEAT_PROFILES, true)
         val profilesEnabled = if (prefs.contains(KEY_FEAT_PROFILES_ONLY)) {
             prefs.getBoolean(KEY_FEAT_PROFILES_ONLY, true)
         } else legacyProfiles
-        val postsEnabled = prefs.getBoolean(KEY_FEAT_POSTS, false)
+
+        // Upgrade default posts & comments to true once so public sessionless post archiving & comments work out of the box
+        val postsEnabled = if (prefs.contains(KEY_FEAT_POSTS_V3)) {
+            prefs.getBoolean(KEY_FEAT_POSTS, true)
+        } else {
+            prefs.edit().putBoolean(KEY_FEAT_POSTS_V3, true).putBoolean(KEY_FEAT_POSTS, true).apply()
+            true
+        }
         val storiesEnabled = if (prefs.contains(KEY_FEAT_STORIES_ONLY)) {
             prefs.getBoolean(KEY_FEAT_STORIES_ONLY, true)
         } else legacyStories
         val highlightsEnabled = if (prefs.contains(KEY_FEAT_HIGHLIGHTS)) {
             prefs.getBoolean(KEY_FEAT_HIGHLIGHTS, true)
         } else legacyStories
-        val commentsEnabled = if (prefs.contains(KEY_FEAT_COMMENTS_V2)) {
-            prefs.getBoolean(KEY_FEAT_COMMENTS, false)
+        val commentsEnabled = if (prefs.contains(KEY_FEAT_COMMENTS_V3)) {
+            prefs.getBoolean(KEY_FEAT_COMMENTS, true)
         } else {
-            prefs.edit().putBoolean(KEY_FEAT_COMMENTS_V2, true).putBoolean(KEY_FEAT_COMMENTS, false).apply()
-            false
+            prefs.edit().putBoolean(KEY_FEAT_COMMENTS_V3, true).putBoolean(KEY_FEAT_COMMENTS, true).apply()
+            true
         }
         val audienceEnabled = if (prefs.contains(KEY_FEAT_AUDIENCE_V2)) {
             prefs.getBoolean(KEY_FEAT_AUDIENCE, false)
@@ -460,14 +912,15 @@ class RelayGatewayManager(context: Context) {
         }
 
         return RelayGatewayState(
+            keys = slots,
             hasKey = hasKey,
-            maskedKey = maskApiKey(rawKey),
+            maskedKey = primaryMasked,
             mode = GatewayRoutingMode.fromKey(prefs.getString(KEY_MODE, GatewayRoutingMode.FALLBACK.key)),
             plan = GatewayQuotaPlan.fromKey(prefs.getString(KEY_PLAN, GatewayQuotaPlan.FREE.key)),
             baseUrl = validUrl,
-            monthlyUsed = used,
+            monthlyUsed = aggMonthly,
             usageMonth = nowMonth,
-            todayUsed = todayUsed,
+            todayUsed = aggToday,
             usageDate = nowDate,
             dailyLimit = prefs.getInt(KEY_DAILY_LIMIT, 0).coerceAtLeast(0),
             endpointUsage = epMap,
@@ -564,9 +1017,12 @@ class RelayGatewayManager(context: Context) {
 
     companion object {
         const val DEFAULT_BASE_URL = "https://scraperapi.to/scrape/instagram-scraper"
+        const val MAX_KEYS = 10
 
         private const val PREFS_NAME = "instalogger_relay_gateway"
         private const val KEY_API_SECRET = "relay_key_enc"
+        private const val KEY_POOL_SECRETS_ENC = "relay_pool_secrets_enc_v2"
+        private const val KEY_POOL_META_JSON = "relay_pool_meta_v2"
         private const val KEY_MODE = "relay_mode"
         private const val KEY_PLAN = "relay_plan"
         private const val KEY_BASE_URL = "relay_base_url"
@@ -580,10 +1036,11 @@ class RelayGatewayManager(context: Context) {
         private const val KEY_FEAT_STORIES_ONLY = "relay_feat_stories_v2"
         private const val KEY_FEAT_HIGHLIGHTS = "relay_feat_highlights_v2"
         private const val KEY_FEAT_COMMENTS = "relay_feat_comments"
-        private const val KEY_FEAT_COMMENTS_V2 = "relay_feat_comments_v2_init"
+        private const val KEY_FEAT_COMMENTS_V3 = "relay_feat_comments_v3_init"
         private const val KEY_FEAT_PROFILES = "relay_feat_profiles"
         private const val KEY_FEAT_PROFILES_ONLY = "relay_feat_profiles_v2"
         private const val KEY_FEAT_POSTS = "relay_feat_posts_v2"
+        private const val KEY_FEAT_POSTS_V3 = "relay_feat_posts_v3_init"
         private const val KEY_FEAT_AUDIENCE = "relay_feat_audience"
         private const val KEY_FEAT_AUDIENCE_V2 = "relay_feat_audience_v2_init"
         private const val KEY_LAST_STATUS = "relay_last_status"
@@ -608,6 +1065,34 @@ class RelayGatewayManager(context: Context) {
             if (trimmed.isEmpty()) return ""
             if (trimmed.length <= 4) return "••••"
             return "••••" + trimmed.takeLast(4)
+        }
+
+        /**
+         * Detects whether an HTTP response code + message indicates permanent monthly/credit quota
+         * exhaustion (which should immediately auto-deactivate the key slot until reset/next month),
+         * as opposed to a transient per-second rate-limit burst.
+         */
+        fun isQuotaExceededError(httpCode: Int, rawMessage: String?): Boolean {
+            if (httpCode == 402) return true
+            val low = rawMessage?.lowercase(Locale.ROOT).orEmpty()
+            if (low.isBlank()) return false
+            val quotaHints = listOf(
+                "quota",
+                "limit reached",
+                "limit exceeded",
+                "monthly limit",
+                "plan limit",
+                "request limit",
+                "credits",
+                "credit",
+                "insufficient",
+                "allowance",
+                "out of requests",
+                "upgrade your plan",
+                "billing",
+                "exhausted"
+            )
+            return quotaHints.any { low.contains(it) }
         }
 
         /**
@@ -647,7 +1132,6 @@ class RelayGatewayManager(context: Context) {
             if (h == "::1" || h == "0:0:0:0:0:0:0:1" || h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd")) {
                 return true
             }
-            // Numeric IPv4 checks
             val parts = h.split('.')
             if (parts.size == 4 && parts.all { it.toIntOrNull() in 0..255 }) {
                 val a = parts[0].toInt()
@@ -659,7 +1143,6 @@ class RelayGatewayManager(context: Context) {
                 if (a == 100 && b in 64..127) return true
                 return false
             }
-            // Also check numeric literal via InetAddress when possible without forcing DNS lookup on hostnames
             val isIpLiteral = h.contains(':') || h.all { it.isDigit() || it == '.' }
             if (isIpLiteral) {
                 val addr = runCatching { InetAddress.getByName(h) }.getOrNull() ?: return true

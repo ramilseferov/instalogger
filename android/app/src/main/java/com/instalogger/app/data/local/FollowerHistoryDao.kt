@@ -8,16 +8,16 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface FollowerHistoryDao {
-    @Query("SELECT * FROM follower_history WHERE targetUsername = :targetUsername ORDER BY timestamp ASC")
+    @Query("SELECT * FROM follower_history WHERE LOWER(targetUsername) = LOWER(:targetUsername) ORDER BY timestamp ASC")
     fun getHistoryForTarget(targetUsername: String): Flow<List<FollowerHistoryEntity>>
 
-    @Query("SELECT * FROM follower_history WHERE targetUsername = :targetUsername ORDER BY timestamp DESC LIMIT :limit")
+    @Query("SELECT * FROM follower_history WHERE LOWER(targetUsername) = LOWER(:targetUsername) ORDER BY timestamp DESC LIMIT :limit")
     fun getRecentHistory(targetUsername: String, limit: Int = 100): Flow<List<FollowerHistoryEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertHistory(item: FollowerHistoryEntity): Long
 
-    @Query("DELETE FROM follower_history WHERE targetUsername = :targetUsername")
+    @Query("DELETE FROM follower_history WHERE LOWER(targetUsername) = LOWER(:targetUsername)")
     suspend fun deleteHistoryForTarget(targetUsername: String)
 
     @Query("DELETE FROM follower_history")

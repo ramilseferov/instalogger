@@ -62,7 +62,7 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
   onOpenDownloads,
   onTargetUpdated,
 }) => {
-  const { t } = useI18n();
+  const { language, t } = useI18n();
   const [activeTab, setActiveTab] = useState<'gallery' | 'reposts' | 'timeline'>(initialTab);
   const [logs, setLogs] = useState<ChangeLog[]>([]);
   const [media, setMedia] = useState<ArchivedMedia[]>([]);
@@ -72,6 +72,8 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
   const [pool, setPool] = useState<TargetPoolConfig | null>(null);
   const [loadingData, setLoadingData] = useState(true);
   const [hasSession, setHasSession] = useState(true);
+  const [gatewayOperational, setGatewayOperational] = useState(false);
+  const [gatewayAudienceEnabled, setGatewayAudienceEnabled] = useState(false);
   const [isArchiving, setIsArchiving] = useState(false);
   const [syncingTrigger, setSyncingTrigger] = useState(false);
   const [targetDownloads, setTargetDownloads] = useState<DownloadItem[]>([]);
@@ -107,12 +109,13 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
 
   const loadData = useCallback(async () => {
     try {
-      const [l, m, rp, p, s] = await Promise.all([
+      const [l, m, rp, p, s, gw] = await Promise.all([
         api.getLogs(target.id),
         api.getMedia(target.id),
         api.getTargetReposts(target.id).catch(() => [] as RepostRecord[]),
         api.getTargetPool(target.id).catch(() => null),
         api.getSettings().catch(() => null),
+        api.getGatewayStatus().catch(() => null),
       ]);
       setLogs(l);
       setMedia(m);
@@ -121,6 +124,10 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
       if (s) {
         setHasSession(Boolean(s.has_session_cookie));
         setRepostsEnabled(s.reposts_enabled ?? true);
+      }
+      if (gw) {
+        setGatewayOperational(Boolean(gw.is_operational));
+        setGatewayAudienceEnabled(Boolean(gw.is_operational) && (gw.features?.audience ?? true));
       }
     } catch (e: any) {
       showToast('err', e?.message || t.toast_check_failed);
@@ -252,6 +259,19 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
     }
   };
 
+  const handleSetPolicies = async (patch: {
+    session_policy?: 'auto' | 'use_session' | 'no_session';
+    api_gateway_policy?: 'global' | 'fallback' | 'priority' | 'off';
+  }) => {
+    try {
+      await api.setTargetPolicies(target.id, patch);
+      onTargetUpdated();
+      showToast('ok', t.toast_pool_updated);
+    } catch (e: any) {
+      showToast('err', e?.message || t.toast_check_failed);
+    }
+  };
+
   const handleSavePool = async (patch: Partial<TargetPoolConfig>) => {
     const next = {
       override_mode: pool?.override_mode ?? 'GLOBAL',
@@ -295,9 +315,13 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
 
   const handleDeleteConfirmed = async () => {
     setConfirmDelete(false);
-    await api.deleteTarget(target.id);
-    onBack();
-    onTargetUpdated();
+    try {
+      await api.deleteTarget(target.id);
+      onBack();
+      onTargetUpdated();
+    } catch (e: any) {
+      showToast('err', e?.message || t.toast_check_failed);
+    }
   };
 
   const isProfileIncomplete =
@@ -311,11 +335,70 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
     () => media.filter((m) => m.media_type === 'post' || m.media_type === 'reel').length,
     [media]
   );
+  const hasGatewayOperational =
+    gatewayOperational && (target.api_gateway_policy || 'global') !== 'off';
+  const hasGatewayAudience =
+    gatewayAudienceEnabled && (target.api_gateway_policy || 'global') !== 'off';
   const needsSessionForExtras =
     !loadingData &&
     !hasSession &&
+    !hasGatewayOperational &&
+    (target.session_policy || 'auto') !== 'no_session' &&
     !isProfileIncomplete &&
     ((target.latest_story_at || 0) > 0 || target.media_count > 12 || media.filter((m) => m.media_type === 'highlight').length === 0);
+
+  const policyLabels = useMemo(() => {
+    if (language === 'az') {
+      return {
+        sessionTitle: 'Sessiya siyasəti',
+        apiTitle: 'Bulud API siyasəti',
+        auto: 'Avto',
+        useSession: 'Sessiya ilə',
+        noSession: 'Sessiyasız',
+        global: 'Qlobal',
+        fallback: 'Ehtiyat',
+        priority: 'Prioritet',
+        off: 'Sönülü',
+      };
+    }
+    if (language === 'ru') {
+      return {
+        sessionTitle: 'Политика сессии',
+        apiTitle: 'Политика облачного API',
+        auto: 'Авто',
+        useSession: 'С сессией',
+        noSession: 'Без сессии',
+        global: 'Глобально',
+        fallback: 'Резерв',
+        priority: 'Приоритет',
+        off: 'Выкл',
+      };
+    }
+    if (language === 'tr') {
+      return {
+        sessionTitle: 'Oturum politikası',
+        apiTitle: 'Bulut API politikası',
+        auto: 'Oto',
+        useSession: 'Oturumlu',
+        noSession: 'Oturumsuz',
+        global: 'Genel',
+        fallback: 'Yedek',
+        priority: 'Öncelikli',
+        off: 'Kapalı',
+      };
+    }
+    return {
+      sessionTitle: 'Session Policy',
+      apiTitle: 'Cloud API Policy',
+      auto: 'Auto',
+      useSession: 'Use Session',
+      noSession: 'No Session',
+      global: 'Global',
+      fallback: 'Fallback',
+      priority: 'Priority',
+      off: 'Off',
+    };
+  }, [language]);
 
   return (
     <div className="pb-20">
@@ -555,7 +638,7 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
             </button>
             <div className="bg-[var(--bg-subtle)] px-3 py-3 rounded-xl border border-[var(--border-subtle)] text-center">
               <div className="text-lg font-semibold text-[var(--text-primary)] tabular-nums">
-                {Math.max(target.media_count, media.length).toLocaleString()}
+                {Math.max(target.media_count, archivedPostCount).toLocaleString()}
               </div>
               <div className="text-[11px] font-medium text-[var(--text-muted)] mt-0.5">
                 {t.instagram_posts}
@@ -570,32 +653,91 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
               </div>
             </div>
           </div>
-          {/* Check Interval Selector */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--border-subtle)]">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
-              <Clock size={12} /> {t.check_interval_label}
-            </span>
-            <div className="flex flex-wrap items-center gap-1">
-              {[
-                [60, '1m'],
-                [300, '5m'],
-                [900, '15m'],
-                [1800, '30m'],
-                [3600, '1h'],
-              ].map(([secs, label]) => (
-                <button
-                  key={secs}
-                  type="button"
-                  onClick={() => handleSetInterval(Number(secs))}
-                  className={`h-7 px-2.5 rounded-lg text-[11px] font-mono tabular-nums border transition-colors ${
-                    target.check_interval_seconds === Number(secs)
-                      ? 'bg-[var(--accent-soft)] border-[#0C7FF2] text-[#0C7FF2] dark:text-[#58A6FF] font-medium'
-                      : 'bg-[var(--bg-subtle)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+          {/* Check Interval & Per-Account Access Policies */}
+          <div className="space-y-2.5 pt-3 border-t border-[var(--border-subtle)]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                <Clock size={12} /> {t.check_interval_label}
+              </span>
+              <div className="flex flex-wrap items-center gap-1">
+                {[
+                  [60, '1m'],
+                  [300, '5m'],
+                  [900, '15m'],
+                  [1800, '30m'],
+                  [3600, '1h'],
+                ].map(([secs, label]) => (
+                  <button
+                    key={secs}
+                    type="button"
+                    onClick={() => handleSetInterval(Number(secs))}
+                    className={`h-7 px-2.5 rounded-lg text-[11px] font-mono tabular-nums border transition-colors ${
+                      target.check_interval_seconds === Number(secs)
+                        ? 'bg-[var(--accent-soft)] border-[#0C7FF2] text-[#0C7FF2] dark:text-[#58A6FF] font-medium'
+                        : 'bg-[var(--bg-subtle)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                {policyLabels.sessionTitle}
+              </span>
+              <div className="flex flex-wrap items-center gap-1">
+                {(
+                  [
+                    ['auto', policyLabels.auto],
+                    ['use_session', policyLabels.useSession],
+                    ['no_session', policyLabels.noSession],
+                  ] as const
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => handleSetPolicies({ session_policy: val })}
+                    className={`h-7 px-2.5 rounded-lg text-[11px] border transition-colors ${
+                      (target.session_policy || 'auto') === val
+                        ? 'bg-[var(--accent-soft)] border-[#0C7FF2] text-[#0C7FF2] dark:text-[#58A6FF] font-medium'
+                        : 'bg-[var(--bg-subtle)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                {policyLabels.apiTitle}
+              </span>
+              <div className="flex flex-wrap items-center gap-1">
+                {(
+                  [
+                    ['global', policyLabels.global],
+                    ['fallback', policyLabels.fallback],
+                    ['priority', policyLabels.priority],
+                    ['off', policyLabels.off],
+                  ] as const
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => handleSetPolicies({ api_gateway_policy: val })}
+                    className={`h-7 px-2.5 rounded-lg text-[11px] border transition-colors ${
+                      (target.api_gateway_policy || 'global') === val
+                        ? 'bg-[var(--accent-soft)] border-[#0C7FF2] text-[#0C7FF2] dark:text-[#58A6FF] font-medium'
+                        : 'bg-[var(--bg-subtle)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         </Card>
@@ -794,6 +936,7 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
           username={target.username}
           initialTab={followersModalTab || 'followers'}
           hasSession={hasSession}
+          hasGatewayAudience={hasGatewayAudience}
           onOpenSettings={() => {
             setFollowersModalTab(null);
             onOpenSettings();

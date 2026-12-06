@@ -54,6 +54,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -63,6 +66,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
+import com.instalogger.app.service.InstaLoggerForegroundService
 import com.instalogger.app.data.local.AvatarHistoryEntity
 import com.instalogger.app.data.local.ChangeLogEntity
 import com.instalogger.app.data.local.CommentTrackerEntity
@@ -150,7 +154,17 @@ fun ProfileDetailScreen(
     val targetRepostSyncStatus = repostSyncStateMap[cleanUserLower] ?: PostSyncStatus.IDLE
     val repostIndexingFoundCount = repostIndexingProgressMap[cleanUserLower] ?: 0
     val backfillProgress = backfillProgressMap[cleanUserLower]
-    val hasSession = remember { app.sessionManager.hasSession() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasSession by remember { mutableStateOf(app.sessionManager.hasSession()) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasSession = app.sessionManager.hasSession()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var isRefreshing by remember { mutableStateOf(false) }
     var refreshViaPull by remember { mutableStateOf(false) }
@@ -350,6 +364,7 @@ fun ProfileDetailScreen(
             refreshViaPull = fromPull
             isRefreshing = true
             if (posts.isEmpty()) isFetchingPosts = true
+            InstaLoggerForegroundService.resetTargetBackoff(username)
             val result = app.profileInspector.inspectTarget(username)
             val syncStatus = if (result.isSuccess) {
                 if (repostsEnabled) {
@@ -475,8 +490,11 @@ fun ProfileDetailScreen(
                             isLoadingHighlightMedia = activeArchivedStories.isEmpty()
                             if (activeArchivedStories.isEmpty()) {
                                 scope.launch {
-                                    activeHighlightMedia = app.profileInspector.fetchActiveStoriesOnDemand(currentTarget)
-                                    isLoadingHighlightMedia = false
+                                    try {
+                                        activeHighlightMedia = app.profileInspector.fetchActiveStoriesOnDemand(currentTarget)
+                                    } finally {
+                                        isLoadingHighlightMedia = false
+                                    }
                                 }
                             }
                         }
@@ -1280,21 +1298,28 @@ fun ProfileDetailScreen(
                         val vanishedStoriesCount = archivedStories.count { it.isVanished }
 
                         item(key = "story_archive_summary") {
-                            val totalStoryBytes = remember(archivedStories, allHighlightMedia, highlights) {
-                                var sum = 0L
-                                for (it in archivedStories) {
-                                    val f = File(it.localPath)
-                                    sum += if (!it.localPath.startsWith("http") && f.exists()) f.length() else it.fileSize
+                            val totalStoryBytes by produceState(
+                                initialValue = 0L,
+                                archivedStories,
+                                allHighlightMedia,
+                                highlights
+                            ) {
+                                value = withContext(Dispatchers.IO) {
+                                    var sum = 0L
+                                    for (it in archivedStories) {
+                                        val f = File(it.localPath)
+                                        sum += if (!it.localPath.startsWith("http") && f.exists()) f.length() else it.fileSize
+                                    }
+                                    for (it in allHighlightMedia) {
+                                        val f = File(it.localPath)
+                                        sum += if (!it.localPath.startsWith("http") && f.exists()) f.length() else it.fileSize
+                                    }
+                                    for (hl in highlights) {
+                                        val cf = hl.localCoverPath?.let { File(it) }
+                                        if (cf != null && cf.exists()) sum += cf.length()
+                                    }
+                                    sum
                                 }
-                                for (it in allHighlightMedia) {
-                                    val f = File(it.localPath)
-                                    sum += if (!it.localPath.startsWith("http") && f.exists()) f.length() else it.fileSize
-                                }
-                                for (hl in highlights) {
-                                    val cf = hl.localCoverPath?.let { File(it) }
-                                    if (cf != null && cf.exists()) sum += cf.length()
-                                }
-                                sum
                             }
                             val formattedTotalStorage = remember(totalStoryBytes) {
                                 when {
@@ -1399,20 +1424,23 @@ fun ProfileDetailScreen(
                                     val allArchivableMedia = remember(archivedStories, allHighlightMedia) {
                                         (archivedStories + allHighlightMedia).filter { !it.isVanished }
                                     }
-                                    val archivedMediaCount = remember(allArchivableMedia) {
-                                        allArchivableMedia.count { m ->
-                                            !m.localPath.startsWith("http") &&
-                                                File(m.localPath).exists() &&
-                                                File(m.localPath).length() > 0L
+                                    val archiveCounts by produceState(
+                                        initialValue = 0 to emptyList<HighlightMediaEntity>(),
+                                        allArchivableMedia
+                                    ) {
+                                        value = withContext(Dispatchers.IO) {
+                                            var archived = 0
+                                            val pending = mutableListOf<HighlightMediaEntity>()
+                                            for (m in allArchivableMedia) {
+                                                val hasLocal = !m.localPath.startsWith("http") &&
+                                                    File(m.localPath).let { it.exists() && it.length() > 0L }
+                                                if (hasLocal) archived++ else pending.add(m)
+                                            }
+                                            archived to pending
                                         }
                                     }
-                                    val pendingMediaItems = remember(allArchivableMedia) {
-                                        allArchivableMedia.filter { m ->
-                                            m.localPath.startsWith("http") ||
-                                                !File(m.localPath).exists() ||
-                                                File(m.localPath).length() == 0L
-                                        }
-                                    }
+                                    val archivedMediaCount = archiveCounts.first
+                                    val pendingMediaItems = archiveCounts.second
                                     val activeStoryHlDownloads = remember(allArchivableMedia, downloadStates) {
                                         allArchivableMedia.count { downloadStates[it.id]?.isActive == true }
                                     }
@@ -2953,16 +2981,24 @@ private fun AvatarHistoryCard(
 ) {
     val context = LocalContext.current
     val currentLang by LanguageManager.currentLanguage.collectAsState()
-    val file = File(avatar.localPath)
-    val vaultFile = File(context.filesDir, "vault/${avatar.username}/profile/${file.name}.enc")
-    val internalCandidate = File(context.filesDir, "avatars/${avatar.username}/${file.name}")
-    val externalArchive = File(ArchiveDirectoryManager.getArchiveDirectory(context), "${avatar.username}/profile/${file.name}")
-    val imageModel: Any = when {
-        file.exists() && file.canRead() && file.length() > 0 -> file
-        vaultFile.exists() && vaultFile.length() > 0 -> vaultFile
-        internalCandidate.exists() && internalCandidate.length() > 0 -> internalCandidate
-        externalArchive.exists() && externalArchive.length() > 0 -> externalArchive
-        else -> file
+    val imageModel by produceState<Any>(
+        initialValue = File(avatar.localPath),
+        avatar.localPath,
+        avatar.username
+    ) {
+        value = withContext(Dispatchers.IO) {
+            val file = File(avatar.localPath)
+            val vaultFile = File(context.filesDir, "vault/${avatar.username}/profile/${file.name}.enc")
+            val internalCandidate = File(context.filesDir, "avatars/${avatar.username}/${file.name}")
+            val externalArchive = File(ArchiveDirectoryManager.getArchiveDirectory(context), "${avatar.username}/profile/${file.name}")
+            when {
+                file.exists() && file.canRead() && file.length() > 0 -> file
+                vaultFile.exists() && vaultFile.length() > 0 -> vaultFile
+                internalCandidate.exists() && internalCandidate.length() > 0 -> internalCandidate
+                externalArchive.exists() && externalArchive.length() > 0 -> externalArchive
+                else -> file
+            }
+        }
     }
     val formattedDate = remember(avatar.archivedAt, currentLang) {
         SimpleDateFormat("dd.MM.yyyy HH:mm:ss", LanguageManager.getLocale(currentLang)).format(Date(avatar.archivedAt))
@@ -3000,7 +3036,7 @@ private fun AvatarHistoryCard(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = file.name,
+                    text = remember(avatar.localPath) { File(avatar.localPath).name },
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,

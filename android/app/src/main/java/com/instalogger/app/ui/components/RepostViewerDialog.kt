@@ -39,6 +39,7 @@ import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
 import com.instalogger.app.data.local.PostEntity
 import com.instalogger.app.data.local.RepostEntity
+import com.instalogger.app.data.local.TargetSessionPolicy
 import com.instalogger.app.ui.animation.bouncyClickable
 import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.ShapeTokens
@@ -96,6 +97,12 @@ private fun RepostViewerDialogContent(
     var playbackUri by remember(repost.id) { mutableStateOf<Uri?>(null) }
     var isLoading by remember(repost.id) { mutableStateOf(true) }
     var showCommentsSheet by remember(repost.id) { mutableStateOf(false) }
+    val allowSessionCookie by produceState(initialValue = true, key1 = liveRepost.targetUsername) {
+        value = withContext(Dispatchers.IO) {
+            val target = app.database.targetDao().getTarget(liveRepost.targetUsername)
+            target?.resolvedSessionPolicy() != TargetSessionPolicy.NO_SESSION
+        }
+    }
 
     LaunchedEffect(repost.id) {
         isLoading = true
@@ -323,12 +330,19 @@ private fun RepostViewerDialogContent(
                             modifier = Modifier.fillMaxSize(),
                             showControls = true,
                             loopPlayback = true,
+                            allowSessionCookie = allowSessionCookie,
                             onRequestFreshUrl = {
                                 withContext(Dispatchers.IO) {
                                     runCatching {
+                                        val target = app.database.targetDao().getTarget(liveRepost.targetUsername)
+                                        val effectiveCookie = if (target?.resolvedSessionPolicy() == TargetSessionPolicy.NO_SESSION) {
+                                            null
+                                        } else {
+                                            app.sessionManager.getCookieString().takeIf { it.isNotBlank() }
+                                        }
                                         val details = app.instagramEngine.fetchPostMediaDetails(
                                             shortcode = liveRepost.originalShortcode,
-                                            cookieString = app.sessionManager.getCookieString(),
+                                            cookieString = effectiveCookie,
                                             fallbackDisplayUrl = liveRepost.thumbnailUrl,
                                             fallbackVideoUrl = liveRepost.videoUrl,
                                             isVideoHint = true

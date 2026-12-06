@@ -30,12 +30,14 @@ Daemon Commands:
 Management Commands (talks to local daemon API; supports INSTALOGGER_TOKEN or INSTALOGGER_PIN):
   ./instalogger targets                   List tracked profiles and metrics
   ./instalogger add <username> [--turbo]  Add a new profile to track
+  ./instalogger policy <id|user> [--session auto|use_session|no_session] [--api global|fallback|priority|off]
+                                          Configure per-account session and Cloud API Gateway policies
   ./instalogger remove <id|username>      Remove a tracked profile
   ./instalogger check <id|username|all>   Trigger immediate profile check
   ./instalogger sync <id|username>        Trigger full media archive sync
   ./instalogger followers <id|user> [--sync]
                                           Inspect or sync followers/following snapshot
-  ./instalogger pool <id|user> [--mode OFF|FIXED_COUNT|PERCENTAGE|AUTO_ADAPTIVE] [--fixed N] [--percent F] [--flush]
+  ./instalogger pool <id|user> [--mode GLOBAL|OFF|FIXED_COUNT|PERCENTAGE|AUTO_ADAPTIVE] [--fixed N] [--percent F] [--flush]
                                           Inspect, configure, or flush follower alert pool
   ./instalogger comments <id|user> <shortcode> [--sync] [--limit N] [--export json|csv|txt|md]
   ./instalogger comments <id|user> --archive-all [--limit N] | --archive-status | --archive-cancel
@@ -502,14 +504,15 @@ if cmd == "targets":
     if not targets:
         print("No tracked targets.")
         sys.exit(0)
-    print(f"{'ID':<14} {'USERNAME':<22} {'STATUS':<8} {'PRIV':<6} {'FOLLOWERS':>10} {'FOLLOWING':>10} {'POSTS':>7} {'TURBO':<6}")
-    print("-" * 92)
+    print(f"{'ID':<14} {'USERNAME':<22} {'STATUS':<8} {'PRIV':<6} {'FOLLOWERS':>10} {'FOLLOWING':>10} {'POSTS':>7} {'TURBO':<6} {'SESSION':<12} {'API':<10}")
+    print("-" * 116)
     for t in targets:
         print(
             f"{str(t.get('id','')):<14} @{str(t.get('username','')):<21} {str(t.get('status','')):<8} "
             f"{('yes' if t.get('is_private') else 'no'):<6} {int(t.get('followers_count') or 0):>10,} "
             f"{int(t.get('following_count') or 0):>10,} {int(t.get('media_count') or 0):>7,} "
-            f"{('on' if t.get('turbo_mode') else 'off'):<6}"
+            f"{('on' if t.get('turbo_mode') else 'off'):<6} "
+            f"{str(t.get('session_policy') or 'auto'):<12} {str(t.get('api_gateway_policy') or 'global'):<10}"
         )
 
 elif cmd == "add":
@@ -518,9 +521,43 @@ elif cmd == "add":
         sys.exit(1)
     username = args[0].lstrip("@")
     turbo = "--turbo" in args[1:]
-    code, data = req("POST", "/targets", {"username": username, "turbo_mode": turbo})
+    code, data = req("POST", "/targets", {"username": username, "turbo": turbo})
     print(json.dumps(data, indent=2, ensure_ascii=False))
     sys.exit(0 if code in (200, 201) else 1)
+
+elif cmd == "policy":
+    if not args:
+        print("Usage: ./instalogger policy <id|username> [--session auto|use_session|no_session] [--api global|fallback|priority|off]")
+        sys.exit(1)
+    t = resolve_target(args[0])
+    tid = t["id"] if t else args[0]
+    payload = {}
+    sess_p = flag_val("--session")
+    if sess_p:
+        if sess_p.lower() not in ("auto", "use_session", "no_session"):
+            print("[ERR] --session must be one of: auto, use_session, no_session", file=sys.stderr)
+            sys.exit(1)
+        payload["session_policy"] = sess_p.lower()
+    api_p = flag_val("--api")
+    if api_p:
+        if api_p.lower() not in ("global", "fallback", "priority", "off"):
+            print("[ERR] --api must be one of: global, fallback, priority, off", file=sys.stderr)
+            sys.exit(1)
+        payload["api_gateway_policy"] = api_p.lower()
+    if not payload:
+        if t:
+            print(json.dumps({
+                "id": t.get("id"),
+                "username": t.get("username"),
+                "session_policy": t.get("session_policy", "auto"),
+                "api_gateway_policy": t.get("api_gateway_policy", "global"),
+            }, indent=2, ensure_ascii=False))
+            sys.exit(0)
+        print("Usage: ./instalogger policy <id|username> [--session auto|use_session|no_session] [--api global|fallback|priority|off]")
+        sys.exit(1)
+    code, res = req("POST", f"/targets/{urllib.parse.quote(tid)}/policies", payload)
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+    sys.exit(0 if code == 200 else 1)
 
 elif cmd == "remove":
     if not args:
@@ -592,11 +629,11 @@ elif cmd == "pool":
         sys.exit(0 if code == 200 else 1)
     payload = {}
     if flag_val("--mode"):
-        payload["mode"] = flag_val("--mode")
+        payload["override_mode"] = flag_val("--mode").upper()
     if flag_val("--fixed"):
-        payload["fixed_threshold"] = int(flag_val("--fixed"))
+        payload["custom_threshold"] = int(flag_val("--fixed"))
     if flag_val("--percent"):
-        payload["percent_threshold"] = float(flag_val("--percent"))
+        payload["custom_percent"] = float(flag_val("--percent"))
     if payload:
         code, res = req("POST", f"/targets/{urllib.parse.quote(tid)}/pool", payload)
         print(json.dumps(res, indent=2, ensure_ascii=False))
@@ -841,19 +878,29 @@ elif cmd == "gateway":
             print(gw)
             return
         feats = gw.get("features") or {}
-        enabled_feats = [k for k in ("stories", "comments", "profiles", "audience") if feats.get(k)]
-        status_label = "ACTIVE" if gw.get("is_operational") else ("NOT CONFIGURED" if not gw.get("has_key") else "PAUSED / LIMIT")
+        enabled_feats = [k for k in ("stories", "comments", "profiles", "posts", "audience") if feats.get(k, True)]
+        keys = gw.get("keys") or []
+        active_cnt = int(gw.get("active_key_count") or 0)
+        status_label = f"ACTIVE ({active_cnt}/{len(keys)} keys)" if gw.get("is_operational") else ("NOT CONFIGURED" if not gw.get("has_key") else "ALL KEYS EXHAUSTED / PAUSED")
         used = int(gw.get("monthly_used") or 0)
         limit = max(1, int(gw.get("monthly_limit") or 1000))
         pct = min(100.0, (used / limit) * 100.0)
-        print("Cloud API Gateway")
-        print("-" * 48)
+        print("Cloud API Gateway Pool")
+        print("-" * 56)
         print(f"Status       : {status_label}")
-        print(f"API Key      : {gw.get('key_masked') or 'not configured'}")
         print(f"Routing Mode : {gw.get('mode', 'fallback')}")
-        print(f"Quota Plan   : {gw.get('plan', 'free')} ({used:,} / {limit:,} [{pct:.1f}%] in {gw.get('usage_month', '')})")
+        print(f"Total Budget : {used:,} / {limit:,} [{pct:.1f}%] in {gw.get('usage_month', '')}")
         print(f"Features     : {', '.join(enabled_feats) if enabled_feats else 'none'}")
         print(f"Endpoint     : {gw.get('base_url', '')}")
+        if keys:
+            print("Keys Pool    :")
+            for k in keys:
+                k_used = int(k.get("monthly_used") or 0)
+                k_lim = max(1, int(k.get("monthly_limit") or 1000))
+                print(
+                    f"  - [{k.get('id')}] {k.get('label')} ({k.get('key_masked')}) "
+                    f"| {k.get('plan', 'free')} | {k_used:,}/{k_lim:,} | {str(k.get('status', 'active')).upper()}"
+                )
         if gw.get("last_checked_at") or gw.get("last_status"):
             lat = int(gw.get("last_latency_ms") or 0)
             err = gw.get("last_error")
@@ -863,7 +910,7 @@ elif cmd == "gateway":
             print(f"Last Check   : {gw.get('last_status', 'idle')}{tail}")
 
     payload = {}
-    if "--set-key" in args:
+    if "--add-key" in args or "--set-key" in args:
         try:
             entered = getpass.getpass("Cloud API Gateway key (hidden): ").strip()
         except (EOFError, KeyboardInterrupt):
@@ -872,13 +919,35 @@ elif cmd == "gateway":
         if not entered:
             print("[ERR] Empty key provided.", file=sys.stderr)
             sys.exit(1)
-        payload["api_key"] = entered
+        plan_choice = (flag_val("--plan") or "free").lower()
+        if plan_choice not in ("free", "pro", "ultra", "mega"):
+            print("[ERR] --plan must be one of: free, pro, ultra, mega", file=sys.stderr)
+            sys.exit(1)
+        payload["add_key"] = {
+            "label": flag_val("--label") or None,
+            "api_key": entered,
+            "plan": plan_choice,
+        }
     elif "--set-key-stdin" in args:
         entered = sys.stdin.read().strip()
         if not entered:
             print("[ERR] Empty key on stdin.", file=sys.stderr)
             sys.exit(1)
-        payload["api_key"] = entered
+        payload["add_key"] = {
+            "label": flag_val("--label") or None,
+            "api_key": entered,
+            "plan": (flag_val("--plan") or "free").lower(),
+        }
+
+    rm_id = flag_val("--remove-key")
+    if rm_id:
+        payload["remove_key_id"] = rm_id
+    pause_id = flag_val("--pause-key")
+    if pause_id:
+        payload["toggle_pause_key_id"] = pause_id
+    reset_id = flag_val("--reset-key")
+    if reset_id:
+        payload["reset_key_id"] = reset_id
 
     if "--clear-key" in args:
         payload["clear_api_key"] = True
@@ -889,7 +958,7 @@ elif cmd == "gateway":
             sys.exit(1)
         payload["mode"] = mode_v.lower()
     plan_v = flag_val("--plan")
-    if plan_v:
+    if plan_v and "add_key" not in payload:
         if plan_v.lower() not in ("free", "pro", "ultra", "mega"):
             print("[ERR] --plan must be one of: free, pro, ultra, mega", file=sys.stderr)
             sys.exit(1)
@@ -902,8 +971,8 @@ elif cmd == "gateway":
     for i, tok in enumerate(args):
         if tok in ("--enable", "--disable") and i + 1 < len(args):
             scope = args[i + 1].strip().lower()
-            if scope not in ("stories", "comments", "profiles", "audience"):
-                print(f"[ERR] Unknown feature scope '{scope}'. Use: stories, comments, profiles, audience", file=sys.stderr)
+            if scope not in ("stories", "comments", "profiles", "posts", "audience"):
+                print(f"[ERR] Unknown feature scope '{scope}'. Use: stories, comments, profiles, posts, audience", file=sys.stderr)
                 sys.exit(1)
             feat_updates[scope] = (tok == "--enable")
     if feat_updates:
@@ -924,7 +993,11 @@ elif cmd == "gateway":
 
     if "--test" in args:
         probe = flag_val("--probe") or "instagram"
-        code, res = req("POST", "/gateway/test", {"probe_username": probe.lstrip("@")}, timeout=45)
+        key_id = flag_val("--key-id")
+        test_body = {"probe_username": probe.lstrip("@")}
+        if key_id:
+            test_body["key_id"] = key_id
+        code, res = req("POST", "/gateway/test", test_body, timeout=45)
         result = res.get("result", {}) if isinstance(res, dict) else {}
         ok = bool(result.get("ok"))
         status_tag = "OK" if ok else "FAIL"
@@ -1069,7 +1142,7 @@ case "${1:-}" in
         build_web
         build_backend
         ;;
-    targets|add|remove|check|sync|followers|pool|comments|reposts|downloads|notifications|dev-logs|storage|settings|gateway|providers|backup|doctor)
+    targets|add|policy|remove|check|sync|followers|pool|comments|reposts|downloads|notifications|dev-logs|storage|settings|gateway|providers|backup|doctor)
         cli_python "$@"
         ;;
     --help|-h|"")

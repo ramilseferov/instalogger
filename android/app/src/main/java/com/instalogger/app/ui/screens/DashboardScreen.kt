@@ -34,6 +34,7 @@ import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
 import com.instalogger.app.data.local.TargetEntity
 import com.instalogger.app.engine.ProfileNotFoundException
+import com.instalogger.app.service.InstaLoggerForegroundService
 import com.instalogger.app.ui.animation.bouncyClickable
 import com.instalogger.app.ui.components.AddTargetDialog
 import com.instalogger.app.ui.components.DownloadQueueBottomSheet
@@ -80,7 +81,7 @@ fun DashboardScreen(
             targets.none { it.username.equals(pending, ignoreCase = true) }
         }
     }
-    var checkingTargetUsername by remember { mutableStateOf<String?>(null) }
+    var checkingTargets by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isGlobalRefreshing by remember { mutableStateOf(false) }
     var refreshViaPull by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -131,6 +132,7 @@ fun DashboardScreen(
         scope.launch {
             refreshViaPull = fromPull
             isGlobalRefreshing = true
+            InstaLoggerForegroundService.resetAllBackoffs()
             var okCount = 0
             var failCount = 0
             withContext(Dispatchers.IO) {
@@ -270,8 +272,9 @@ fun DashboardScreen(
 
                     // 2. Active Targets with smooth AnimatedVisibility collapse upon deletion
                     items(targets, key = { it.username }) { target ->
-                        val isChecking = checkingTargetUsername == target.username
-                        val isDeleting = deletingTargets.contains(target.username.lowercase())
+                        val targetKey = target.username.lowercase()
+                        val isChecking = checkingTargets.contains(targetKey)
+                        val isDeleting = deletingTargets.contains(targetKey)
 
                         AnimatedVisibility(
                             visible = !isDeleting,
@@ -284,19 +287,22 @@ fun DashboardScreen(
                                 isChecking = isChecking,
                                 onClick = { onNavigateToDetail(target.username) },
                                 onCheckNow = {
-                                    if (checkingTargetUsername == null) {
+                                    if (!checkingTargets.contains(targetKey)) {
+                                        InstaLoggerForegroundService.resetTargetBackoff(target.username)
+                                        checkingTargets = checkingTargets + targetKey
                                         scope.launch {
-                                            checkingTargetUsername = target.username
-                                            val result = app.profileInspector.inspectTarget(target.username)
-                                            checkingTargetUsername = null
-
-                                            if (result.isSuccess) {
-                                                val updated = result.getOrThrow()
-                                                val preservedTurbo = targets.find { it.username == target.username }?.isTurbo ?: updated.isTurbo
-                                                targets = targets.map { if (it.username == target.username) updated.copy(isTurbo = preservedTurbo) else it }
-                                                snackbarHostState.showSnackbar(context.getString(R.string.msg_target_checked, target.username))
-                                            } else {
-                                                snackbarHostState.showSnackbar(context.getString(R.string.msg_check_failed, result.exceptionOrNull()?.message ?: ""))
+                                            try {
+                                                val result = app.profileInspector.inspectTarget(target.username)
+                                                if (result.isSuccess) {
+                                                    val updated = result.getOrThrow()
+                                                    val preservedTurbo = targets.find { it.username == target.username }?.isTurbo ?: updated.isTurbo
+                                                    targets = targets.map { if (it.username == target.username) updated.copy(isTurbo = preservedTurbo) else it }
+                                                    snackbarHostState.showSnackbar(context.getString(R.string.msg_target_checked, target.username))
+                                                } else {
+                                                    snackbarHostState.showSnackbar(context.getString(R.string.msg_check_failed, result.exceptionOrNull()?.message ?: ""))
+                                                }
+                                            } finally {
+                                                checkingTargets = checkingTargets - targetKey
                                             }
                                         }
                                     }

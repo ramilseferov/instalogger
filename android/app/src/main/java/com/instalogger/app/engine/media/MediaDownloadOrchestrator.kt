@@ -991,6 +991,26 @@ class MediaDownloadOrchestrator(
         publishQueueSnapshot()
     }
 
+    fun cancelDownloadsForUser(username: String) {
+        val cleanUser = username.trim().trimStart('@').lowercase()
+        if (cleanUser.isBlank()) return
+        val matchingIds = queueMap.values
+            .filter { it.username.equals(cleanUser, ignoreCase = true) }
+            .map { it.postId }
+        matchingIds.forEach { id ->
+            userCancelledPostIds.add(id)
+            pausedPostIds.remove(id)
+            bumpGeneration(id)
+            activeProviderMap.remove(id)?.cancel(id)
+            activeJobs.remove(id)?.cancel()
+            queueMap.remove(id)
+            itemSpecs.remove(id)
+            highlightSpecs.remove(id)
+            _downloadStates.value = _downloadStates.value - id
+        }
+        publishQueueSnapshot()
+    }
+
     private suspend fun executeJob(
         post: PostEntity,
         slideHints: List<CarouselSlideHint>,
@@ -999,13 +1019,22 @@ class MediaDownloadOrchestrator(
         userInitiated: Boolean,
         expectedGen: Long
     ) {
+        fun isEffectivelyPaused(): Boolean =
+            pausedPostIds.contains(post.id) || (_isQueuePaused.value && !userInitiated)
+
         if (!isCurrentGeneration(post.id, expectedGen) || userCancelledPostIds.contains(post.id)) return
-        if (_isQueuePaused.value || pausedPostIds.contains(post.id)) {
+        if (isEffectivelyPaused()) {
             updateState(post.id, PostDownloadState.Paused, expectedGen = expectedGen)
             return
         }
 
-        val cookie = sessionManager.getCookieString().takeIf { it.isNotBlank() }
+        val target = runCatching { database.targetDao().getTarget(post.username) }.getOrNull()
+        val sessionPolicy = com.instalogger.app.data.local.TargetSessionPolicy.fromKey(target?.sessionPolicy)
+        val cookie = if (sessionPolicy == com.instalogger.app.data.local.TargetSessionPolicy.NO_SESSION) {
+            null
+        } else {
+            sessionManager.getCookieString().takeIf { it.isNotBlank() }
+        }
         val request = MediaDownloadRequest(
             processId = processId,
             username = post.username,
@@ -1024,7 +1053,7 @@ class MediaDownloadOrchestrator(
 
         for (provider in providerChain) {
             if (!isCurrentGeneration(post.id, expectedGen) || userCancelledPostIds.contains(post.id)) return
-            if (_isQueuePaused.value || pausedPostIds.contains(post.id)) {
+            if (isEffectivelyPaused()) {
                 updateState(post.id, PostDownloadState.Paused, expectedGen = expectedGen)
                 return
             }
@@ -1037,15 +1066,14 @@ class MediaDownloadOrchestrator(
 
             when (val outcome = provider.downloadPost(request, stagingDir) { state ->
                 if (isCurrentGeneration(post.id, expectedGen) &&
-                    !pausedPostIds.contains(post.id) &&
-                    !_isQueuePaused.value &&
+                    !isEffectivelyPaused() &&
                     !userCancelledPostIds.contains(post.id)
                 ) {
                     updateState(post.id, state, expectedGen = expectedGen)
                 }
             }) {
                 is ProviderOutcome.Success -> {
-                    if (!isCurrentGeneration(post.id, expectedGen) || pausedPostIds.contains(post.id) || _isQueuePaused.value || userCancelledPostIds.contains(post.id)) {
+                    if (!isCurrentGeneration(post.id, expectedGen) || isEffectivelyPaused() || userCancelledPostIds.contains(post.id)) {
                         return
                     }
                     healthTracker.recordSuccess(provider.id)
@@ -1066,7 +1094,7 @@ class MediaDownloadOrchestrator(
                 }
                 is ProviderOutcome.Cancelled -> {
                     if (!isCurrentGeneration(post.id, expectedGen)) return
-                    if (pausedPostIds.contains(post.id) || _isQueuePaused.value) {
+                    if (isEffectivelyPaused()) {
                         updateState(post.id, PostDownloadState.Paused, expectedGen = expectedGen)
                     } else {
                         updateState(post.id, PostDownloadState.Cancelled, expectedGen = expectedGen)
@@ -1081,7 +1109,7 @@ class MediaDownloadOrchestrator(
         }
 
         if (!isCurrentGeneration(post.id, expectedGen) || userCancelledPostIds.contains(post.id)) return
-        if (pausedPostIds.contains(post.id) || _isQueuePaused.value) {
+        if (isEffectivelyPaused()) {
             updateState(post.id, PostDownloadState.Paused, expectedGen = expectedGen)
             return
         }

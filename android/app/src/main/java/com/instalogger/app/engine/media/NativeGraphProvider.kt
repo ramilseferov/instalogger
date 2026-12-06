@@ -111,9 +111,10 @@ class NativeGraphProvider(
             val slideSlice = 100f / total.coerceAtLeast(1)
             onProgress(PostDownloadState.Downloading(progress = basePct, detail = "${index + 1}/$total"))
 
+            val extraHost = instagramEngine.getExtraAllowedMediaHost()
             val isVideoSlide = slide.mediaType.equals("video", ignoreCase = true) && !slide.videoUrl.isNullOrBlank()
             val primaryUrl = if (isVideoSlide) slide.videoUrl!! else slide.displayUrl
-            if (!MediaUrlGuard.isAllowedMediaUrl(primaryUrl)) continue
+            if (!MediaUrlGuard.isAllowedMediaUrl(primaryUrl, extraAllowedHost = extraHost)) continue
 
             val ext = if (isVideoSlide) "mp4" else "jpg"
             val targetFile = File(stagingDir, "${request.shortcode}_${index}.$ext")
@@ -145,7 +146,7 @@ class NativeGraphProvider(
             }
 
             var thumbFile: File? = null
-            if (isVideoSlide && slide.displayUrl.isNotBlank() && MediaUrlGuard.isAllowedMediaUrl(slide.displayUrl)) {
+            if (isVideoSlide && slide.displayUrl.isNotBlank() && MediaUrlGuard.isAllowedMediaUrl(slide.displayUrl, extraAllowedHost = extraHost)) {
                 val tf = File(stagingDir, "${request.shortcode}_${index}_thumb.jpg")
                 if (instagramEngine.downloadMedia(slide.displayUrl, tf) > 0L && tf.exists() && tf.length() > 0L) {
                     thumbFile = tf

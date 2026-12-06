@@ -1287,4 +1287,42 @@
     <string name="target_sync_stories">Aktiv Hekayələr</string>
     <string name="target_sync_stories_desc">24 saatlıq aktiv hekayələri yoxla və arxivlə</string>
     <string name="target_turbo_override_desc">Bu profil üçün sürətli 60 saniyəlik yoxlama</string>
+
+    <!-- Multi-Key Cloud API Pool & Redesigned Per-Account Settings -->
+    <string name="gateway_pool_title">API Açarları Hovuzu</string>
+    <string name="gateway_pool_subtitle">Bir neçə açar (3–4+) əlavə edə bilərsiniz. Limit dolduqda açar avtomatik deaktiv olur və növbəti aktiv açara keçir.</string>
+    <string name="gateway_pool_active_count">%1$d / %2$d aktiv</string>
+    <string name="gateway_pool_empty">Hələ API açarı əlavə edilməyib. Avtomatik keçid üçün 1 və ya daha çox açar əlavə edin.</string>
+    <string name="gateway_pool_add_btn">Açar Əlavə Et</string>
+    <string name="gateway_pool_add_confirm">Hovuza Əlavə Et</string>
+    <string name="gateway_pool_label_hint">Ad (istəyə bağlı, məs. Açar #1)</string>
+    <string name="gateway_key_status_active">Aktiv</string>
+    <string name="gateway_key_status_exhausted">Limit doldu · Deaktiv</string>
+    <string name="gateway_key_status_invalid">Yanlış açar · Deaktiv</string>
+    <string name="gateway_key_status_paused">Pauzada</string>
+    <string name="gateway_key_status_cooldown">Gözləmədə</string>
+    <string name="gateway_key_action_test">Yoxla</string>
+    <string name="gateway_key_action_pause">Pauza</string>
+    <string name="gateway_key_action_resume">Davam et</string>
+    <string name="gateway_key_action_reset">Sıfırla</string>
+    <string name="gateway_toast_key_added">API açarı şifrələnib hovuza əlavə edildi</string>
+    <string name="gateway_toast_key_removed">API açarı hovuzdan silindi</string>
+    <string name="gateway_toast_key_reset">Açar limiti sıfırlandı və yenidən aktiv edildi</string>
+    <string name="target_tab_access">Erişim</string>
+    <string name="target_tab_monitoring">İzləmə</string>
+    <string name="target_tab_pool">Hovuz</string>
+    <string name="target_session_policy_title">Sessiya İstifadəsi (Bu Profil)</string>
+    <string name="target_session_policy_auto">Avtomatik</string>
+    <string name="target_session_policy_use">Sessiya ilə</string>
+    <string name="target_session_policy_none">Sessiyasız</string>
+    <string name="target_session_desc_auto">Sessiya varsa istifadə edir, yoxdursa açıq sorğu və Bulud API ilə işləyir.</string>
+    <string name="target_session_desc_use">Bu profil üçün həmişə daxil olunmuş Instagram sessiyasından istifadə edir (gizli hesablar üçün).</string>
+    <string name="target_session_desc_none">Instagram sessiyanıza heç vaxt toxunmur. Yalnız açıq sorğular və Bulud API işləyir.</string>
+    <string name="target_session_global_on">Sessiya qoşuludur</string>
+    <string name="target_session_global_off">Sessiya yoxdur</string>
+    <string name="target_api_desc_global">Qlobal Bulud API rejimini istifadə edir (%1$s).</string>
+    <string name="target_api_desc_fallback">Əvvəlcə birbaşa sorğunu yoxlayır, alınmazsa və ya sessiyasız hekayə üçün Bulud API işləyir.</string>
+    <string name="target_api_desc_priority">Bu profil üçün həmişə əvvəlcə Bulud API istifadə edir.</string>
+    <string name="target_api_desc_off">Bu profil üçün heç vaxt Bulud API limiti xərclənmir.</string>
+    <string name="target_pool_advanced_title">Əlavə Hovuz Vaxtları</string>
 </resources>

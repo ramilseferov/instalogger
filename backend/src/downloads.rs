@@ -329,6 +329,35 @@ impl DownloadManager {
         self.broadcast_queue_update("");
     }
 
+    pub fn cancel_for_target(&self, target_id: &str) {
+        let mut ids_to_abort = Vec::new();
+        if let Ok(mut list) = self.items.lock() {
+            for it in list.iter() {
+                if it.target_id.eq_ignore_ascii_case(target_id)
+                    || it.username.eq_ignore_ascii_case(target_id)
+                {
+                    ids_to_abort.push(it.id.clone());
+                }
+            }
+            list.retain(|it| {
+                !it.target_id.eq_ignore_ascii_case(target_id)
+                    && !it.username.eq_ignore_ascii_case(target_id)
+            });
+        }
+        if let Ok(mut handles) = self.active_handles.lock() {
+            for id in ids_to_abort {
+                if let Some(h) = handles.remove(&id) {
+                    h.abort();
+                }
+            }
+        }
+        if let Ok(mut set) = self.archiving_targets.lock() {
+            set.remove(target_id);
+        }
+        self.broadcast_queue_update(target_id);
+        self.dispatch_notify.notify_one();
+    }
+
     pub fn notify_settings_changed(&self) {
         self.dispatch_notify.notify_one();
     }
@@ -407,13 +436,18 @@ impl DownloadManager {
                 let out_path = crate::vault::target_dir(&item.target_id);
                 crate::vault::ensure_private_dir(&out_path);
                 let out_dir = out_path.to_string_lossy().to_string();
-                let session_file = format!("sessions/session_{}.json", item.username);
-                let cookie_opt = if std::path::Path::new(&session_file).exists() {
-                    Some(session_file)
-                } else if std::path::Path::new("sessions/instagram_session.json").exists() {
-                    Some("sessions/instagram_session.json".to_string())
-                } else {
-                    None
+                let cookie_opt = match mgr.db.get_target(&item.target_id).ok().flatten() {
+                    Some(t) => crate::api::targets::resolve_target_session_file(&t),
+                    None => {
+                        let session_file = format!("sessions/session_{}.json", item.username);
+                        if std::path::Path::new(&session_file).exists() {
+                            Some(session_file)
+                        } else if std::path::Path::new("sessions/instagram_session.json").exists() {
+                            Some("sessions/instagram_session.json".to_string())
+                        } else {
+                            None
+                        }
+                    }
                 };
 
                 let res = mgr

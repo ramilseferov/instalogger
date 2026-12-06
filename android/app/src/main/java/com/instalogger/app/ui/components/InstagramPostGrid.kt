@@ -790,6 +790,7 @@ fun InstagramPostViewerDialog(
                         showDeletePostDialog = false
                         app.mediaDownloadOrchestrator.deleteDownloadedMedia(post.id, deleteVaultFiles = true)
                         viewerScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            app.database.mediaAssetDao().deleteAssetsForPost(post.id)
                             app.database.postDao().deletePostById(post.id)
                             app.database.postCommentDao().deleteCommentsForPost(post.id)
                             val remaining = app.database.postDao().getPostsCountForUser(post.username).toLong()

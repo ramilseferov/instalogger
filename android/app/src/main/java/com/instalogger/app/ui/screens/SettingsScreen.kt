@@ -170,7 +170,11 @@ fun SettingsScreen(
     var showUpdateExpanded by remember { mutableStateOf(false) }
     var showArchiveExpanded by remember { mutableStateOf(false) }
     var showLogsExpanded by remember { mutableStateOf(false) }
+    var showDevLogConfigExpanded by remember { mutableStateOf(false) }
     var showClearLogsDialog by remember { mutableStateOf(false) }
+    val logMaxEntries by app.settingsManager.logMaxEntries.collectAsStateWithLifecycle()
+    val logMinLevel by app.settingsManager.logMinLevel.collectAsStateWithLifecycle()
+    val logCaptureStackTraces by app.settingsManager.logCaptureStackTraces.collectAsStateWithLifecycle()
 
     var showSetPinDialog by remember { mutableStateOf(false) }
     var showChangePinDialog by remember { mutableStateOf(false) }
@@ -908,11 +912,16 @@ fun SettingsScreen(
                                                     isTestingDaemon = true
                                                     val ok = withContext(Dispatchers.IO) {
                                                         try {
+                                                            val normalized = daemonHostUrl.trim().trimEnd('/')
+                                                            val lower = normalized.lowercase(Locale.US)
+                                                            if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+                                                                return@withContext false
+                                                            }
                                                             val client = okhttp3.OkHttpClient.Builder()
                                                                 .connectTimeout(2, java.util.concurrent.TimeUnit.SECONDS)
                                                                 .readTimeout(2, java.util.concurrent.TimeUnit.SECONDS)
                                                                 .build()
-                                                            val req = okhttp3.Request.Builder().url("$daemonHostUrl/api/targets").get().build()
+                                                            val req = okhttp3.Request.Builder().url("$normalized/api/targets").get().build()
                                                             client.newCall(req).execute().use { it.isSuccessful }
                                                         } catch (_: Exception) {
                                                             false
@@ -1431,17 +1440,24 @@ fun SettingsScreen(
                         )
 
                         // Cloud API Gateway Hub Row
+                        val aggregateLimitLabel = if (relayGatewayState.monthlyLimit >= 1000 && relayGatewayState.monthlyLimit % 1000 == 0) {
+                            "${relayGatewayState.monthlyLimit / 1000}K"
+                        } else {
+                            "${relayGatewayState.monthlyLimit}"
+                        }
                         val gatewayBadgeText = when {
                             !relayGatewayState.hasKey -> stringResource(R.string.gateway_status_off)
                             relayGatewayState.mode == com.instalogger.app.engine.gateway.GatewayRoutingMode.OFF ->
                                 stringResource(R.string.gateway_status_off)
-                            else -> "${relayGatewayState.monthlyUsed}/${relayGatewayState.plan.shortLabel}"
+                            else -> "${relayGatewayState.monthlyUsed}/$aggregateLimitLabel"
                         }
                         val gatewayBadgeColor = when {
                             !relayGatewayState.hasKey ||
                                 relayGatewayState.mode == com.instalogger.app.engine.gateway.GatewayRoutingMode.OFF ->
                                 MaterialTheme.colorScheme.onSurfaceVariant
-                            relayGatewayState.isQuotaExceeded || relayGatewayState.lastStatus == "auth_error" -> StatusRed
+                            relayGatewayState.activeKeyCount == 0 ||
+                                relayGatewayState.isQuotaExceeded ||
+                                relayGatewayState.lastStatus == "auth_error" -> StatusRed
                             else -> StatusGreen
                         }
                         SettingsHubRow(
@@ -1470,6 +1486,101 @@ fun SettingsScreen(
                             badgeColor = if (devErrCount > 0) StatusRed else AccentBlue,
                             onClick = onOpenDeveloperLogs
                         )
+
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 62.dp, end = 16.dp),
+                            thickness = 0.7.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        )
+
+                        val logLimitBadge = if (logMaxEntries <= 0) {
+                            stringResource(R.string.dev_logs_limit_unlimited)
+                        } else if (logMaxEntries == 1500) {
+                            "1.5K"
+                        } else {
+                            "${logMaxEntries / 1000}K"
+                        }
+                        SettingsHubRow(
+                            icon = Icons.Default.Tune,
+                            iconTint = AccentBlue,
+                            title = stringResource(R.string.dev_logs_config_title),
+                            subtitle = "${stringResource(R.string.dev_logs_limit_label)}: $logLimitBadge · ${logMinLevel.name}",
+                            badgeText = logMinLevel.code,
+                            badgeColor = AccentBlue,
+                            onClick = { showDevLogConfigExpanded = !showDevLogConfigExpanded }
+                        )
+
+                        AnimatedVisibility(visible = showDevLogConfigExpanded) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.dev_logs_limit_label),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    AppLogger.LIMIT_PRESETS.forEach { preset ->
+                                        val label = when (preset) {
+                                            0 -> stringResource(R.string.dev_logs_limit_unlimited)
+                                            1500 -> "1.5K"
+                                            else -> "${preset / 1000}K"
+                                        }
+                                        FilterChip(
+                                            selected = logMaxEntries == preset,
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                app.settingsManager.setLogMaxEntries(preset)
+                                            },
+                                            label = { Text(label, fontSize = 11.5.sp) }
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = stringResource(R.string.dev_logs_min_level_label),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    LogLevel.entries.forEach { lvl ->
+                                        FilterChip(
+                                            selected = logMinLevel == lvl,
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                app.settingsManager.setLogMinLevel(lvl)
+                                            },
+                                            label = { Text(lvl.name, fontSize = 11.5.sp) }
+                                        )
+                                    }
+                                }
+
+                                SettingSwitchRow(
+                                    title = stringResource(R.string.dev_logs_stack_traces_title),
+                                    description = stringResource(R.string.dev_logs_stack_traces_desc),
+                                    checked = logCaptureStackTraces,
+                                    onCheckedChange = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        app.settingsManager.setLogCaptureStackTraces(it)
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }

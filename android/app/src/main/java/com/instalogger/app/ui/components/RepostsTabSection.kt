@@ -36,6 +36,8 @@ import com.instalogger.app.ui.theme.ShapeTokens
 import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.util.RepostQuickBadgeInfo
 import com.instalogger.app.util.RepostQuickSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class RepostFilterMode {
@@ -289,10 +291,17 @@ private fun RepostGridCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val thumbModel: Any = remember(repost.cacheThumbPath, repost.cacheLocalPath, repost.thumbnailUrl, repost.isVideo) {
-        val localThumb = repost.cacheThumbPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
-        val localImg = if (!repost.isVideo) repost.cacheLocalPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L } else null
-        localThumb ?: localImg ?: repost.thumbnailUrl
+    val thumbModel by produceState<Any>(
+        initialValue = repost.thumbnailUrl,
+        key1 = repost.cacheThumbPath,
+        key2 = repost.cacheLocalPath,
+        key3 = repost.thumbnailUrl
+    ) {
+        value = withContext(Dispatchers.IO) {
+            val localThumb = repost.cacheThumbPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+            val localImg = if (!repost.isVideo) repost.cacheLocalPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L } else null
+            localThumb ?: localImg ?: repost.thumbnailUrl
+        }
     }
 
     val shape = RoundedCornerShape(12.dp)

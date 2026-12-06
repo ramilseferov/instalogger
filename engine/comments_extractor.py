@@ -1010,7 +1010,8 @@ def extract_comments_with_meta(
         return {"comments": [], "source": "none", "diagnostics": ["empty_shortcode"], "error_message": "Empty shortcode"}
 
     media_id = shortcode_to_media_id(clean_code) or ""
-    has_session = bool(cookies and cookies.get("sessionid"))
+    _sid = str((cookies or {}).get("sessionid") or "").strip()
+    has_session = len(_sid) >= 8 and _sid.lower() not in ("deleted", "null", "none", "undefined")
     diagnostics: List[str] = []
     source = "none"
     saw_rate_limit = False

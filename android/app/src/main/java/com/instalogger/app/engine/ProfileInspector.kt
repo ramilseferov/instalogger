@@ -200,8 +200,8 @@ class ProfileInspector(
             val preExisting = targetDao.getTarget(cleanUser)
             val profileGatewayPolicy = preExisting?.apiGatewayPolicy
 
-        // 1. Live Instagram inspection (obtains live follower & following count)
-        val cookie = sessionManager.getCookieString()
+        // 1. Live Instagram inspection (respects per-account sessionPolicy: AUTO | USE_SESSION | NO_SESSION)
+        val cookie = resolveEffectiveCookie(preExisting)
         var directSnapshot: InstagramProfileSnapshot? = null
         val engineResult = instagramEngine.fetchProfile(cleanUser, cookie, profileGatewayPolicy = profileGatewayPolicy)
         if (engineResult.isSuccess) {
@@ -495,12 +495,19 @@ class ProfileInspector(
             pendingPostCountDropMap.remove(cleanUser)
         }
 
-        // 4. Check biography change
-        if (existing != null && snapshot.biography.isNotBlank() && existing.biography != snapshot.biography) {
+        // 4. Check biography change (including bio cleared when profile metrics are trustworthy)
+        val bioChanged = existing != null &&
+            existing.biography != snapshot.biography &&
+            (snapshot.biography.isNotBlank() || (existing.biography.isNotBlank() && hasTrustworthyProfileMetrics))
+        if (bioChanged && existing != null) {
             val latestLog = changeLogDao.getLatestLogForEvent(cleanUser, "bio_change")
             if (latestLog?.newValue != snapshot.biography) {
                 val title = LanguageManager.getString(context, R.string.notif_bio_changed_title, cleanUser)
-                val desc = snapshot.biography.take(80)
+                val desc = if (snapshot.biography.isNotBlank()) {
+                    snapshot.biography.take(120)
+                } else {
+                    "—"
+                }
                 changeLogDao.insertLog(
                     ChangeLogEntity(
                         targetUsername = cleanUser,
@@ -510,6 +517,14 @@ class ProfileInspector(
                         newValue = snapshot.biography,
                         timestamp = now
                     )
+                )
+                dispatchAlert(
+                    targetUsername = cleanUser,
+                    eventType = "bio_change",
+                    title = title,
+                    message = desc,
+                    timestamp = now,
+                    mediaThumbnailPath = localAvatarPath
                 )
             }
         }
@@ -850,7 +865,7 @@ class ProfileInspector(
             username = cleanUser,
             instagramId = snapshot.instagramId ?: freshInDb?.instagramId ?: existing?.instagramId,
             fullName = if (snapshot.fullName.isNotBlank()) snapshot.fullName else (freshInDb?.fullName ?: existing?.fullName ?: ""),
-            biography = if (snapshot.biography.isNotBlank()) snapshot.biography else (freshInDb?.biography ?: existing?.biography ?: ""),
+            biography = if (snapshot.biography.isNotBlank() || hasTrustworthyProfileMetrics) snapshot.biography else (freshInDb?.biography ?: existing?.biography ?: ""),
             isPrivate = snapshot.isPrivate,
             followersCount = storedFollowersCount,
             followingCount = storedFollowingCount,
@@ -881,6 +896,7 @@ class ProfileInspector(
             poolFollowingStartedAt = if (nextFollowingPoolState.startedAt > 0L) nextFollowingPoolState.startedAt else now,
             poolFollowingLastAlertAt = nextFollowingPoolState.lastAlertAt,
             poolPendingFlickerCount = nextFollowerPoolState.pendingFlickerCount,
+            sessionPolicy = freshInDb?.sessionPolicy ?: existing?.sessionPolicy ?: "AUTO",
             apiGatewayPolicy = freshInDb?.apiGatewayPolicy ?: existing?.apiGatewayPolicy ?: "GLOBAL",
             syncStories = freshInDb?.syncStories ?: existing?.syncStories ?: true,
             syncHighlights = freshInDb?.syncHighlights ?: existing?.syncHighlights ?: true,
@@ -899,7 +915,7 @@ class ProfileInspector(
         targetDao.insertTarget(updatedTarget)
         AppLogger.i(
             "ProfileInspector",
-            "inspectTarget(@$cleanUser) OK: private=${updatedTarget.isPrivate} (wasP2P=$wasPrivateToPublic) followers=${updatedTarget.followersCount} following=${updatedTarget.followingCount} posts=${updatedTarget.mediaCount} interval=${updatedTarget.checkIntervalSeconds}s api=${updatedTarget.apiGatewayPolicy}"
+            "inspectTarget(@$cleanUser) OK: private=${updatedTarget.isPrivate} (wasP2P=$wasPrivateToPublic) followers=${updatedTarget.followersCount} following=${updatedTarget.followingCount} posts=${updatedTarget.mediaCount} interval=${updatedTarget.checkIntervalSeconds}s sess=${updatedTarget.sessionPolicy} api=${updatedTarget.apiGatewayPolicy}"
         )
 
         val isUnfollowedPrivate = snapshot.isPrivate && !snapshot.followedByViewer
@@ -976,7 +992,7 @@ class ProfileInspector(
     suspend fun updateDaemonTurbo(targetIdentifier: String, isTurbo: Boolean) = withContext(Dispatchers.IO) {
         val app = context.applicationContext as? InstaLoggerApp
         if (app?.settingsManager?.daemonSyncEnabled?.value != true) return@withContext
-        val daemonUrl = app.settingsManager.daemonHostUrl.value
+        val daemonUrl = app.settingsManager.daemonHostUrl.value.trim().trimEnd('/')
         try {
             val fastClient = httpClient.newBuilder()
                 .connectTimeout(1, TimeUnit.SECONDS)
@@ -995,7 +1011,7 @@ class ProfileInspector(
     private fun fetchFromLocalDaemon(username: String): InstagramProfileSnapshot? {
         val app = context.applicationContext as? InstaLoggerApp
         if (app?.settingsManager?.daemonSyncEnabled?.value != true) return null
-        val daemonUrl = app.settingsManager.daemonHostUrl.value
+        val daemonUrl = app.settingsManager.daemonHostUrl.value.trim().trimEnd('/')
         try {
             val fastClient = httpClient.newBuilder()
                 .connectTimeout(1, TimeUnit.SECONDS)
@@ -1092,7 +1108,7 @@ class ProfileInspector(
     suspend fun notifyDaemonAddTarget(username: String, turbo: Boolean): Boolean = withContext(Dispatchers.IO) {
         val app = context.applicationContext as? InstaLoggerApp
         if (app?.settingsManager?.daemonSyncEnabled?.value != true) return@withContext false
-        val daemonUrl = app.settingsManager.daemonHostUrl.value
+        val daemonUrl = app.settingsManager.daemonHostUrl.value.trim().trimEnd('/')
         val cleanUser = username.trim().trimStart('@').lowercase()
         try {
             val json = JsonObject().apply {
@@ -1115,7 +1131,7 @@ class ProfileInspector(
     suspend fun fetchMediaFromLocalDaemon(username: String, instagramId: String?) = withContext(Dispatchers.IO) {
         val app = context.applicationContext as? InstaLoggerApp
         if (app?.settingsManager?.daemonSyncEnabled?.value != true) return@withContext
-        val daemonUrl = app.settingsManager.daemonHostUrl.value
+        val daemonUrl = app.settingsManager.daemonHostUrl.value.trim().trimEnd('/')
         val cleanUser = username.trim().trimStart('@').lowercase()
         val keys = mutableListOf<String>()
         if (!instagramId.isNullOrBlank()) keys.add(instagramId)
@@ -1354,6 +1370,10 @@ class ProfileInspector(
         cachedDeletedUsernames = current.toSet()
         prefs.edit().putStringSet("deleted_usernames", current).apply()
 
+        // Cancel active downloads & background comment archive jobs for this target immediately
+        runCatching { mediaDownloadOrchestrator?.cancelDownloadsForUser(cleanUser) }
+        runCatching { (context.applicationContext as? InstaLoggerApp)?.commentArchiveManager?.stopArchive(cleanUser) }
+
         // 2. Comprehensive Room database clean up FIRST for 0ms UI reactivity
         try {
             database.targetDao().deleteTarget(cleanUser)
@@ -1362,6 +1382,9 @@ class ProfileInspector(
             database.highlightDao().deleteHighlightsForUser(cleanUser)
             database.highlightDao().deleteMediaForUser(cleanUser)
             database.postDao().deletePostsForUser(cleanUser)
+            database.mediaAssetDao().deleteAssetsForUser(cleanUser)
+            database.postCommentDao().deleteCommentsForUser(cleanUser)
+            database.commentTrackerDao().deleteTrackersForTarget(cleanUser)
             database.repostDao().deleteForUser(cleanUser)
             database.followerAuditDao().deleteAuditsForTarget(cleanUser)
             database.followerHistoryDao().deleteHistoryForTarget(cleanUser)
@@ -1378,7 +1401,7 @@ class ProfileInspector(
         // 4. Notify local Rust daemon (optional, if enabled)
         val app = context.applicationContext as? InstaLoggerApp
         if (app?.settingsManager?.daemonSyncEnabled?.value == true) {
-            val daemonUrl = app.settingsManager.daemonHostUrl.value
+            val daemonUrl = app.settingsManager.daemonHostUrl.value.trim().trimEnd('/')
             val candidates = mutableListOf<String>()
             if (!idToDelete.isNullOrBlank()) candidates.add(idToDelete)
             candidates.add(cleanUser)
@@ -1406,7 +1429,7 @@ class ProfileInspector(
     suspend fun syncAllFromDaemon(): List<String> = withContext(Dispatchers.IO) {
         val app = context.applicationContext as? InstaLoggerApp
         if (app?.settingsManager?.daemonSyncEnabled?.value != true) return@withContext emptyList()
-        val daemonUrl = app.settingsManager.daemonHostUrl.value
+        val daemonUrl = app.settingsManager.daemonHostUrl.value.trim().trimEnd('/')
         val synced = mutableListOf<String>()
         try {
             val fastClient = httpClient.newBuilder()
@@ -1752,12 +1775,12 @@ class ProfileInspector(
     suspend fun refreshRelationshipsForTarget(username: String) = withContext(Dispatchers.IO) {
         val cleanUser = username.trim().trimStart('@').lowercase()
         val target = database.targetDao().getTarget(cleanUser)
-        val cookie = sessionManager.getCookieString()
+        val cookie = resolveEffectiveCookie(target)
         var targetId = target?.instagramId?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
         var followersTotal = target?.followersCount ?: 0L
         var followingTotal = target?.followingCount ?: 0L
         if (targetId == null) {
-            val snap = instagramEngine.fetchProfile(cleanUser, cookie).getOrNull()
+            val snap = instagramEngine.fetchProfile(cleanUser, cookie, profileGatewayPolicy = target?.apiGatewayPolicy).getOrNull()
             targetId = snap?.instagramId?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
             if (snap != null) {
                 followersTotal = snap.followersCount
@@ -2267,6 +2290,39 @@ class ProfileInspector(
                         subtitleMeta = snippet.takeIf { it.isNotBlank() } ?: "/p/${newPost.id}"
                     )
                 }
+            } else if (newlyDiscoveredPosts.size > 5) {
+                val nowMs = System.currentTimeMillis()
+                val firstPost = newlyDiscoveredPosts.first()
+                val summaryRef = "post_batch_${cleanUser}_${firstPost.id}"
+                val prevSummary = database.changeLogDao().getLatestLogForEventAndOldValue(cleanUser, "post_added", summaryRef)
+                if (prevSummary == null || (nowMs - prevSummary.timestamp) >= POST_VANISHED_DEDUP_WINDOW_MS) {
+                    val title = LanguageManager.getString(context, R.string.notif_post_added_title, cleanUser, "+${newlyDiscoveredPosts.size}")
+                    val desc = "+${newlyDiscoveredPosts.size} (${firstPost.id})"
+                    val thumb = firstPost.localThumbPath ?: firstPost.localPath ?: firstPost.displayUrl.takeIf { it.isNotBlank() }
+                    database.changeLogDao().insertLog(
+                        ChangeLogEntity(
+                            targetUsername = cleanUser,
+                            eventType = "post_added",
+                            title = title,
+                            oldValue = summaryRef,
+                            newValue = desc,
+                            timestamp = nowMs,
+                            mediaThumbnailPath = thumb,
+                            mediaType = firstPost.mediaType,
+                            refId = firstPost.id
+                        )
+                    )
+                    dispatchAlert(
+                        targetUsername = cleanUser,
+                        eventType = "post_added",
+                        title = title,
+                        message = desc,
+                        timestamp = nowMs,
+                        mediaThumbnailPath = thumb,
+                        mediaType = firstPost.mediaType,
+                        refId = firstPost.id
+                    )
+                }
             }
         }
         return postEntities.size
@@ -2327,7 +2383,11 @@ class ProfileInspector(
             val targetRecord = database.targetDao().getTarget(cleanUser)
             val resolvedPrivate = isPrivate || (targetRecord?.isPrivate == true && !wasPrivateToPublic)
             val effectiveTargetId = targetId ?: targetRecord?.instagramId
-            val effectiveCookie = cookie ?: sessionManager.getCookieString()
+            val effectiveCookie = if (targetRecord != null) {
+                resolveEffectiveCookie(targetRecord, explicitCookie = cookie)
+            } else {
+                cookie ?: sessionManager.getCookieString().takeIf { it.isNotBlank() }
+            }
             val settings = getSettingsManager()
             val speedPreset = settings.archiverSpeedPreset.value
             val maxPostsLimit = settings.maxPostsSyncLimit.value
@@ -2340,7 +2400,7 @@ class ProfileInspector(
 
             AppLogger.i(
                 "ProfileInspector",
-                "archiveHighlightsAndPosts(@$cleanUser) start: wasP2P=$wasPrivateToPublic force=$forceFullPagination private=$resolvedPrivate sync[S=$allowStories,H=$allowHighlights,P=$allowPosts] intervals[SH=${storyIntervalMs / 60000}m,P=${postsIntervalMs / 60000}m] api=$profileGwPolicy"
+                "archiveHighlightsAndPosts(@$cleanUser) start: wasP2P=$wasPrivateToPublic force=$forceFullPagination private=$resolvedPrivate sess=${targetRecord?.sessionPolicy ?: "AUTO"}(hasCookie=${!effectiveCookie.isNullOrBlank()}) sync[S=$allowStories,H=$allowHighlights,P=$allowPosts] intervals[SH=${storyIntervalMs / 60000}m,P=${postsIntervalMs / 60000}m] api=$profileGwPolicy"
             )
 
             // 1. Immediately import any media already cached on disk or daemon
@@ -2381,13 +2441,16 @@ class ProfileInspector(
                                 lastStoryAt == 0L ||
                                 (nowStoryMs - lastStoryAt >= storyIntervalMs)
                             if (shouldCheckStories) {
-                                lastActiveStoriesCheckMs[cleanUser] = nowStoryMs
-                                syncAndArchiveActiveStoriesInternal(
+                                val storiesResult = syncAndArchiveActiveStoriesInternal(
                                     target = targetRecord.copy(instagramId = effectiveTargetId ?: targetRecord.instagramId),
                                     cookie = effectiveCookie,
                                     notifyChanges = !wasPrivateToPublic,
-                                    forceFresh = wasPrivateToPublic || forceFullPagination
+                                    forceFresh = wasPrivateToPublic || forceFullPagination || storyGrew
                                 )
+                                // Only advance cooldown if authoritative or stories were returned; transient failures retry next poll!
+                                if (storiesResult.second || storiesResult.first.isNotEmpty()) {
+                                    lastActiveStoriesCheckMs[cleanUser] = nowStoryMs
+                                }
                             }
                         }
                     } catch (e: Exception) {
@@ -2656,7 +2719,6 @@ class ProfileInspector(
                         _postSyncState.value = _postSyncState.value + (cleanUser to PostSyncStatus.COMPLETED)
                         return@async existingPostsCount
                     }
-                    lastPostsSyncCheckMs[cleanUser] = System.currentTimeMillis()
                     var count = 0
                     val postResult = if (needsFullPagination) {
                         val effectiveTargetTotal = if (maxPostsLimit > 0 && expectedTotal > 0L) {
@@ -2688,7 +2750,9 @@ class ProfileInspector(
                             username = cleanUser,
                             cookieString = effectiveCookie,
                             limit = 24,
-                            isPrivate = resolvedPrivate
+                            isPrivate = resolvedPrivate,
+                            profileGatewayPolicy = profileGwPolicy,
+                            forceFresh = forceFullPagination || wasPrivateToPublic
                         )
                     }
 
@@ -2704,8 +2768,7 @@ class ProfileInspector(
                             _postSyncState.value = _postSyncState.value + (cleanUser to status)
                         }
                         is PostFetchResult.Error -> {
-                            // Even if feed fetch returned empty/error after a confirmed drop to 0 posts,
-                            // directly verify archived posts instead of guessing.
+                            // Do NOT stamp lastPostsSyncCheckMs on failure so the next poll retries promptly!
                             if (postCountDropped) {
                                 verifyAndHandleMissingPosts(
                                     cleanUser = cleanUser,
@@ -2721,6 +2784,7 @@ class ProfileInspector(
                             _postSyncState.value = _postSyncState.value + (cleanUser to PostSyncStatus.FAILED)
                         }
                         is PostFetchResult.Success -> {
+                            lastPostsSyncCheckMs[cleanUser] = System.currentTimeMillis()
                             val rawPosts = postResult.posts
                             count = rawPosts.size
                             if (!needsFullPagination && rawPosts.isNotEmpty()) {
@@ -2812,7 +2876,7 @@ class ProfileInspector(
     suspend fun backfillUnarchivedContent(target: TargetEntity): Boolean = withContext(Dispatchers.IO) {
         val cleanUser = target.username.trim().trimStart('@').lowercase()
         if (isTargetDeleted(cleanUser)) return@withContext false
-        val hasSession = sessionManager.hasSession()
+        val hasSession = !resolveEffectiveCookie(target).isNullOrBlank()
         if (target.isPrivate && !hasSession) return@withContext false
         if (target.isPrivate && (unfollowedPrivateUntilMs[cleanUser] ?: 0L) > System.currentTimeMillis()) {
             return@withContext false
@@ -2876,7 +2940,7 @@ class ProfileInspector(
             archiveHighlightsAndPosts(
                 username = cleanUser,
                 targetId = target.instagramId,
-                cookie = sessionManager.getCookieString(),
+                cookie = resolveEffectiveCookie(target),
                 wasPrivateToPublic = false,
                 isPrivate = target.isPrivate,
                 forceFullPagination = missingPosts
@@ -2889,7 +2953,7 @@ class ProfileInspector(
     suspend fun syncAllPostsNow(username: String): PostSyncStatus = withContext(Dispatchers.IO) {
         val cleanUser = username.trim().trimStart('@').lowercase()
         val target = database.targetDao().getTarget(cleanUser)
-        val cookie = sessionManager.getCookieString()
+        val cookie = resolveEffectiveCookie(target)
         archiveHighlightsAndPosts(
             username = cleanUser,
             targetId = target?.instagramId,
@@ -3128,7 +3192,8 @@ class ProfileInspector(
                 (it.localPath.startsWith("http") || !File(it.localPath).exists() || File(it.localPath).length() == 0L)
         }
         if (!highlight.isVanished && cached.isNotEmpty() && !anyMissing) return@withContext cached
-        val cookie = sessionManager.getCookieString().takeIf { it.isNotBlank() }
+        val target = database.targetDao().getTarget(highlight.username.trim().trimStart('@').lowercase())
+        val cookie = resolveEffectiveCookie(target)
         val fresh = archiveHighlightStoriesForEntity(
             highlight = highlight,
             cookie = cookie,
@@ -3165,7 +3230,7 @@ class ProfileInspector(
         notifyChanges: Boolean,
         userInitiated: Boolean = false,
         forceFresh: Boolean = false
-    ): List<HighlightMediaEntity> = withContext(Dispatchers.IO) {
+    ): Pair<List<HighlightMediaEntity>, Boolean> = withContext(Dispatchers.IO) {
         val cleanUser = target.username.trim().trimStart('@').lowercase()
         val virtualId = "active_story:$cleanUser"
         val dao = database.highlightDao()
@@ -3450,17 +3515,18 @@ class ProfileInspector(
         }
 
         val cutoff = nowMs - (24L * 60L * 60L * 1000L)
-        dao.getArchivedStoriesListForUser(cleanUser).filter { !it.isVanished && it.takenAt >= cutoff }
+        val activeList = dao.getArchivedStoriesListForUser(cleanUser).filter { !it.isVanished && it.takenAt >= cutoff }
+        activeList to (feedResult.authoritative || freshStories.isNotEmpty())
     }
 
     suspend fun fetchActiveStoriesOnDemand(target: TargetEntity): List<HighlightMediaEntity> = withContext(Dispatchers.IO) {
-        val cookie = sessionManager.getCookieString().takeIf { it.isNotBlank() }
+        val cookie = resolveEffectiveCookie(target)
         val active = syncAndArchiveActiveStoriesInternal(
             target = target,
             cookie = cookie,
             notifyChanges = false,
             userInitiated = true
-        )
+        ).first
         if (active.isNotEmpty()) active
         else database.highlightDao().getArchivedStoriesListForUser(target.username.trim().trimStart('@').lowercase())
     }
@@ -3470,16 +3536,17 @@ class ProfileInspector(
         lastHighlightTrayCheckMs.remove(cleanUser)
         lastActiveStoriesCheckMs.remove(cleanUser)
         val target = database.targetDao().getTarget(cleanUser) ?: return@withContext (0 to 0)
-        val cookie = sessionManager.getCookieString().takeIf { it.isNotBlank() }
-        AppLogger.i("ProfileInspector", "syncStoriesAndHighlightsNow(@$cleanUser) start (hasSession=${!cookie.isNullOrBlank()})")
+        val cookie = resolveEffectiveCookie(target)
+        AppLogger.i("ProfileInspector", "syncStoriesAndHighlightsNow(@$cleanUser) start (sess=${target.sessionPolicy}, hasSession=${!cookie.isNullOrBlank()})")
 
         val stories = try {
             syncAndArchiveActiveStoriesInternal(
                 target = target,
                 cookie = cookie,
                 notifyChanges = true,
-                userInitiated = true
-            )
+                userInitiated = true,
+                forceFresh = true
+            ).first
         } catch (e: Exception) {
             AppLogger.w("ProfileInspector", "syncStoriesAndHighlightsNow(@$cleanUser) stories error: ${e.message}")
             emptyList()
@@ -3647,7 +3714,7 @@ class ProfileInspector(
     suspend fun inspectHighlightsAndPosts(username: String): PostSyncStatus = withContext(Dispatchers.IO) {
         val cleanUser = username.trim().trimStart('@').lowercase()
         val target = database.targetDao().getTarget(cleanUser)
-        val cookie = sessionManager.getCookieString()
+        val cookie = resolveEffectiveCookie(target)
         val targetId = target?.instagramId
         val isPrivate = target?.isPrivate ?: false
         archiveHighlightsAndPosts(cleanUser, targetId, cookie, wasPrivateToPublic = false, isPrivate = isPrivate)
@@ -3708,13 +3775,16 @@ class ProfileInspector(
                 val previousById = previousStored.associateBy { it.id }
                 val previousActiveById = previousStored.filter { !it.isDeleted }.associateBy { it.id }
 
-                val cookie = sessionManager.getCookieString().takeIf { it.isNotBlank() }
+                val targetEntity = if (!effectiveRepostContext) database.targetDao().getTarget(cleanUser) else null
+                val cookie = if (targetEntity != null) {
+                    resolveEffectiveCookie(targetEntity)
+                } else {
+                    sessionManager.getCookieString().takeIf { it.isNotBlank() }
+                }
                 val mediaId = com.instalogger.app.engine.comments.CommentTreeEngine.shortcodeToMediaId(cleanCode)
                 val pageDelay = getSettingsManager().archiverSpeedPreset.value.pageDelayMs
 
-                val targetGwPolicy = if (!effectiveRepostContext) {
-                    database.targetDao().getTarget(cleanUser)?.apiGatewayPolicy
-                } else null
+                val targetGwPolicy = targetEntity?.apiGatewayPolicy
                 val result = instagramEngine.fetchPostComments(
                     shortcode = cleanCode,
                     cookieString = cookie,
@@ -4287,7 +4357,7 @@ class ProfileInspector(
 
         try {
             val target = database.targetDao().getTarget(cleanUser)
-            val cookie = sessionManager.getCookieString()
+            val cookie = resolveEffectiveCookie(target)
             if (target != null && target.isPrivate && cookie.isNullOrBlank()) {
                 _repostSyncState.value = _repostSyncState.value + (cleanUser to PostSyncStatus.REQUIRES_SESSION)
                 return@async PostSyncStatus.REQUIRES_SESSION
@@ -4296,7 +4366,6 @@ class ProfileInspector(
             _repostSyncState.value = _repostSyncState.value + (cleanUser to PostSyncStatus.SYNCING)
             _repostIndexingProgress.value = _repostIndexingProgress.value + (cleanUser to 0)
             val now = System.currentTimeMillis()
-            lastRepostsCheckMs[cleanUser] = now
 
             val repostDao = database.repostDao()
             val existingList = repostDao.getRepostsListForUser(cleanUser)
@@ -4450,9 +4519,24 @@ class ProfileInspector(
             pendingJobs.forEach { it.join() }
 
             if (result.isPrivate || result.requiresSession) {
-                _repostSyncState.value = _repostSyncState.value + (cleanUser to PostSyncStatus.REQUIRES_SESSION)
-                return@async PostSyncStatus.REQUIRES_SESSION
+                val isPrivateAccount = target?.isPrivate == true
+                if (isPrivateAccount) {
+                    _repostSyncState.value = _repostSyncState.value + (cleanUser to PostSyncStatus.REQUIRES_SESSION)
+                    return@async PostSyncStatus.REQUIRES_SESSION
+                }
+                // Public account hit Instagram's anonymous login-wall on /reposts/; keep monitoring healthy and retry later
+                lastRepostsCheckMs[cleanUser] = now
+                AppLogger.rateLimitedWarn(
+                    throttleKey = "repost_login_wall_$cleanUser",
+                    windowMs = 30L * 60_000L,
+                    tag = "ProfileInspector",
+                    message = "Reposts tab for public @$cleanUser requested login on anonymous probe (sessionPolicy=${target?.sessionPolicy ?: "AUTO"}) — will auto-retry on next cycle"
+                )
+                val status = if (existingList.isNotEmpty()) PostSyncStatus.COMPLETED else PostSyncStatus.REQUIRES_SESSION
+                _repostSyncState.value = _repostSyncState.value + (cleanUser to status)
+                return@async status
             }
+            lastRepostsCheckMs[cleanUser] = now
 
             // Ensure any final enriched items not yet streamed are persisted
             for (item in result.items) {
@@ -4564,7 +4648,25 @@ class ProfileInspector(
         }
     }.await()
 
+    internal fun resolveEffectiveCookie(
+        target: TargetEntity?,
+        explicitCookie: String? = null
+    ): String? {
+        val candidate = explicitCookie?.takeIf { it.isNotBlank() }
+            ?: sessionManager.getCookieString().takeIf { it.isNotBlank() }
+        return resolveCookieForPolicy(candidate, target?.sessionPolicy)
+    }
+
     companion object {
+        fun resolveCookieForPolicy(rawCookie: String?, sessionPolicy: String?): String? {
+            val cleanCookie = rawCookie?.trim()?.takeIf { it.isNotBlank() }
+            return when (TargetSessionPolicy.fromKey(sessionPolicy)) {
+                TargetSessionPolicy.NO_SESSION -> null
+                TargetSessionPolicy.USE_SESSION -> cleanCookie
+                TargetSessionPolicy.AUTO -> cleanCookie
+            }
+        }
+
         private const val AVATAR_DHASH_THRESHOLD = 6
         private const val HIGHLIGHT_TRAY_REFRESH_INTERVAL_MS = 3L * 60L * 1000L
         private const val ACTIVE_STORY_REFRESH_INTERVAL_MS = 3L * 60L * 1000L

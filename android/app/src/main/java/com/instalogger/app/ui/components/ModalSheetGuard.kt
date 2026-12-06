@@ -319,7 +319,7 @@ fun SheetCloseButton(
 
     Box(
         modifier = modifier
-            .size(40.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .clickable(
                 interactionSource = interactionSource,

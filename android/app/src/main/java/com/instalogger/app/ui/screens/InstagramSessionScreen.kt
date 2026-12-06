@@ -52,6 +52,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
+import com.instalogger.app.engine.SessionManager
 import com.instalogger.app.ui.animation.bouncyClickable
 import com.instalogger.app.ui.components.HeaderActionButton
 import com.instalogger.app.ui.components.ReachabilityHeader
@@ -138,12 +139,14 @@ fun InstagramSessionScreen(
                 kotlinx.coroutines.delay(1500)
                 try {
                     val cookies = captureMergedInstagramCookies()
-                    if (cookies != null && cookies.contains("sessionid=")) {
+                    if (cookies != null && SessionManager.isValidCookieString(cookies)) {
                         app.sessionManager.saveCookieString(cookies)
                         manualCookieText = cookies
-                        hasSession = true
-                        snackbarHostState.showSnackbar(capturedMsg)
-                        break
+                        hasSession = app.sessionManager.hasSession()
+                        if (hasSession) {
+                            snackbarHostState.showSnackbar(capturedMsg)
+                            break
+                        }
                     }
                 } catch (e: Exception) {
                 }
@@ -356,10 +359,10 @@ fun InstagramSessionScreen(
                                         TextButton(
                                             onClick = {
                                                 val cookies = captureMergedInstagramCookies()
-                                                if (cookies != null && cookies.contains("sessionid=")) {
+                                                if (cookies != null && SessionManager.isValidCookieString(cookies)) {
                                                     app.sessionManager.saveCookieString(cookies)
                                                     manualCookieText = cookies
-                                                    hasSession = true
+                                                    hasSession = app.sessionManager.hasSession()
                                                     scope.launch { snackbarHostState.showSnackbar(capturedMsg) }
                                                 } else {
                                                     scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.session_not_detected_yet)) }
@@ -426,7 +429,7 @@ fun InstagramSessionScreen(
                                                         useWideViewPort = true
                                                         loadWithOverviewMode = true
                                                         javaScriptCanOpenWindowsAutomatically = true
-                                                        mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                                         cacheMode = WebSettings.LOAD_DEFAULT
                                                         userAgentString = "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.200 Mobile Safari/537.36"
                                                     }
@@ -440,12 +443,13 @@ fun InstagramSessionScreen(
 
                                                     webViewClient = object : WebViewClient() {
                                                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                                            val uri = request?.url ?: return false
+                                                            val uri = request?.url ?: return true
                                                             val scheme = uri.scheme?.lowercase()
-                                                            if (scheme == "http" || scheme == "https") {
+                                                            val host = uri.host?.lowercase() ?: return true
+                                                            if (scheme == "https" && isAllowedLoginAuthHost(host)) {
                                                                 return false
                                                             }
-                                                            // Prevent intent:// or instagram:// redirects from failing
+                                                            // Block non-HTTPS, intent://, instagram://, or untrusted external redirects
                                                             return true
                                                         }
 
@@ -460,12 +464,14 @@ fun InstagramSessionScreen(
                                                             super.onPageFinished(view, url)
                                                             isLoadingWeb = false
                                                             val cookies = captureMergedInstagramCookies()
-                                                            if (cookies != null && cookies.contains("sessionid=")) {
+                                                            if (cookies != null && SessionManager.isValidCookieString(cookies)) {
                                                                 app.sessionManager.saveCookieString(cookies)
                                                                 manualCookieText = cookies
-                                                                hasSession = true
-                                                                scope.launch {
-                                                                    snackbarHostState.showSnackbar(capturedMsg)
+                                                                hasSession = app.sessionManager.hasSession()
+                                                                if (hasSession) {
+                                                                    scope.launch {
+                                                                        snackbarHostState.showSnackbar(capturedMsg)
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -544,12 +550,16 @@ fun InstagramSessionScreen(
                                     Button(
                                         onClick = {
                                             val trimmed = manualCookieText.trim()
-                                            if (trimmed.isNotBlank()) {
+                                            if (SessionManager.isValidCookieString(trimmed)) {
                                                 app.sessionManager.saveCookieString(trimmed)
                                                 manualCookieText = trimmed
-                                                hasSession = true
+                                                hasSession = app.sessionManager.hasSession()
                                                 scope.launch {
                                                     snackbarHostState.showSnackbar(savedMsg)
+                                                }
+                                            } else {
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar(context.getString(R.string.session_not_detected_yet))
                                                 }
                                             }
                                         },
@@ -676,6 +686,11 @@ fun InstagramSessionScreen(
                     onClick = {
                         showClearSessionDialog = false
                         app.sessionManager.clearSession()
+                        runCatching {
+                            val cm = CookieManager.getInstance()
+                            cm.removeAllCookies(null)
+                            cm.flush()
+                        }
                         manualCookieText = ""
                         hasSession = false
                         scope.launch { snackbarHostState.showSnackbar(clearedMsg) }
@@ -720,6 +735,19 @@ private fun captureMergedInstagramCookies(): String? {
             }
         }
     }
-    if (!merged.containsKey("sessionid")) return null
-    return merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    val result = merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    return result.takeIf { SessionManager.isValidCookieString(it) }
+}
+
+private fun isAllowedLoginAuthHost(host: String): Boolean {
+    val allowedSuffixes = listOf(
+        "instagram.com",
+        "facebook.com",
+        "fb.com",
+        "meta.com",
+        "fbsbx.com",
+        "fbcdn.net",
+        "cdninstagram.com"
+    )
+    return allowedSuffixes.any { suffix -> host == suffix || host.endsWith(".$suffix") }
 }

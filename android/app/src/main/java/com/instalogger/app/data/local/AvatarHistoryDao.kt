@@ -5,10 +5,10 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface AvatarHistoryDao {
-    @Query("SELECT * FROM avatar_history WHERE username = :username ORDER BY archivedAt DESC")
+    @Query("SELECT * FROM avatar_history WHERE LOWER(username) = LOWER(:username) ORDER BY archivedAt DESC")
     fun getAvatarsForTarget(username: String): Flow<List<AvatarHistoryEntity>>
 
-    @Query("SELECT * FROM avatar_history WHERE username = :username ORDER BY archivedAt DESC")
+    @Query("SELECT * FROM avatar_history WHERE LOWER(username) = LOWER(:username) ORDER BY archivedAt DESC")
     suspend fun getAvatarsListForTarget(username: String): List<AvatarHistoryEntity>
 
     @Query("DELETE FROM avatar_history WHERE localPath LIKE '%avatar_current.jpg%'")
@@ -23,7 +23,7 @@ interface AvatarHistoryDao {
     @Delete
     suspend fun deleteAvatar(avatar: AvatarHistoryEntity)
 
-    @Query("DELETE FROM avatar_history WHERE username = :username")
+    @Query("DELETE FROM avatar_history WHERE LOWER(username) = LOWER(:username)")
     suspend fun deleteAvatarsForTarget(username: String)
 
     @Query("DELETE FROM avatar_history")

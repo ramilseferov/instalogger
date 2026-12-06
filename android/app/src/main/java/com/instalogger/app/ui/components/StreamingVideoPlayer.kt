@@ -88,7 +88,8 @@ fun StreamingVideoPlayer(
     onProgressFraction: ((Float) -> Unit)? = null,
     onCompleted: (() -> Unit)? = null,
     onFirstFrameRendered: (() -> Unit)? = null,
-    onRequestFreshUrl: (suspend () -> Uri?)? = null
+    onRequestFreshUrl: (suspend () -> Uri?)? = null,
+    allowSessionCookie: Boolean = true
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -116,11 +117,21 @@ fun StreamingVideoPlayer(
     val latestOnFirstFrame by rememberUpdatedState(onFirstFrameRendered)
     val latestOnRefreshUrl by rememberUpdatedState(onRequestFreshUrl)
 
-    val cookieHeader = remember(activeUri) {
-        if (activeUri.scheme == "http" || activeUri.scheme == "https") {
-            runCatching { app?.sessionManager?.getCookieString() }.getOrNull().orEmpty()
-        } else {
+    val cookieHeader = remember(activeUri, allowSessionCookie) {
+        if (!allowSessionCookie) {
             ""
+        } else {
+            val scheme = activeUri.scheme?.lowercase(Locale.US)
+            val host = activeUri.host?.lowercase(Locale.US).orEmpty()
+            val isInstagramHost = host == "instagram.com" ||
+                host.endsWith(".instagram.com") ||
+                host == "cdninstagram.com" ||
+                host.endsWith(".cdninstagram.com")
+            if (scheme == "https" && isInstagramHost) {
+                runCatching { app?.sessionManager?.getCookieString() }.getOrNull().orEmpty()
+            } else {
+                ""
+            }
         }
     }
 

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -76,6 +77,7 @@ class ManageSpaceActivity : FragmentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         LanguageManager.init(this)
@@ -100,7 +102,7 @@ class ManageSpaceActivity : FragmentActivity() {
             val currentLanguage by LanguageManager.currentLanguage.collectAsState()
             val themeMode by app.settingsManager.themeMode.collectAsState()
             val isAppLocked by app.appLockManager.isAppLocked.collectAsStateWithLifecycle()
-            val isLockConfigured = remember(isAppLocked) { app.appLockManager.isLockConfigured() }
+            val isLockConfigured = app.appLockManager.isLockConfigured()
 
             val baseConfiguration = LocalConfiguration.current
             val localizedConfiguration = remember(currentLanguage, baseConfiguration) {

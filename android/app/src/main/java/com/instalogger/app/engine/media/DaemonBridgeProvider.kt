@@ -51,23 +51,21 @@ class DaemonBridgeProvider(
         stagingDir.mkdirs()
         onProgress(PostDownloadState.Extracting)
 
-        val baseUrl = settingsManager.daemonHostUrl.value.trimEnd('/')
+        val baseUrl = settingsManager.daemonHostUrl.value.trim().trimEnd('/')
+        if (!MediaUrlGuard.isAllowedMediaUrl(baseUrl, allowLocalHost = true)) {
+            return@withContext ProviderOutcome.Failure("Invalid or disallowed daemon host URL")
+        }
         return@withContext try {
             val targetsReq = Request.Builder().url("$baseUrl/api/targets").get().build()
             val targetId = client.newCall(targetsReq).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                val arr = gson.fromJson(resp.body?.string().orEmpty(), JsonArray::class.java) ?: return@use null
-                arr.firstOrNull { elem ->
-                    elem.asJsonObject?.get("username")?.asString.equals(request.username, ignoreCase = true)
-                }?.asJsonObject?.get("id")?.asString
+                extractTargetIdFromJson(resp.body?.string().orEmpty(), request.username)
             } ?: return@withContext ProviderOutcome.Failure("Target not synced on daemon")
 
             val mediaReq = Request.Builder().url("$baseUrl/api/targets/$targetId/media").get().build()
             val mediaItems = client.newCall(mediaReq).execute().use { resp ->
                 if (!resp.isSuccessful) return@use emptyList<JsonObject>()
-                val arr = gson.fromJson(resp.body?.string().orEmpty(), JsonArray::class.java) ?: return@use emptyList()
-                arr.mapNotNull { it.asJsonObject }
-                    .filter { it.get("shortcode")?.asString == request.shortcode }
+                extractMediaItemsFromJson(resp.body?.string().orEmpty(), request.shortcode)
             }
 
             if (mediaItems.isEmpty()) {
@@ -128,5 +126,35 @@ class DaemonBridgeProvider(
 
     companion object {
         const val PROVIDER_ID = "daemon-bridge"
+
+        internal fun extractTargetIdFromJson(rawJson: String, username: String): String? {
+            return runCatching {
+                val parsed = com.google.gson.JsonParser.parseString(rawJson)
+                val arr: JsonArray? = when {
+                    parsed.isJsonArray -> parsed.asJsonArray
+                    parsed.isJsonObject -> parsed.asJsonObject.getAsJsonArray("targets")
+                    else -> null
+                }
+                arr?.firstOrNull { elem ->
+                    elem.isJsonObject &&
+                        elem.asJsonObject.get("username")?.asString.equals(username, ignoreCase = true)
+                }?.asJsonObject?.get("id")?.asString
+            }.getOrNull()
+        }
+
+        internal fun extractMediaItemsFromJson(rawJson: String, shortcode: String): List<JsonObject> {
+            return runCatching {
+                val parsed = com.google.gson.JsonParser.parseString(rawJson)
+                val arr: JsonArray? = when {
+                    parsed.isJsonArray -> parsed.asJsonArray
+                    parsed.isJsonObject -> parsed.asJsonObject.getAsJsonArray("items")
+                        ?: parsed.asJsonObject.getAsJsonArray("media")
+                    else -> null
+                }
+                arr?.mapNotNull { if (it.isJsonObject) it.asJsonObject else null }
+                    ?.filter { it.get("shortcode")?.asString == shortcode }
+                    ?: emptyList()
+            }.getOrDefault(emptyList())
+        }
     }
 }

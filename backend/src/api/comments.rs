@@ -67,17 +67,6 @@ fn batch_jobs() -> &'static Mutex<HashMap<String, BatchJobEntry>> {
     JOBS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn resolve_session_path(username: &str) -> Option<String> {
-    let per_user = format!("sessions/session_{}.json", username);
-    if std::path::Path::new(&per_user).exists() {
-        Some(per_user)
-    } else if std::path::Path::new("sessions/instagram_session.json").exists() {
-        Some("sessions/instagram_session.json".to_string())
-    } else {
-        None
-    }
-}
-
 pub async fn list_post_comments(
     State(state): State<Arc<AppState>>,
     Path((_target_id, shortcode)): Path<(String, String)>,
@@ -96,16 +85,22 @@ pub async fn list_post_comments(
 
 async fn run_single_post_comment_sync(
     state: &AppState,
-    target_id: &str,
-    target_username: &str,
+    target: &crate::models::Target,
     shortcode: &str,
     limit: usize,
 ) -> Result<(Vec<PostComment>, String, Vec<String>, Option<String>, usize, usize), String> {
-    let session_opt = resolve_session_path(target_username);
+    let target_id = target.id.as_str();
+    let target_username = target.username.as_str();
+    let session_opt = crate::api::targets::resolve_target_session_file(target);
     let detailed = state
         .scheduler
         .worker
-        .fetch_comments_detailed(shortcode, session_opt.as_deref(), limit)
+        .fetch_comments_detailed(
+            shortcode,
+            session_opt.as_deref(),
+            limit,
+            Some(target.api_gateway_policy.as_str()),
+        )
         .await
         .map_err(|e| {
             crate::api::dev_logs::push_dev_log(
@@ -288,7 +283,7 @@ pub async fn sync_post_comments(
         .unwrap_or(500);
     let limit = query.limit.unwrap_or(default_limit).clamp(10, 5000);
 
-    match run_single_post_comment_sync(&state, &target.id, &target.username, &shortcode, limit).await
+    match run_single_post_comment_sync(&state, &target, &shortcode, limit).await
     {
         Ok((stored, source, diagnostics, error_message, deleted_count, tracker_hits)) => (
             StatusCode::OK,
@@ -362,11 +357,18 @@ pub async fn archive_all_target_comments(
         .db
         .list_media_by_target(&target.id, None)
         .unwrap_or_default();
+    let mut seen_shortcodes = std::collections::HashSet::new();
     let shortcodes: Vec<String> = all_media
         .into_iter()
         .filter(|m| m.media_type == "post" || m.media_type == "reel")
+        .map(|m| {
+            m.id.strip_prefix("post_")
+                .or_else(|| m.id.strip_prefix("reel_"))
+                .unwrap_or(&m.id)
+                .to_string()
+        })
+        .filter(|sc| !sc.is_empty() && seen_shortcodes.insert(sc.clone()))
         .take(max_posts)
-        .map(|m| m.id)
         .collect();
 
     let total_posts = shortcodes.len();
@@ -403,6 +405,7 @@ pub async fn archive_all_target_comments(
     }
 
     let state_bg = state.clone();
+    let target_bg = target.clone();
     let tid = target.id.clone();
     let tuser = target.username.clone();
     tokio::spawn(async move {
@@ -430,7 +433,7 @@ pub async fn archive_all_target_comments(
                     entry.status.updated_at = Utc::now().to_rfc3339();
                 }
             }
-            match run_single_post_comment_sync(&state_bg, &tid, &tuser, &sc, limit_per_post).await {
+            match run_single_post_comment_sync(&state_bg, &target_bg, &sc, limit_per_post).await {
                 Ok((stored, _, _, err_opt, _, _)) => {
                     if let Ok(mut map) = batch_jobs().lock() {
                         if let Some(entry) = map.get_mut(&tid) {
@@ -733,6 +736,43 @@ fn detect_media_format(bytes: &[u8], fallback_url: &str) -> (&'static str, &'sta
     }
 }
 
+const MAX_COMMENT_MEDIA_BYTES: usize = 20 * 1024 * 1024;
+
+fn is_allowed_comment_media_url(raw: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if host_lower.is_empty()
+        || host_lower == "localhost"
+        || host_lower.ends_with(".local")
+        || host_lower.ends_with(".internal")
+        || host_lower.parse::<std::net::IpAddr>().is_ok()
+    {
+        return false;
+    }
+    const ALLOWED_SUFFIXES: [&str; 6] = [
+        "instagram.com",
+        "cdninstagram.com",
+        "fbcdn.net",
+        "fbsbx.com",
+        "giphy.com",
+        "tenor.com",
+    ];
+    ALLOWED_SUFFIXES
+        .iter()
+        .any(|sfx| host_lower == *sfx || host_lower.ends_with(&format!(".{}", sfx)))
+}
+
 async fn resolve_cached_comment_media_bytes(
     state: &AppState,
     dedup_key: &str,
@@ -758,7 +798,11 @@ async fn resolve_cached_comment_media_bytes(
         }
     }
 
-    // 2. Cache miss -> fetch ONCE from cloud, store single shared copy in bounded LRU cache
+    // 2. Cache miss -> validate remote URL against allowlist, then fetch ONCE
+    if !is_allowed_comment_media_url(&asset.remote_url) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(18))
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -772,8 +816,19 @@ async fn resolve_cached_comment_media_bytes(
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
 
+    if !is_allowed_comment_media_url(resp.url().as_str()) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
     if !resp.status().is_success() {
         return Err(StatusCode::BAD_GATEWAY);
+    }
+
+    if resp
+        .content_length()
+        .is_some_and(|len| len > MAX_COMMENT_MEDIA_BYTES as u64)
+    {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     let bytes = resp
@@ -783,6 +838,9 @@ async fn resolve_cached_comment_media_bytes(
         .to_vec();
     if bytes.is_empty() {
         return Err(StatusCode::BAD_GATEWAY);
+    }
+    if bytes.len() > MAX_COMMENT_MEDIA_BYTES {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     let (ext, mime) = detect_media_format(&bytes, &asset.remote_url);

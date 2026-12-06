@@ -90,11 +90,11 @@ fun InstaLoggerTheme(
             val activity = view.context.findActivity() ?: context.findActivity()
             val window = activity?.window
             if (window != null) {
-                val barColorArgb = colorScheme.background.toArgb()
+                WindowCompat.setDecorFitsSystemWindows(window, false)
                 @Suppress("DEPRECATION")
-                window.statusBarColor = barColorArgb
+                window.statusBarColor = Color.Transparent.toArgb()
                 @Suppress("DEPRECATION")
-                window.navigationBarColor = barColorArgb
+                window.navigationBarColor = Color.Transparent.toArgb()
                 val insetsController = WindowCompat.getInsetsController(window, view)
                 insetsController.isAppearanceLightStatusBars = !darkTheme
                 insetsController.isAppearanceLightNavigationBars = !darkTheme

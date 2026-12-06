@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -77,6 +78,7 @@ import java.util.Locale
 fun DeveloperLogsScreen(
     onBack: () -> Unit
 ) {
+    BackHandler(onBack = onBack)
     val context = LocalContext.current
     val app = context.applicationContext as InstaLoggerApp
     val haptic = LocalHapticFeedback.current
@@ -89,6 +91,7 @@ fun DeveloperLogsScreen(
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
 
     var selectedLevel by remember { mutableStateOf<LogLevel?>(null) }
+    var problemsOnly by remember { mutableStateOf(false) }
     var selectedTag by remember { mutableStateOf<String?>(null) }
     var selectedTarget by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
@@ -97,6 +100,8 @@ fun DeveloperLogsScreen(
     var showExportMenu by remember { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val gatewayState by app.relayGatewayManager.state.collectAsStateWithLifecycle()
+    val hasSession = remember(allLogs.size) { app.sessionManager.hasSession() }
 
     val availableTags = remember(allLogs) {
         allLogs.map { it.tag }.distinct().sorted()
@@ -105,10 +110,14 @@ fun DeveloperLogsScreen(
         allLogs.mapNotNull { it.targetUsername }.distinct().sorted()
     }
 
-    val filteredLogs = remember(allLogs, selectedLevel, selectedTag, selectedTarget, searchQuery) {
+    val filteredLogs = remember(allLogs, selectedLevel, problemsOnly, selectedTag, selectedTarget, searchQuery) {
         val q = searchQuery.trim()
         allLogs.filter { entry ->
-            val levelOk = selectedLevel == null || entry.level == selectedLevel
+            val levelOk = when {
+                problemsOnly -> entry.level == LogLevel.WARN || entry.level == LogLevel.ERROR
+                selectedLevel != null -> entry.level == selectedLevel
+                else -> true
+            }
             val tagOk = selectedTag == null || entry.tag == selectedTag
             val targetOk = selectedTarget == null || entry.targetUsername.equals(selectedTarget, ignoreCase = true)
             val queryOk = q.isEmpty() ||
@@ -122,8 +131,9 @@ fun DeveloperLogsScreen(
 
     val errorCount = remember(allLogs) { allLogs.count { it.level == LogLevel.ERROR } }
     val warnCount = remember(allLogs) { allLogs.count { it.level == LogLevel.WARN } }
+    val problemCount = errorCount + warnCount
 
-    LaunchedEffect(selectedLevel, selectedTag, selectedTarget, searchQuery) {
+    LaunchedEffect(selectedLevel, problemsOnly, selectedTag, selectedTarget, searchQuery) {
         if (filteredLogs.isNotEmpty()) {
             listState.scrollToItem(if (autoScroll) filteredLogs.lastIndex else 0)
         }
@@ -439,6 +449,54 @@ fun DeveloperLogsScreen(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    // Compact live diagnostic status bar: Session + Cloud API Pool
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val sessColor = if (hasSession) infoTint else warnTint
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = sessColor.copy(alpha = 0.12f),
+                            border = BorderStroke(0.75.dp, sessColor.copy(alpha = 0.35f))
+                        ) {
+                            Text(
+                                text = if (hasSession) "Session: ON" else "Session: OFF",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = sessColor,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        val apiColor = when {
+                            !gatewayState.hasKey -> MaterialTheme.colorScheme.onSurfaceVariant
+                            gatewayState.activeKeyCount == 0 -> errorTint
+                            gatewayState.exhaustedKeyCount > 0 -> warnTint
+                            else -> infoTint
+                        }
+                        val apiSummary = when {
+                            !gatewayState.hasKey -> "API: 0 keys"
+                            gatewayState.activeKeyCount == 0 -> "API: 0/${gatewayState.keys.size} active (paused)"
+                            else -> "API: ${gatewayState.activeKeyCount}/${gatewayState.keys.size} keys (${gatewayState.monthlyUsed}/${gatewayState.monthlyLimit})"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = apiColor.copy(alpha = 0.12f),
+                            border = BorderStroke(0.75.dp, apiColor.copy(alpha = 0.35f))
+                        ) {
+                            Text(
+                                text = apiSummary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = apiColor,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
@@ -492,6 +550,36 @@ fun DeveloperLogsScreen(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        // Quick "Problems (W+E)" toggle chip
+                        val probBg by animateColorAsState(
+                            targetValue = if (problemsOnly) errorTint.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
+                            animationSpec = tween(180, easing = FastOutSlowInEasing),
+                            label = "log_prob_bg"
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = probBg,
+                            border = BorderStroke(
+                                if (problemsOnly) 1.5.dp else 0.75.dp,
+                                if (problemsOnly) errorTint else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .bouncyClickable(pressScale = 0.94f) {
+                                    problemsOnly = !problemsOnly
+                                    if (problemsOnly) selectedLevel = null
+                                }
+                        ) {
+                            Text(
+                                text = "W+E ($problemCount)",
+                                fontSize = 11.5.sp,
+                                fontWeight = if (problemsOnly) FontWeight.Bold else FontWeight.Medium,
+                                color = if (problemsOnly) errorTint else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+
                         val chips = listOf(
                             null to "${stringResource(R.string.dev_logs_filter_all)} (${allLogs.size})",
                             LogLevel.ERROR to "${stringResource(R.string.dev_logs_filter_error)} ($errorCount)",
@@ -500,7 +588,7 @@ fun DeveloperLogsScreen(
                             LogLevel.DEBUG to stringResource(R.string.dev_logs_filter_debug)
                         )
                         chips.forEach { (lvl, label) ->
-                            val active = selectedLevel == lvl
+                            val active = !problemsOnly && selectedLevel == lvl
                             val accent = when (lvl) {
                                 LogLevel.ERROR -> errorTint
                                 LogLevel.WARN -> warnTint
@@ -530,7 +618,10 @@ fun DeveloperLogsScreen(
                                 border = BorderStroke(if (active) 1.5.dp else 0.75.dp, chipBorder),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
-                                    .bouncyClickable(pressScale = 0.94f) { selectedLevel = lvl }
+                                    .bouncyClickable(pressScale = 0.94f) {
+                                        problemsOnly = false
+                                        selectedLevel = lvl
+                                    }
                             ) {
                                 Text(
                                     text = label,
@@ -696,7 +787,7 @@ fun DeveloperLogsScreen(
                         }
                     }
                 } else {
-                    key(selectedLevel, selectedTag, selectedTarget) {
+                    key(selectedLevel, problemsOnly, selectedTag, selectedTarget) {
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),

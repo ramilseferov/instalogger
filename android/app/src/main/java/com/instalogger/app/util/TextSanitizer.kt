@@ -1,5 +1,7 @@
 package com.instalogger.app.util
 
+private val STANDALONE_SLASH_N_REGEX = Regex("(?<![A-Za-z0-9:/._-])/n(?![A-Za-z0-9._-])")
+
 fun String?.cleanDisplayText(): String {
     if (this == null) return ""
     var text = this
@@ -9,7 +11,7 @@ fun String?.cleanDisplayText(): String {
         .replace("\\r\\n", "\n")
         .replace("\\n", "\n")
         .replace("\\r", "\n")
-        .replace("/n", "\n") // Specific user request: "/n kimi yazılar"
+        .replace(STANDALONE_SLASH_N_REGEX, "\n") // Standalone "/n" newline markers without corrupting URLs like /news
         .replace("\\t", "    ")
         .replace("\\\"", "\"")
         .replace("\\'", "'")

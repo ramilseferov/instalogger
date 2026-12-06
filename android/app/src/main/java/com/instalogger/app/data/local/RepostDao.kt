@@ -8,13 +8,13 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface RepostDao {
-    @Query("SELECT * FROM target_reposts WHERE targetUsername = :username ORDER BY isVanished ASC, repostedAt DESC, firstSeenAt DESC")
+    @Query("SELECT * FROM target_reposts WHERE LOWER(targetUsername) = LOWER(:username) ORDER BY isVanished ASC, repostedAt DESC, firstSeenAt DESC")
     fun getRepostsForUser(username: String): Flow<List<RepostEntity>>
 
-    @Query("SELECT * FROM target_reposts WHERE targetUsername = :username ORDER BY isVanished ASC, repostedAt DESC, firstSeenAt DESC")
+    @Query("SELECT * FROM target_reposts WHERE LOWER(targetUsername) = LOWER(:username) ORDER BY isVanished ASC, repostedAt DESC, firstSeenAt DESC")
     suspend fun getRepostsListForUser(username: String): List<RepostEntity>
 
-    @Query("SELECT * FROM target_reposts WHERE targetUsername = :username AND isVanished = 0")
+    @Query("SELECT * FROM target_reposts WHERE LOWER(targetUsername) = LOWER(:username) AND isVanished = 0")
     suspend fun getActiveRepostsForUser(username: String): List<RepostEntity>
 
     @Query("SELECT * FROM target_reposts WHERE id = :id LIMIT 1")
@@ -49,10 +49,10 @@ interface RepostDao {
         videoUrl: String?
     )
 
-    @Query("SELECT COUNT(*) FROM target_reposts WHERE targetUsername = :username")
+    @Query("SELECT COUNT(*) FROM target_reposts WHERE LOWER(targetUsername) = LOWER(:username)")
     suspend fun getTotalCountForUser(username: String): Int
 
-    @Query("SELECT COUNT(*) FROM target_reposts WHERE targetUsername = :username AND isVanished = 0")
+    @Query("SELECT COUNT(*) FROM target_reposts WHERE LOWER(targetUsername) = LOWER(:username) AND isVanished = 0")
     suspend fun getActiveCountForUser(username: String): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -133,7 +133,7 @@ interface RepostDao {
     @Query("DELETE FROM target_reposts WHERE id = :id")
     suspend fun deleteById(id: String)
 
-    @Query("DELETE FROM target_reposts WHERE targetUsername = :username")
+    @Query("DELETE FROM target_reposts WHERE LOWER(targetUsername) = LOWER(:username)")
     suspend fun deleteForUser(username: String)
 
     @Query("DELETE FROM target_reposts")

@@ -43,6 +43,8 @@ import coil.request.ImageRequest
 import com.instalogger.app.R
 import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.StatusAmber
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.ui.theme.StatusRed
 import com.instalogger.app.util.cleanDisplayText
@@ -917,10 +919,12 @@ fun RichEventMediaPreviewCard(
     val isVideo = mType.contains("video") || mType.contains("reel")
     val isCarousel = mType.contains("carousel")
 
-    val localFile = remember(mediaThumbnailPath) {
-        if (!mediaThumbnailPath.isNullOrBlank() && !mediaThumbnailPath.startsWith("http")) {
-            File(mediaThumbnailPath).takeIf { it.exists() && it.length() > 0L }
-        } else null
+    val localFile by produceState<File?>(initialValue = null, mediaThumbnailPath) {
+        value = withContext(Dispatchers.IO) {
+            if (!mediaThumbnailPath.isNullOrBlank() && !mediaThumbnailPath.startsWith("http")) {
+                File(mediaThumbnailPath).takeIf { it.exists() && it.length() > 0L }
+            } else null
+        }
     }
     val hasLocalVaultFile = localFile != null
     val imageModel: Any? = localFile ?: mediaThumbnailPath?.takeIf { it.startsWith("http") }
@@ -1024,7 +1028,7 @@ fun RichEventMediaPreviewCard(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                if (imageModel != null && !(isVideo && localFile != null && localFile.name.endsWith(".mp4.enc", ignoreCase = true))) {
+                if (imageModel != null && !(isVideo && localFile?.name?.endsWith(".mp4.enc", ignoreCase = true) == true)) {
                     AsyncImage(
                         model = remember(imageModel) {
                             ImageRequest.Builder(context)

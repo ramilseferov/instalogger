@@ -26,12 +26,39 @@ async fn handle_socket(
     info!("New WebSocket client connected");
     let mut rx = state.scheduler.events_tx.subscribe();
 
-    while let Ok(msg_text) = rx.recv().await {
-        if !super::auth::authorized(&state, &headers) {
-            break;
-        }
-        if socket.send(Message::Text(msg_text.into())).await.is_err() {
-            break;
+    loop {
+        tokio::select! {
+            broadcast_res = rx.recv() => {
+                match broadcast_res {
+                    Ok(msg_text) => {
+                        if !super::auth::authorized(&state, &headers) {
+                            break;
+                        }
+                        if socket.send(Message::Text(msg_text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        continue;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        break;
+                    }
+                }
+            }
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Ping(payload))) => {
+                        if socket.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
+                        break;
+                    }
+                    Some(Ok(_)) => {}
+                }
+            }
         }
     }
 }

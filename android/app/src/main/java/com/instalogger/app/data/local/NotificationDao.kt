@@ -14,7 +14,7 @@ interface NotificationDao {
     @Query("SELECT COUNT(*) FROM notifications WHERE isRead = 0")
     fun getUnreadCount(): Flow<Int>
 
-    @Query("SELECT * FROM notifications WHERE (username = :username OR targetId = :username) AND eventType = :eventType ORDER BY timestamp DESC LIMIT 1")
+    @Query("SELECT * FROM notifications WHERE (LOWER(username) = LOWER(:username) OR LOWER(targetId) = LOWER(:username)) AND eventType = :eventType ORDER BY timestamp DESC LIMIT 1")
     suspend fun getLatestNotificationForEvent(username: String, eventType: String): NotificationEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -29,7 +29,7 @@ interface NotificationDao {
     @Query("DELETE FROM notifications WHERE id = :id")
     suspend fun deleteById(id: Long)
 
-    @Query("DELETE FROM notifications WHERE username = :username OR targetId = :username")
+    @Query("DELETE FROM notifications WHERE LOWER(username) = LOWER(:username) OR LOWER(targetId) = LOWER(:username)")
     suspend fun deleteNotificationsForTarget(username: String)
 
     @Query("SELECT * FROM notifications WHERE refId = :refId ORDER BY timestamp DESC LIMIT 1")

@@ -1,7 +1,10 @@
 package com.instalogger.app.engine.gateway
 
 import com.google.gson.JsonParser
+import com.instalogger.app.data.local.TargetSessionPolicy
+import com.instalogger.app.engine.ProfileInspector
 import com.instalogger.app.engine.media.LogSanitizer
+import com.instalogger.app.util.AppLogger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -307,5 +310,81 @@ class RelayGatewayClientTest {
         val snap2 = RelayGatewayClient.parseUserInfo(withFlag, "storyuser")
         assertNotNull(snap2)
         assertTrue(snap2!!.latestStoryAt > 1_000_000_000_000L)
+    }
+
+    @Test
+    fun isQuotaExceededError_distinguishesMonthlyQuotaFromBurstRateLimit() {
+        assertTrue(RelayGatewayManager.isQuotaExceededError(402, ""))
+        assertTrue(RelayGatewayManager.isQuotaExceededError(429, "Monthly quota exceeded, upgrade your plan"))
+        assertTrue(RelayGatewayManager.isQuotaExceededError(400, "Insufficient credits remaining"))
+        assertTrue(RelayGatewayManager.isQuotaExceededError(200, "Plan limit reached for this month"))
+        assertFalse(RelayGatewayManager.isQuotaExceededError(429, "Too many requests per second"))
+        assertFalse(RelayGatewayManager.isQuotaExceededError(500, "Internal server error"))
+    }
+
+    @Test
+    fun gatewayKeySlot_evaluatesUsabilityAndQuotaLifecycleCleanly() {
+        val now = 1_775_000_000_000L
+        val activeSlot = GatewayKeySlot(
+            id = "k1",
+            label = "Key #1",
+            maskedKey = "••••1234",
+            plan = GatewayQuotaPlan.FREE,
+            monthlyUsed = 100,
+            status = GatewayKeyStatus.ACTIVE,
+            cooldownUntilMs = 0L
+        )
+        assertEquals(1_000, activeSlot.monthlyLimit)
+        assertFalse(activeSlot.isQuotaReached)
+        assertTrue(activeSlot.isUsable(now))
+
+        val fullSlot = activeSlot.copy(monthlyUsed = 1_000)
+        assertTrue(fullSlot.isQuotaReached)
+        assertFalse(fullSlot.isUsable(now))
+
+        val exhaustedSlot = activeSlot.copy(status = GatewayKeyStatus.QUOTA_EXCEEDED)
+        assertFalse(exhaustedSlot.isUsable(now))
+
+        val invalidSlot = activeSlot.copy(status = GatewayKeyStatus.INVALID_KEY)
+        assertFalse(invalidSlot.isUsable(now))
+
+        val pausedSlot = activeSlot.copy(status = GatewayKeyStatus.PAUSED)
+        assertFalse(pausedSlot.isUsable(now))
+
+        val coolingSlot = activeSlot.copy(cooldownUntilMs = now + 30_000L)
+        assertFalse(coolingSlot.isUsable(now))
+        assertTrue(coolingSlot.isUsable(now + 31_000L))
+    }
+
+    @Test
+    fun resolveCookieForPolicy_enforcesStrictPerAccountSessionIsolation() {
+        val validCookie = "sessionid=abc123; ds_user_id=987654; csrftoken=xyz"
+
+        assertNull(ProfileInspector.resolveCookieForPolicy(validCookie, TargetSessionPolicy.NO_SESSION.key))
+        assertEquals(validCookie, ProfileInspector.resolveCookieForPolicy(validCookie, TargetSessionPolicy.USE_SESSION.key))
+        assertEquals(validCookie, ProfileInspector.resolveCookieForPolicy(validCookie, TargetSessionPolicy.AUTO.key))
+        assertNull(ProfileInspector.resolveCookieForPolicy("   ", TargetSessionPolicy.AUTO.key))
+        assertNull(ProfileInspector.resolveCookieForPolicy(null, TargetSessionPolicy.USE_SESSION.key))
+    }
+
+    @Test
+    fun appLogger_collapsesNonConsecutiveInterleavedDuplicatesAndThrottlesWarnings() {
+        AppLogger.clear()
+        AppLogger.w("TestPool", "All API keys exhausted")
+        AppLogger.i("TestPool", "Checking @other_target")
+        AppLogger.w("TestPool", "All API keys exhausted")
+        AppLogger.w("TestPool", "All API keys exhausted")
+
+        val entries = AppLogger.getCurrentSnapshot()
+        val exhaustedLogs = entries.filter { it.tag == "TestPool" && it.message == "All API keys exhausted" }
+        assertEquals(1, exhaustedLogs.size)
+        assertEquals(3, exhaustedLogs.first().repeatCount)
+
+        AppLogger.clearThrottleKey("unit_test_warn")
+        AppLogger.rateLimitedWarn("unit_test_warn", 60_000L, "TestThrottle", "Throttled warning")
+        AppLogger.rateLimitedWarn("unit_test_warn", 60_000L, "TestThrottle", "Throttled warning")
+        val throttledLogs = AppLogger.getCurrentSnapshot().filter { it.tag == "TestThrottle" }
+        assertEquals(1, throttledLogs.size)
+        assertEquals(1, throttledLogs.first().repeatCount)
     }
 }

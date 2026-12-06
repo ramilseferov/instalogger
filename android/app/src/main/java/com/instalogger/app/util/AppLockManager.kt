@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 
 class AppLockManager private constructor(context: Context) {
 
@@ -91,9 +93,7 @@ class AppLockManager private constructor(context: Context) {
 
     fun setPin(pin: String) {
         val cleanPin = pin.trim()
-        val salt = generateSalt()
-        val hash = hashPin(cleanPin, salt)
-        val combined = "$salt:$hash"
+        val combined = encodePinHash(cleanPin)
 
         prefs.edit()
             .putString(KEY_PIN_HASH, combined)
@@ -120,25 +120,18 @@ class AppLockManager private constructor(context: Context) {
 
     fun verifyPin(pin: String): Boolean {
         val stored = prefs.getString(KEY_PIN_HASH, null) ?: return false
-        val parts = stored.split(":")
-        if (parts.size != 2) return false
-        val salt = parts[0]
-        val expectedHash = parts[1]
-        return hashPin(pin.trim(), salt) == expectedHash
+        return verifyStoredHash(pin.trim(), stored)
     }
 
     fun unlockWithPin(pin: String): Boolean {
         if (isLockedOut()) return false
 
         val stored = prefs.getString(KEY_PIN_HASH, null) ?: return true
-        val parts = stored.split(":")
-        if (parts.size != 2) return false
-
-        val salt = parts[0]
-        val expectedHash = parts[1]
-        val computedHash = hashPin(pin.trim(), salt)
-
-        if (computedHash == expectedHash) {
+        val trimmed = pin.trim()
+        if (verifyStoredHash(trimmed, stored)) {
+            if (!stored.startsWith(PBKDF2_PREFIX)) {
+                prefs.edit().putString(KEY_PIN_HASH, encodePinHash(trimmed)).apply()
+            }
             resetFailedAttempts()
             _isAppLocked.value = false
             return true
@@ -169,10 +162,8 @@ class AppLockManager private constructor(context: Context) {
     fun setCalculatorPin(pin: String) {
         val cleanPin = pin.filter { it.isDigit() }
         if (cleanPin.length < 4) return
-        val salt = generateSalt()
-        val hash = hashPin(cleanPin, salt)
         prefs.edit()
-            .putString(KEY_CALC_PIN_HASH, "$salt:$hash")
+            .putString(KEY_CALC_PIN_HASH, encodePinHash(cleanPin))
             .putBoolean(KEY_CALC_VAULT_ENABLED, true)
             .apply()
         _hasCalculatorPin.value = true
@@ -182,13 +173,16 @@ class AppLockManager private constructor(context: Context) {
 
     fun verifyCalculatorPin(input: String): Boolean {
         val stored = prefs.getString(KEY_CALC_PIN_HASH, null) ?: return false
-        val parts = stored.split(":")
-        if (parts.size != 2) return false
-        return hashPin(input.trim(), parts[0]) == parts[1]
+        return verifyStoredHash(input.trim(), stored)
     }
 
     fun unlockCalculatorWithCode(input: String): Boolean {
-        if (!verifyCalculatorPin(input)) return false
+        val trimmed = input.trim()
+        val stored = prefs.getString(KEY_CALC_PIN_HASH, null) ?: return false
+        if (!verifyStoredHash(trimmed, stored)) return false
+        if (!stored.startsWith(PBKDF2_PREFIX)) {
+            prefs.edit().putString(KEY_CALC_PIN_HASH, encodePinHash(trimmed)).apply()
+        }
         _isCalculatorVaultLocked.value = false
         _isAppLocked.value = false
         return true
@@ -311,7 +305,54 @@ class AppLockManager private constructor(context: Context) {
         return salt.joinToString("") { "%02x".format(it) }
     }
 
-    private fun hashPin(pin: String, salt: String): String {
+    private fun encodePinHash(pin: String): String {
+        val salt = generateSalt()
+        val derived = hashPinPbkdf2(pin, salt)
+        return "$PBKDF2_PREFIX$salt:$derived"
+    }
+
+    private fun verifyStoredHash(pin: String, stored: String): Boolean {
+        return try {
+            if (stored.startsWith(PBKDF2_PREFIX)) {
+                val rest = stored.removePrefix(PBKDF2_PREFIX)
+                val parts = rest.split(":", limit = 2)
+                if (parts.size != 2) return false
+                val computed = hashPinPbkdf2(pin, parts[0])
+                MessageDigest.isEqual(
+                    computed.toByteArray(Charsets.UTF_8),
+                    parts[1].toByteArray(Charsets.UTF_8)
+                )
+            } else {
+                val parts = stored.split(":", limit = 2)
+                if (parts.size != 2) return false
+                val computed = hashPinLegacySha256(pin, parts[0])
+                MessageDigest.isEqual(
+                    computed.toByteArray(Charsets.UTF_8),
+                    parts[1].toByteArray(Charsets.UTF_8)
+                )
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun hashPinPbkdf2(pin: String, saltHex: String): String {
+        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val spec = PBEKeySpec(
+            pin.toCharArray(),
+            saltHex.toByteArray(Charsets.UTF_8),
+            PBKDF2_ITERATIONS,
+            PBKDF2_KEY_BITS
+        )
+        val bytes = try {
+            factory.generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun hashPinLegacySha256(pin: String, salt: String): String {
         val md = MessageDigest.getInstance("SHA-256")
         val combined = "$salt:$pin"
         val bytes = md.digest(combined.toByteArray(Charsets.UTF_8))
@@ -321,6 +362,9 @@ class AppLockManager private constructor(context: Context) {
     companion object {
         private const val PREFS_NAME = "instalogger_encrypted_security"
         private const val FALLBACK_PREFS_NAME = "instalogger_security_fallback"
+        private const val PBKDF2_PREFIX = "pbkdf2:"
+        private const val PBKDF2_ITERATIONS = 100_000
+        private const val PBKDF2_KEY_BITS = 256
 
         private const val KEY_PIN_HASH = "sec_pin_hash"
         private const val KEY_BIOMETRIC_ENABLED = "sec_biometric_enabled"

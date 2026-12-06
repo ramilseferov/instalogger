@@ -89,8 +89,22 @@ function Start-InstaLogger {
     }
 
     $bin = Get-InstaBinary
-    $mainRs = Join-Path $ScriptDir "backend\src\main.rs"
-    $needsBuild = (-not $bin) -or ((Test-Path $mainRs) -and ((Get-Item $mainRs).LastWriteTime -gt (Get-Item $bin).LastWriteTime))
+    $needsBuild = -not $bin
+    if (-not $needsBuild) {
+        $binTime = (Get-Item $bin).LastWriteTime
+        $cargoToml = Join-Path $ScriptDir "backend\Cargo.toml"
+        if ((Test-Path $cargoToml) -and ((Get-Item $cargoToml).LastWriteTime -gt $binTime)) {
+            $needsBuild = $true
+        } else {
+            $srcDir = Join-Path $ScriptDir "backend\src"
+            if (Test-Path $srcDir) {
+                $newestSrc = Get-ChildItem -Path $srcDir -Recurse -Filter "*.rs" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                if ($newestSrc -and ($newestSrc.LastWriteTime -gt $binTime)) {
+                    $needsBuild = $true
+                }
+            }
+        }
+    }
     if ($needsBuild) {
         Write-Host "[!] Compiling Rust backend..." -ForegroundColor Yellow
         Push-Location (Join-Path $ScriptDir "backend")
@@ -184,6 +198,7 @@ InstaLogger Windows Controller
   .\instalogger.ps1 logs [--no-follow] [--err] [--jsonl]
   .\instalogger.ps1 targets
   .\instalogger.ps1 add <username> [--turbo]
+  .\instalogger.ps1 policy <id|username> [--session auto|use_session|no_session] [--api global|fallback|priority|off]
   .\instalogger.ps1 remove <id|username>
   .\instalogger.ps1 check <id|username>
   .\instalogger.ps1 sync <id|username>
@@ -204,13 +219,34 @@ switch ($Command.ToLower()) {
     "logs"    { Show-InstaLogs }
     "targets" {
         $res = Invoke-InstaApi -Method Get -Path "/targets"
-        $res.targets | Select-Object id, username, status, is_private, followers_count, media_count, turbo_mode | Format-Table -AutoSize
+        $res.targets | Select-Object id, username, status, is_private, followers_count, media_count, turbo_mode, session_policy, api_gateway_policy | Format-Table -AutoSize
     }
     "add" {
         if (-not $RestArgs -or $RestArgs.Count -lt 1) { Write-Host "Usage: .\instalogger.ps1 add <username> [--turbo]"; exit 1 }
         $turbo = $RestArgs -contains "--turbo"
-        $res = Invoke-InstaApi -Method Post -Path "/targets" -Body @{ username = $RestArgs[0].TrimStart('@'); turbo_mode = $turbo }
+        $res = Invoke-InstaApi -Method Post -Path "/targets" -Body @{ username = $RestArgs[0].TrimStart('@'); turbo = $turbo }
         $res | ConvertTo-Json -Depth 6
+    }
+    "policy" {
+        if (-not $RestArgs -or $RestArgs.Count -lt 1) {
+            Write-Host "Usage: .\instalogger.ps1 policy <id|username> [--session auto|use_session|no_session] [--api global|fallback|priority|off]"
+            exit 1
+        }
+        $tid = Resolve-TargetId $RestArgs[0]
+        $payload = @{}
+        if ($RestArgs -contains "--session") {
+            $idx = [Array]::IndexOf($RestArgs, "--session")
+            if ($idx + 1 -lt $RestArgs.Count) { $payload["session_policy"] = $RestArgs[$idx + 1].ToLower() }
+        }
+        if ($RestArgs -contains "--api") {
+            $idx = [Array]::IndexOf($RestArgs, "--api")
+            if ($idx + 1 -lt $RestArgs.Count) { $payload["api_gateway_policy"] = $RestArgs[$idx + 1].ToLower() }
+        }
+        if ($payload.Count -eq 0) {
+            Write-Host "Specify --session and/or --api." -ForegroundColor Yellow
+            exit 1
+        }
+        (Invoke-InstaApi -Method Post -Path "/targets/$tid/policies" -Body $payload) | ConvertTo-Json -Depth 6
     }
     "remove" {
         $tid = Resolve-TargetId $RestArgs[0]
@@ -266,7 +302,7 @@ switch ($Command.ToLower()) {
     }
     "gateway" {
         $payload = @{}
-        if ($RestArgs -contains "--set-key") {
+        if (($RestArgs -contains "--add-key") -or ($RestArgs -contains "--set-key")) {
             $sec = Read-Host "Cloud API Gateway key" -AsSecureString
             $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
             try {
@@ -278,14 +314,36 @@ switch ($Command.ToLower()) {
                 Write-Host "[-] Empty API key provided." -ForegroundColor Red
                 exit 1
             }
-            $payload["api_key"] = $plainKey
+            $planChoice = "free"
+            if ($RestArgs -contains "--plan") {
+                $pidx = [Array]::IndexOf($RestArgs, "--plan")
+                if ($pidx + 1 -lt $RestArgs.Count) { $planChoice = $RestArgs[$pidx + 1].ToLower() }
+            }
+            $labelVal = $null
+            if ($RestArgs -contains "--label") {
+                $lidx = [Array]::IndexOf($RestArgs, "--label")
+                if ($lidx + 1 -lt $RestArgs.Count) { $labelVal = $RestArgs[$lidx + 1] }
+            }
+            $payload["add_key"] = @{ api_key = $plainKey; plan = $planChoice; label = $labelVal }
+        }
+        if ($RestArgs -contains "--remove-key") {
+            $idx = [Array]::IndexOf($RestArgs, "--remove-key")
+            if ($idx + 1 -lt $RestArgs.Count) { $payload["remove_key_id"] = $RestArgs[$idx + 1] }
+        }
+        if ($RestArgs -contains "--pause-key") {
+            $idx = [Array]::IndexOf($RestArgs, "--pause-key")
+            if ($idx + 1 -lt $RestArgs.Count) { $payload["toggle_pause_key_id"] = $RestArgs[$idx + 1] }
+        }
+        if ($RestArgs -contains "--reset-key") {
+            $idx = [Array]::IndexOf($RestArgs, "--reset-key")
+            if ($idx + 1 -lt $RestArgs.Count) { $payload["reset_key_id"] = $RestArgs[$idx + 1] }
         }
         if ($RestArgs -contains "--clear-key") { $payload["clear_api_key"] = $true }
         if ($RestArgs -contains "--mode") {
             $idx = [Array]::IndexOf($RestArgs, "--mode")
             if ($idx + 1 -lt $RestArgs.Count) { $payload["mode"] = $RestArgs[$idx + 1].ToLower() }
         }
-        if ($RestArgs -contains "--plan") {
+        if (($RestArgs -contains "--plan") -and (-not $payload.ContainsKey("add_key"))) {
             $idx = [Array]::IndexOf($RestArgs, "--plan")
             if ($idx + 1 -lt $RestArgs.Count) { $payload["plan"] = $RestArgs[$idx + 1].ToLower() }
         }
@@ -313,11 +371,16 @@ switch ($Command.ToLower()) {
         }
         if ($RestArgs -contains "--test") {
             $probe = "instagram"
+            $testBody = @{ probe_username = $probe }
             if ($RestArgs -contains "--probe") {
                 $idx = [Array]::IndexOf($RestArgs, "--probe")
-                if ($idx + 1 -lt $RestArgs.Count) { $probe = $RestArgs[$idx + 1].TrimStart('@') }
+                if ($idx + 1 -lt $RestArgs.Count) { $testBody["probe_username"] = $RestArgs[$idx + 1].TrimStart('@') }
             }
-            $res = Invoke-InstaApi -Method Post -Path "/gateway/test" -Body @{ probe_username = $probe } -TimeoutSec 45
+            if ($RestArgs -contains "--key-id") {
+                $idx = [Array]::IndexOf($RestArgs, "--key-id")
+                if ($idx + 1 -lt $RestArgs.Count) { $testBody["key_id"] = $RestArgs[$idx + 1] }
+            }
+            $res = Invoke-InstaApi -Method Post -Path "/gateway/test" -Body $testBody -TimeoutSec 45
             $res | ConvertTo-Json -Depth 6
             break
         }

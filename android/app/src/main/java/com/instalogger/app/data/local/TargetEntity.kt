@@ -4,6 +4,19 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.instalogger.app.engine.pool.PoolMetricState
 
+enum class TargetSessionPolicy(val key: String) {
+    AUTO("AUTO"),
+    USE_SESSION("USE_SESSION"),
+    NO_SESSION("NO_SESSION");
+
+    companion object {
+        fun fromKey(raw: String?): TargetSessionPolicy {
+            val norm = raw?.trim()?.uppercase(java.util.Locale.ROOT) ?: return AUTO
+            return entries.firstOrNull { it.key == norm } ?: AUTO
+        }
+    }
+}
+
 @Entity(tableName = "targets")
 data class TargetEntity(
     @PrimaryKey
@@ -43,7 +56,8 @@ data class TargetEntity(
     val poolFollowingStartedAt: Long = 0L,
     val poolFollowingLastAlertAt: Long = 0L,
     val poolPendingFlickerCount: Long = -1L,
-    // Per-profile monitoring & Cloud API Gateway overrides
+    // Per-profile monitoring, Session & Cloud API Gateway overrides
+    val sessionPolicy: String = "AUTO", // AUTO | USE_SESSION | NO_SESSION
     val apiGatewayPolicy: String = "GLOBAL", // GLOBAL | FALLBACK | PRIORITY | OFF
     val syncStories: Boolean = true,
     val syncHighlights: Boolean = true,
@@ -58,6 +72,8 @@ data class TargetEntity(
             val ms = com.instalogger.app.util.TimestampNormalizer.toEpochMillis(latestStoryAt, fallbackMs = 0L)
             return ms > 0L && (System.currentTimeMillis() - ms) in (-5L * 60_000L) until ACTIVE_STORY_WINDOW_MS
         }
+
+    fun resolvedSessionPolicy(): TargetSessionPolicy = TargetSessionPolicy.fromKey(sessionPolicy)
 
     fun effectiveCheckIntervalSeconds(): Long =
         if (isTurbo) minOf(checkIntervalSeconds.coerceAtLeast(30L), 60L) else checkIntervalSeconds.coerceAtLeast(30L)

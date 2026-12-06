@@ -12,6 +12,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,6 +27,8 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.instalogger.app.data.local.HighlightEntity
 import com.instalogger.app.ui.animation.bouncyClickable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 private val InstagramStoryGradient = Brush.linearGradient(
@@ -66,11 +70,19 @@ private fun HighlightCircleItem(
     highlight: HighlightEntity,
     onClick: () -> Unit
 ) {
-    val localFile = highlight.localCoverPath?.let { File(it) }
-    val resolvedModel: Any? = when {
-        localFile != null && localFile.exists() && localFile.length() > 0L -> localFile
-        highlight.coverUrl.isNotBlank() -> highlight.coverUrl
-        else -> null
+    val resolvedModel by produceState<Any?>(
+        initialValue = highlight.coverUrl.takeIf { it.isNotBlank() },
+        key1 = highlight.localCoverPath,
+        key2 = highlight.coverUrl
+    ) {
+        value = withContext(Dispatchers.IO) {
+            val localFile = highlight.localCoverPath?.let { File(it) }
+            when {
+                localFile != null && localFile.exists() && localFile.length() > 0L -> localFile
+                highlight.coverUrl.isNotBlank() -> highlight.coverUrl
+                else -> null
+            }
+        }
     }
 
     Column(

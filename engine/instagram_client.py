@@ -540,7 +540,8 @@ class InstagramClient:
         if csrf:
             self.session.headers["X-CSRFToken"] = csrf
             self.il.context._session.headers["X-CSRFToken"] = csrf
-        if cookies.get("sessionid"):
+        sid = str(cookies.get("sessionid") or "").strip()
+        if len(sid) >= 8 and sid.lower() not in ("deleted", "null", "none", "undefined"):
             self.has_session = True
 
     def _load_session(self):
@@ -695,7 +696,7 @@ class InstagramClient:
         self._ensure_guest_cookies()
 
         gw = get_relay_gateway()
-        if gw.should_try_first("profiles", self.has_session):
+        if gw.should_try_first("posts", self.has_session):
             st, gw_edges, _ = gw.fetch_posts(clean_user)
             if st in ("SUCCESS", "PARTIAL"):
                 for e in gw_edges:
@@ -838,6 +839,21 @@ class InstagramClient:
                     })
             except Exception as e:
                 logger.debug(f"Instaloader paginated posts fallback failed for @{clean_user}: {e}")
+
+        if not edges and not gw.should_try_first("posts", self.has_session) and gw.should_try_as_fallback("posts"):
+            st, gw_edges, _ = gw.fetch_posts(clean_user)
+            if st in ("SUCCESS", "PARTIAL"):
+                for e in gw_edges:
+                    if len(seen_codes) >= target_limit:
+                        break
+                    add_node(e.get("node") or {})
+                if len(seen_codes) < target_limit:
+                    r_st, r_edges, _ = gw.fetch_reels(clean_user)
+                    if r_st in ("SUCCESS", "PARTIAL"):
+                        for e in r_edges:
+                            if len(seen_codes) >= target_limit:
+                                break
+                            add_node(e.get("node") or {})
 
         return edges
 

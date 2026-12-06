@@ -82,6 +82,10 @@ pub struct TargetExportItem {
     pub turbo_mode: bool,
     #[serde(default = "default_interval")]
     pub check_interval_seconds: i64,
+    #[serde(default = "default_session_policy")]
+    pub session_policy: String,
+    #[serde(default = "default_gateway_policy")]
+    pub api_gateway_policy: String,
     #[serde(default)]
     pub followers_count: i64,
     #[serde(default)]
@@ -99,6 +103,12 @@ fn default_active() -> String {
 }
 fn default_interval() -> i64 {
     300
+}
+fn default_session_policy() -> String {
+    "auto".to_string()
+}
+fn default_gateway_policy() -> String {
+    "global".to_string()
 }
 
 #[derive(Deserialize)]
@@ -234,6 +244,23 @@ fn normalize_pool_mode(raw: &str) -> String {
     }
 }
 
+fn normalize_session_policy(raw: &str) -> String {
+    match raw.trim().to_lowercase().as_str() {
+        "use_session" => "use_session".to_string(),
+        "no_session" => "no_session".to_string(),
+        _ => "auto".to_string(),
+    }
+}
+
+fn normalize_gateway_policy(raw: &str) -> String {
+    match raw.trim().to_lowercase().as_str() {
+        "fallback" => "fallback".to_string(),
+        "priority" => "priority".to_string(),
+        "off" => "off".to_string(),
+        _ => "global".to_string(),
+    }
+}
+
 fn collect_targets_export(state: &AppState) -> Vec<TargetExportItem> {
     let targets = state.db.list_targets().unwrap_or_default();
     targets
@@ -289,6 +316,8 @@ fn collect_targets_export(state: &AppState) -> Vec<TargetExportItem> {
                 status: t.status,
                 turbo_mode: t.turbo_mode,
                 check_interval_seconds: t.check_interval_seconds,
+                session_policy: normalize_session_policy(&t.session_policy),
+                api_gateway_policy: normalize_gateway_policy(&t.api_gateway_policy),
                 followers_count: t.followers_count,
                 following_count: t.following_count,
                 media_count: t.media_count,
@@ -310,7 +339,7 @@ pub async fn export_backup(
     let targets = collect_targets_export(&state);
 
     if format == "csv" {
-        let mut csv = String::from("\u{FEFF}username,full_name,instagram_id,is_private,status,turbo_mode,check_interval_seconds,followers_count,following_count,media_count,pool_override_mode,pool_custom_threshold,pool_custom_percent,created_at\n");
+        let mut csv = String::from("\u{FEFF}username,full_name,instagram_id,is_private,status,turbo_mode,check_interval_seconds,session_policy,api_gateway_policy,followers_count,following_count,media_count,pool_override_mode,pool_custom_threshold,pool_custom_percent,created_at\n");
         for t in &targets {
             let pool = t.pool_override.as_ref();
             let row = [
@@ -321,6 +350,8 @@ pub async fn export_backup(
                 sanitize_csv_cell(&t.status, false),
                 t.turbo_mode.to_string(),
                 t.check_interval_seconds.to_string(),
+                sanitize_csv_cell(&t.session_policy, false),
+                sanitize_csv_cell(&t.api_gateway_policy, false),
                 t.followers_count.to_string(),
                 t.following_count.to_string(),
                 t.media_count.to_string(),
@@ -714,6 +745,12 @@ pub async fn import_backup(
                     .and_then(|v| v.parse::<i64>().ok())
                     .unwrap_or(300)
                     .clamp(30, 86400),
+                session_policy: get_col(&["session_policy"])
+                    .map(normalize_session_policy)
+                    .unwrap_or_else(default_session_policy),
+                api_gateway_policy: get_col(&["api_gateway_policy"])
+                    .map(normalize_gateway_policy)
+                    .unwrap_or_else(default_gateway_policy),
                 followers_count: get_col(&["followers_count"])
                     .and_then(|v| v.parse::<i64>().ok())
                     .unwrap_or(0)
@@ -842,6 +879,11 @@ pub async fn import_backup(
                 let _ = state
                     .db
                     .set_target_interval(&ex.id, item.check_interval_seconds.clamp(30, 86400));
+                let norm_sp = normalize_session_policy(&item.session_policy);
+                let norm_gp = normalize_gateway_policy(&item.api_gateway_policy);
+                let _ = state
+                    .db
+                    .set_target_policies(&ex.id, Some(&norm_sp), Some(&norm_gp));
                 if let Some(pool) = item.pool_override {
                     let pool_json = json!({
                         "override_mode": normalize_pool_mode(&pool.override_mode),
@@ -890,6 +932,8 @@ pub async fn import_backup(
                     status: normalize_status(&item.status),
                     turbo_mode: item.turbo_mode,
                     check_interval_seconds: item.check_interval_seconds.clamp(30, 86400),
+                    session_policy: normalize_session_policy(&item.session_policy),
+                    api_gateway_policy: normalize_gateway_policy(&item.api_gateway_policy),
                     last_checked_at: None,
                     last_status_change_at: None,
                     created_at: Utc::now(),
@@ -1097,6 +1141,8 @@ fn parse_target_json_value(v: &Value) -> Option<TargetExportItem> {
             status: "active".to_string(),
             turbo_mode: false,
             check_interval_seconds: 300,
+            session_policy: default_session_policy(),
+            api_gateway_policy: default_gateway_policy(),
             followers_count: 0,
             following_count: 0,
             media_count: 0,
@@ -1148,6 +1194,16 @@ fn parse_target_json_value(v: &Value) -> Option<TargetExportItem> {
             .and_then(|x| x.as_i64())
             .unwrap_or(300)
             .clamp(30, 86400),
+        session_policy: obj
+            .get("session_policy")
+            .and_then(|x| x.as_str())
+            .map(normalize_session_policy)
+            .unwrap_or_else(default_session_policy),
+        api_gateway_policy: obj
+            .get("api_gateway_policy")
+            .and_then(|x| x.as_str())
+            .map(normalize_gateway_policy)
+            .unwrap_or_else(default_gateway_policy),
         followers_count: obj
             .get("followers_count")
             .and_then(|x| x.as_i64())

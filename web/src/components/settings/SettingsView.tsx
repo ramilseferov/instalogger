@@ -88,6 +88,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const { language, setLanguage, themeMode, setThemeMode, t } = useI18n();
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [sessionCookie, setSessionCookie] = useState('');
+  const [sessionCookieDirty, setSessionCookieDirty] = useState(false);
   const [tgToken, setTgToken] = useState('');
   const [tgChatId, setTgChatId] = useState('');
   const [enableTermux, setEnableTermux] = useState(true);
@@ -200,6 +201,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       } else {
         setSessionCookie('');
       }
+      setSessionCookieDirty(false);
     } catch (e: any) {
       setErrorMsg(e?.message || t.toast_check_failed);
     }
@@ -224,7 +226,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         telegram_bot_token: tgToken,
         telegram_chat_id: tgChatId,
         notification_language: notifLang,
-        session_cookie: sessionCookie.trim() || undefined,
+        session_cookie: sessionCookieDirty && sessionCookie.trim() ? sessionCookie.trim() : undefined,
         archiver_speed_preset: archiverSpeed,
         download_workers: downloadWorkers,
         max_posts_sync_limit: maxPostsLimit,
@@ -242,7 +244,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         pool_suppress_logs: poolSuppressLogs,
         list_completeness_guard: listGuard,
       });
-      setSessionCookie('');
+      setSessionCookieDirty(false);
       await loadSettings();
       flashSaved();
     } catch (e: any) {
@@ -258,6 +260,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setErrorMsg(null);
     try {
       await api.updateSettings({ session_cookie: sessionCookie.trim() });
+      setSessionCookieDirty(false);
       await loadSettings();
       flashSaved();
     } catch (e: any) {
@@ -274,6 +277,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       await api.updateSettings({ clear_session_cookie: true });
       setSessionCookie('');
+      setSessionCookieDirty(false);
       await loadSettings();
       flashSaved();
     } catch (e: any) {
@@ -518,7 +522,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               rows={2}
               placeholder={t.session_placeholder}
               value={sessionCookie}
-              onChange={(e) => setSessionCookie(e.target.value)}
+              onChange={(e) => {
+                setSessionCookie(e.target.value);
+                setSessionCookieDirty(true);
+              }}
               className="w-full bg-[var(--bg-subtle)] border border-[var(--border-subtle)] focus:border-[#0C7FF2] rounded-xl p-3 text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] resize-none focus:outline-none transition-colors duration-150"
             />
 
@@ -1050,7 +1057,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   />
                   <ToggleRow
                     title={t.event_posts_changed}
-                    desc="post_count_change"
+                    desc="post_added / post_count_change"
                     checked={activeRule.post_count_change}
                     onChange={(v) => setActiveRule({ ...activeRule, post_count_change: v })}
                   />

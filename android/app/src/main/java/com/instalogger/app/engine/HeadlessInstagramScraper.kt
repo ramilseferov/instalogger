@@ -77,11 +77,32 @@ class HeadlessInstagramScraper(context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val gson = Gson()
     private val postScrapeMutex = Mutex()
+    private val cookieMutex = Mutex()
     private val repostSemaphore = Semaphore(1)
     private val storySemaphore = Semaphore(2)
     private val profileSemaphore = Semaphore(2)
     private val commentSemaphore = Semaphore(1)
     private val cachedProfileHighlights = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<InstagramHighlight>>>()
+
+    private fun applyWebViewCookies(cm: CookieManager, cookieString: String?) {
+        cm.setAcceptCookie(true)
+        if (!cookieString.isNullOrBlank()) {
+            for (pair in cookieString.split(";")) {
+                val trimmed = pair.trim()
+                if (trimmed.contains("=")) {
+                    cm.setCookie("https://www.instagram.com", "$trimmed; Path=/; Domain=.instagram.com; Secure")
+                }
+            }
+        } else {
+            for (stale in listOf("sessionid", "ds_user_id", "rur")) {
+                cm.setCookie(
+                    "https://www.instagram.com",
+                    "$stale=; Path=/; Domain=.instagram.com; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure"
+                )
+            }
+        }
+        cm.flush()
+    }
 
     fun getCachedHighlights(username: String, maxAgeMs: Long = 10L * 60L * 1000L): List<InstagramHighlight>? {
         val clean = username.trim().trimStart('@').lowercase()
@@ -100,9 +121,11 @@ class HeadlessInstagramScraper(context: Context) {
         if (cleanUser.isBlank()) return HeadlessScrapeResult.Failed("Empty username")
 
         return postScrapeMutex.withLock {
-            withTimeoutOrNull(TOTAL_TIMEOUT_MS) {
-                scrapeOnce(cleanUser, limit)
-            } ?: HeadlessScrapeResult.Failed("Headless WebView timeout")
+            cookieMutex.withLock {
+                withTimeoutOrNull(TOTAL_TIMEOUT_MS) {
+                    scrapeOnce(cleanUser, limit)
+                } ?: HeadlessScrapeResult.Failed("Headless WebView timeout")
+            }
         }
     }
 
@@ -159,7 +182,7 @@ class HeadlessInstagramScraper(context: Context) {
                     webViewRef = wv
 
                     val cm = CookieManager.getInstance()
-                    cm.setAcceptCookie(true)
+                    applyWebViewCookies(cm, null)
                     cm.setAcceptThirdPartyCookies(wv, true)
 
                     wv.settings.apply {
@@ -327,11 +350,13 @@ class HeadlessInstagramScraper(context: Context) {
     ): StoryScrapeResult {
         AppLogger.i(TAG, "WebView story/highlight intercept start: $targetUrl (id=$highlightId)")
         return storySemaphore.withPermit {
-            withTimeoutOrNull(STORY_TIMEOUT_MS) {
-                scrapeStoriesOnce(targetUrl, highlightId, cookieString, expectedUsername, expectedUserId)
-            } ?: run {
-                AppLogger.w(TAG, "WebView story/highlight intercept timed out for $highlightId")
-                StoryScrapeResult(emptyList(), authoritative = false)
+            cookieMutex.withLock {
+                withTimeoutOrNull(STORY_TIMEOUT_MS) {
+                    scrapeStoriesOnce(targetUrl, highlightId, cookieString, expectedUsername, expectedUserId)
+                } ?: run {
+                    AppLogger.w(TAG, "WebView story/highlight intercept timed out for $highlightId")
+                    StoryScrapeResult(emptyList(), authoritative = false)
+                }
             }
         }
     }
@@ -564,11 +589,13 @@ class HeadlessInstagramScraper(context: Context) {
         if (cleanUser.isBlank()) return null
         AppLogger.i(TAG, "WebView profile intercept start: @$cleanUser")
         return profileSemaphore.withPermit {
-            withTimeoutOrNull(PROFILE_TIMEOUT_MS) {
-                scrapeProfileOnce(cleanUser, cookieString)
-            } ?: run {
-                AppLogger.w(TAG, "WebView profile intercept timed out for @$cleanUser")
-                null
+            cookieMutex.withLock {
+                withTimeoutOrNull(PROFILE_TIMEOUT_MS) {
+                    scrapeProfileOnce(cleanUser, cookieString)
+                } ?: run {
+                    AppLogger.w(TAG, "WebView profile intercept timed out for @$cleanUser")
+                    null
+                }
             }
         }
     }
@@ -618,16 +645,7 @@ class HeadlessInstagramScraper(context: Context) {
             if (finished.get()) return@post
             try {
                 val cm = CookieManager.getInstance()
-                cm.setAcceptCookie(true)
-                if (!cookieString.isNullOrBlank()) {
-                    for (pair in cookieString.split(";")) {
-                        val trimmed = pair.trim()
-                        if (trimmed.contains("=")) {
-                            cm.setCookie("https://www.instagram.com", "$trimmed; Path=/; Domain=.instagram.com; Secure")
-                        }
-                    }
-                    cm.flush()
-                }
+                applyWebViewCookies(cm, cookieString)
 
                 val wv = WebView(appContext).apply {
                     visibility = View.INVISIBLE
@@ -807,11 +825,13 @@ class HeadlessInstagramScraper(context: Context) {
         if (cleanUser.isBlank()) return HighlightTrayScrapeResult(emptyList(), authoritative = false)
         AppLogger.i(TAG, "WebView highlights tray intercept start: @$cleanUser")
         return profileSemaphore.withPermit {
-            withTimeoutOrNull(HIGHLIGHT_TRAY_TIMEOUT_MS) {
-                scrapeHighlightsOnce(cleanUser, cookieString)
-            } ?: run {
-                AppLogger.w(TAG, "WebView highlights tray timed out for @$cleanUser")
-                HighlightTrayScrapeResult(emptyList(), authoritative = false)
+            cookieMutex.withLock {
+                withTimeoutOrNull(HIGHLIGHT_TRAY_TIMEOUT_MS) {
+                    scrapeHighlightsOnce(cleanUser, cookieString)
+                } ?: run {
+                    AppLogger.w(TAG, "WebView highlights tray timed out for @$cleanUser")
+                    HighlightTrayScrapeResult(emptyList(), authoritative = false)
+                }
             }
         }
     }
@@ -1027,11 +1047,13 @@ class HeadlessInstagramScraper(context: Context) {
         val safeTarget = if (maxPosts <= 0) 1000 else maxPosts.coerceIn(12, 2000)
         AppLogger.i(TAG, "WebView infinite-scroll pagination start: @$cleanUser (targetMax=$safeTarget)")
         return postScrapeMutex.withLock {
-            withTimeoutOrNull(PAGINATED_TIMEOUT_MS) {
-                scrapePaginatedOnce(cleanUser, safeTarget, cookieString, scrollIntervalMs, onBatch)
-            } ?: run {
-                AppLogger.w(TAG, "WebView paginated scroll reached timeout for @$cleanUser")
-                HeadlessScrapeResult.Failed("timeout")
+            cookieMutex.withLock {
+                withTimeoutOrNull(PAGINATED_TIMEOUT_MS) {
+                    scrapePaginatedOnce(cleanUser, safeTarget, cookieString, scrollIntervalMs, onBatch)
+                } ?: run {
+                    AppLogger.w(TAG, "WebView paginated scroll reached timeout for @$cleanUser")
+                    HeadlessScrapeResult.Failed("timeout")
+                }
             }
         }
     }
@@ -1092,16 +1114,7 @@ class HeadlessInstagramScraper(context: Context) {
             if (finished.get()) return@post
             try {
                 val cm = CookieManager.getInstance()
-                cm.setAcceptCookie(true)
-                if (!cookieString.isNullOrBlank()) {
-                    for (pair in cookieString.split(";")) {
-                        val trimmed = pair.trim()
-                        if (trimmed.contains("=")) {
-                            cm.setCookie("https://www.instagram.com", "$trimmed; Path=/; Domain=.instagram.com; Secure")
-                        }
-                    }
-                    cm.flush()
-                }
+                applyWebViewCookies(cm, cookieString)
 
                 val wv = WebView(appContext).apply {
                     visibility = View.INVISIBLE
@@ -1299,9 +1312,11 @@ class HeadlessInstagramScraper(context: Context) {
         val cleanCode = shortcode.trim().substringBefore('/').substringBefore('?')
         if (cleanCode.isBlank()) return emptyList()
         return commentSemaphore.withPermit {
-            withTimeoutOrNull(COMMENTS_TIMEOUT_MS) {
-                scrapePostCommentsOnce(cleanCode, cookieString, maxComments, onBatch)
-            } ?: emptyList()
+            cookieMutex.withLock {
+                withTimeoutOrNull(COMMENTS_TIMEOUT_MS) {
+                    scrapePostCommentsOnce(cleanCode, cookieString, maxComments, onBatch)
+                } ?: emptyList()
+            }
         }
     }
 
@@ -3109,6 +3124,7 @@ class HeadlessInstagramScraper(context: Context) {
 
     suspend fun scrapeUserReposts(
         username: String,
+        cookieString: String? = null,
         limit: Int = 40,
         onItemDiscovered: ((InstagramRepostItem) -> Unit)? = null
     ): RepostScrapeResult {
@@ -3116,15 +3132,18 @@ class HeadlessInstagramScraper(context: Context) {
         if (cleanUser.isBlank()) return RepostScrapeResult(emptyList(), authoritative = false)
 
         return repostSemaphore.withPermit {
-            withTimeoutOrNull(22_000L) {
-                scrapeUserRepostsOnce(cleanUser, limit, onItemDiscovered)
-            } ?: RepostScrapeResult(emptyList(), authoritative = false)
+            cookieMutex.withLock {
+                withTimeoutOrNull(22_000L) {
+                    scrapeUserRepostsOnce(cleanUser, cookieString, limit, onItemDiscovered)
+                } ?: RepostScrapeResult(emptyList(), authoritative = false)
+            }
         }
     }
 
     @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
     private suspend fun scrapeUserRepostsOnce(
         username: String,
+        cookieString: String?,
         limit: Int,
         onItemDiscovered: ((InstagramRepostItem) -> Unit)? = null
     ): RepostScrapeResult =
@@ -3181,6 +3200,19 @@ class HeadlessInstagramScraper(context: Context) {
                     val cm = CookieManager.getInstance()
                     cm.setAcceptCookie(true)
                     cm.setAcceptThirdPartyCookies(wv, true)
+                    if (!cookieString.isNullOrBlank()) {
+                        cookieString.split(';').forEach { rawPair ->
+                            val pair = rawPair.trim()
+                            if (pair.contains('=')) {
+                                cm.setCookie("https://www.instagram.com", "$pair; Domain=.instagram.com; Path=/; Secure")
+                            }
+                        }
+                    } else {
+                        cm.setCookie("https://www.instagram.com", "sessionid=; Domain=.instagram.com; Path=/; Max-Age=0; Secure")
+                        cm.setCookie("https://www.instagram.com", "ds_user_id=; Domain=.instagram.com; Path=/; Max-Age=0; Secure")
+                        cm.setCookie("https://www.instagram.com", "rur=; Domain=.instagram.com; Path=/; Max-Age=0; Secure")
+                    }
+                    cm.flush()
 
                     wv.settings.apply {
                         javaScriptEnabled = true

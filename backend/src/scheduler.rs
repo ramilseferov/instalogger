@@ -228,6 +228,51 @@ pub fn format_notification(lang: &str, event: &str, username: &str, detail: &str
         ("fr", "highlight_vanished") => (format!("@{} a supprimé à la une {}", username, detail), "La copie archivée reste conservée localement.".to_string()),
         (_, "highlight_vanished") => (format!("@{} highlight sildi: {}", username, detail), "Silinmiş highlight nüsxəsi arxivdə qorunur.".to_string()),
 
+        ("en", "bio_change") => (format!("@{} updated bio", username), if detail.is_empty() { "Profile biography changed.".to_string() } else { detail.to_string() }),
+        ("ru", "bio_change") => (format!("@{} обновил био", username), if detail.is_empty() { "Описание профиля изменилось.".to_string() } else { detail.to_string() }),
+        ("tr", "bio_change") => (format!("@{} biyografiyi güncelledi", username), if detail.is_empty() { "Profil biyografisi değişti.".to_string() } else { detail.to_string() }),
+        ("es", "bio_change") => (format!("@{} actualizó su biografía", username), if detail.is_empty() { "La biografía del perfil cambió.".to_string() } else { detail.to_string() }),
+        ("zh", "bio_change") => (format!("@{} 更新了简介", username), if detail.is_empty() { "个人简介已更新。".to_string() } else { detail.to_string() }),
+        ("de", "bio_change") => (format!("@{} hat die Bio geändert", username), if detail.is_empty() { "Profilbeschreibung wurde aktualisiert.".to_string() } else { detail.to_string() }),
+        ("fr", "bio_change") => (format!("@{} a modifié sa bio", username), if detail.is_empty() { "La biographie du profil a changé.".to_string() } else { detail.to_string() }),
+        (_, "bio_change") => (format!("@{} biosunu yenilədi", username), if detail.is_empty() { "Profil biosu dəyişdi.".to_string() } else { detail.to_string() }),
+
+        ("en", "full_name_change") => (format!("@{} changed display name", username), if detail.is_empty() { "Profile display name updated.".to_string() } else { detail.to_string() }),
+        ("ru", "full_name_change") => (format!("@{} изменил имя", username), if detail.is_empty() { "Имя профиля обновлено.".to_string() } else { detail.to_string() }),
+        ("tr", "full_name_change") => (format!("@{} adını değiştirdi", username), if detail.is_empty() { "Profil adı güncellendi.".to_string() } else { detail.to_string() }),
+        ("es", "full_name_change") => (format!("@{} cambió su nombre", username), if detail.is_empty() { "Nombre del perfil actualizado.".to_string() } else { detail.to_string() }),
+        ("zh", "full_name_change") => (format!("@{} 更改了昵称", username), if detail.is_empty() { "个人名称已更新。".to_string() } else { detail.to_string() }),
+        ("de", "full_name_change") => (format!("@{} hat den Namen geändert", username), if detail.is_empty() { "Profilname wurde aktualisiert.".to_string() } else { detail.to_string() }),
+        ("fr", "full_name_change") => (format!("@{} a changé son nom", username), if detail.is_empty() { "Nom du profil mis à jour.".to_string() } else { detail.to_string() }),
+        (_, "full_name_change") => (format!("@{} adını dəyişdi", username), if detail.is_empty() { "Profil adı yeniləndi.".to_string() } else { detail.to_string() }),
+
+        ("en", "username_change") => (format!("@{} changed username", username), if detail.is_empty() { "Account handle was renamed.".to_string() } else { detail.to_string() }),
+        ("ru", "username_change") => (format!("@{} сменил юзернейм", username), if detail.is_empty() { "Имя пользователя изменилось.".to_string() } else { detail.to_string() }),
+        ("tr", "username_change") => (format!("@{} kullanıcı adını değiştirdi", username), if detail.is_empty() { "Hesap kullanıcı adı yenilendi.".to_string() } else { detail.to_string() }),
+        ("es", "username_change") => (format!("@{} cambió su usuario", username), if detail.is_empty() { "Se cambió el nombre de usuario.".to_string() } else { detail.to_string() }),
+        ("zh", "username_change") => (format!("@{} 更改了用户名", username), if detail.is_empty() { "账号用户名已变更。".to_string() } else { detail.to_string() }),
+        ("de", "username_change") => (format!("@{} hat den Benutzernamen geändert", username), if detail.is_empty() { "Benutzername wurde geändert.".to_string() } else { detail.to_string() }),
+        ("fr", "username_change") => (format!("@{} a changé de nom d'utilisateur", username), if detail.is_empty() { "L'identifiant du compte a changé.".to_string() } else { detail.to_string() }),
+        (_, "username_change") => (format!("@{} istifadəçi adını dəyişdi", username), if detail.is_empty() { "Hesabın istifadəçi adı dəyişdirildi.".to_string() } else { detail.to_string() }),
+
+        ("en", "following_change") => (format!("@{} following changed ({})", username, detail), "Following count update recorded.".to_string()),
+        ("ru", "following_change") => (format!("@{} подписки изменились ({})", username, detail), "Изменение числа подписок зафиксировано.".to_string()),
+        ("tr", "following_change") => (format!("@{} takip edilen sayısı değişti ({})", username, detail), "Takip edilen değişikliği kaydedildi.".to_string()),
+        ("es", "following_change") => (format!("@{} seguidos cambiaron ({})", username, detail), "Actualización de seguidos registrada.".to_string()),
+        ("zh", "following_change") => (format!("@{} 关注数变化 ({})", username, detail), "已记录关注数变化。".to_string()),
+        ("de", "following_change") => (format!("@{} Gefolgt geändert ({})", username, detail), "Änderung der gefolgten Konten erfasst.".to_string()),
+        ("fr", "following_change") => (format!("@{} abonnements modifiés ({})", username, detail), "Variation des abonnements enregistrée.".to_string()),
+        (_, "following_change") => (format!("@{} izlədikləri dəyişdi ({})", username, detail), "İzlənilən sayı dəyişikliyi qeydə alındı.".to_string()),
+
+        ("en", "post_added") => (format!("@{} shared a new post", username), if detail.is_empty() { "New post archived locally.".to_string() } else { detail.to_string() }),
+        ("ru", "post_added") => (format!("@{} опубликовал новый пост", username), if detail.is_empty() { "Новая публикация сохранена в архив.".to_string() } else { detail.to_string() }),
+        ("tr", "post_added") => (format!("@{} yeni gönderi paylaştı", username), if detail.is_empty() { "Yeni gönderi otomatik arşivlendi.".to_string() } else { detail.to_string() }),
+        ("es", "post_added") => (format!("@{} publicó un nuevo post", username), if detail.is_empty() { "Nueva publicación archivada localmente.".to_string() } else { detail.to_string() }),
+        ("zh", "post_added") => (format!("@{} 发布了新帖子", username), if detail.is_empty() { "新帖子已自动本地归档。".to_string() } else { detail.to_string() }),
+        ("de", "post_added") => (format!("@{} hat einen neuen Beitrag geteilt", username), if detail.is_empty() { "Neuer Beitrag lokal archiviert.".to_string() } else { detail.to_string() }),
+        ("fr", "post_added") => (format!("@{} a publié un nouveau post", username), if detail.is_empty() { "Nouvelle publication archivée localement.".to_string() } else { detail.to_string() }),
+        (_, "post_added") => (format!("@{} yeni paylaşım etdi", username), if detail.is_empty() { "Yeni paylaşım avtomatik arxivləşdirildi.".to_string() } else { detail.to_string() }),
+
         ("en", "post_count_change") => (format!("@{} posts changed ({})", username, detail), "Timeline post count updated.".to_string()),
         ("ru", "post_count_change") => (format!("@{} публикации изменились ({})", username, detail), "Количество публикаций обновлено.".to_string()),
         ("tr", "post_count_change") => (format!("@{} gönderi sayısı değişti ({})", username, detail), "Profil gönderi sayısı güncellendi.".to_string()),
@@ -273,7 +318,15 @@ pub fn detect_changes(old: &Target, new: &ProfileSnapshot) -> Vec<DetectedChange
         });
     }
 
-    if old.full_name != new.full_name {
+    let is_minimal_fallback = new.id.starts_with("usr_");
+
+    if !new.full_name.is_empty() && old.full_name != new.full_name {
+        changes.push(DetectedChange {
+            event_type: "full_name_change".to_string(),
+            old_value: old.full_name.clone(),
+            new_value: new.full_name.clone(),
+        });
+    } else if !is_minimal_fallback && old.full_name != new.full_name {
         changes.push(DetectedChange {
             event_type: "full_name_change".to_string(),
             old_value: old.full_name.clone(),
@@ -281,7 +334,7 @@ pub fn detect_changes(old: &Target, new: &ProfileSnapshot) -> Vec<DetectedChange
         });
     }
 
-    if old.biography != new.biography {
+    if old.biography != new.biography && !(is_minimal_fallback && new.biography.is_empty()) {
         changes.push(DetectedChange {
             event_type: "bio_change".to_string(),
             old_value: old.biography.clone(),
@@ -370,21 +423,73 @@ impl Scheduler {
         )
     }
 
+    fn is_gateway_operational_for(&self, target_policy: &str, feature: &str) -> bool {
+        let norm_policy = target_policy.trim().to_ascii_lowercase();
+        let global_mode = self
+            .db
+            .get_setting("relay_api_mode")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "fallback".to_string())
+            .trim()
+            .to_ascii_lowercase();
+        let effective_mode = match norm_policy.as_str() {
+            "off" | "disabled" => "off",
+            "fallback" => "fallback",
+            "priority" | "primary" => "priority",
+            _ => global_mode.as_str(),
+        };
+        if effective_mode == "off" {
+            return false;
+        }
+        let feat_key = format!("relay_feat_{}", feature);
+        let feat_enabled = self
+            .db
+            .get_setting(&feat_key)
+            .ok()
+            .flatten()
+            .map(|v| !v.eq_ignore_ascii_case("false") && v != "0")
+            .unwrap_or(true);
+        if !feat_enabled {
+            return false;
+        }
+        if let Ok(Some(raw_keys)) = self.db.get_setting("relay_api_keys_json") {
+            if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&raw_keys) {
+                let now_ts = Utc::now().timestamp();
+                let has_active = arr.iter().any(|slot| {
+                    let enabled = slot.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                    let exhausted = slot.get("exhausted").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let cooldown = slot.get("cooldown_until").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let key_ok = slot
+                        .get("key")
+                        .and_then(|v| v.as_str())
+                        .map(|k| !k.trim().is_empty())
+                        .unwrap_or(false);
+                    enabled && !exhausted && cooldown <= now_ts && key_ok
+                });
+                if has_active {
+                    return true;
+                }
+            }
+        }
+        self.db
+            .get_setting("relay_api_key")
+            .ok()
+            .flatten()
+            .map(|k| !k.trim().is_empty())
+            .unwrap_or(false)
+    }
+
     pub async fn check_target(&self, target: &Target) -> Result<()> {
         info!("Checking target: @{}", target.username);
 
-        let session_file = format!("sessions/session_{}.json", target.username);
-        let session_path = if std::path::Path::new(&session_file).exists() {
-            Some(session_file.as_str())
-        } else if std::path::Path::new("sessions/instagram_session.json").exists() {
-            Some("sessions/instagram_session.json")
-        } else {
-            None
-        };
+        let sess_owned = crate::api::targets::resolve_target_session_file(target);
+        let session_path = sess_owned.as_deref();
+        let gw_policy = Some(target.api_gateway_policy.as_str());
 
         let snapshot = match self
             .worker
-            .check_profile(&target.username, session_path)
+            .check_profile(&target.username, session_path, gw_policy)
             .await
         {
             Ok(s) => s,
@@ -441,7 +546,7 @@ impl Scheduler {
             target_updated.last_status_change_at = Some(Utc::now());
             let (title, body) = format_notification(&notif_lang, "account_opened", &target.username, "");
             self.notify.send_event(&target.id, &target.username, "account_opened", &title, &body, true).await?;
-            let _ = self.trigger_full_archive(&target.username, &target.id, session_path).await;
+            let _ = self.trigger_full_archive(&target.username, &target.id, session_path, gw_policy).await;
             let _ = self.sync_target_reposts(&target_updated, true).await;
             archive_triggered = true;
         } else if account_closed {
@@ -449,7 +554,7 @@ impl Scheduler {
             let (title, body) = format_notification(&notif_lang, "account_closed", &target.username, "");
             self.notify.send_event(&target.id, &target.username, "account_closed", &title, &body, false).await?;
         } else if snapshot.is_private && snapshot.followed_by_viewer {
-            let _ = self.trigger_full_archive(&target.username, &target.id, session_path).await;
+            let _ = self.trigger_full_archive(&target.username, &target.id, session_path, gw_policy).await;
             let _ = self.sync_target_reposts(&target_updated, false).await;
             archive_triggered = true;
         }
@@ -458,6 +563,33 @@ impl Scheduler {
         if has_avatar_change {
             let (title, body) = format_notification(&notif_lang, "avatar_change", &target.username, "");
             let _ = self.notify.send_event(&target.id, &target.username, "avatar_change", &title, &body, false).await;
+        }
+
+        if let Some(bc) = changes.iter().find(|c| c.event_type == "bio_change") {
+            let snippet: String = bc.new_value.replace('\n', " ").chars().take(120).collect();
+            let (title, body) = format_notification(&notif_lang, "bio_change", &target.username, snippet.trim());
+            let _ = self.notify.send_event(&target.id, &target.username, "bio_change", &title, &body, false).await;
+        }
+
+        if let Some(nc) = changes.iter().find(|c| c.event_type == "full_name_change") {
+            let detail = format!("{} → {}", nc.old_value, nc.new_value);
+            let (title, body) = format_notification(&notif_lang, "full_name_change", &target.username, &detail);
+            let _ = self.notify.send_event(&target.id, &target.username, "full_name_change", &title, &body, false).await;
+        }
+
+        if let Some(uc) = changes.iter().find(|c| c.event_type == "username_change") {
+            let detail = format!("@{} → @{}", uc.old_value, uc.new_value);
+            let (title, body) = format_notification(&notif_lang, "username_change", &target.username, &detail);
+            let _ = self.notify.send_event(&target.id, &target.username, "username_change", &title, &body, true).await;
+        }
+
+        if let Some(fgc) = changes.iter().find(|c| c.event_type == "following_change") {
+            let old_n = fgc.old_value.parse::<i64>().unwrap_or(0);
+            let new_n = fgc.new_value.parse::<i64>().unwrap_or(0);
+            let diff = new_n - old_n;
+            let detail = if diff > 0 { format!("+{}", diff) } else { diff.to_string() };
+            let (title, body) = format_notification(&notif_lang, "following_change", &target.username, &detail);
+            let _ = self.notify.send_event(&target.id, &target.username, "following_change", &title, &body, false).await;
         }
 
         if let Some(fc) = changes.iter().find(|c| c.event_type == "followers_change") {
@@ -505,9 +637,14 @@ impl Scheduler {
             let _ = self.notify.send_event(&target.id, &target.username, "post_count_change", &title, &body, false).await;
         }
 
+        let is_minimal_fallback = snapshot.id.starts_with("usr_");
         target_updated.username = snapshot.username;
-        target_updated.full_name = snapshot.full_name;
-        target_updated.biography = snapshot.biography;
+        if !snapshot.full_name.is_empty() || !is_minimal_fallback {
+            target_updated.full_name = snapshot.full_name;
+        }
+        if !snapshot.biography.is_empty() || !is_minimal_fallback {
+            target_updated.biography = snapshot.biography;
+        }
         target_updated.is_private = snapshot.is_private;
         target_updated.followed_by_viewer = snapshot.followed_by_viewer;
         target_updated.media_count = if snapshot.media_count > 0 { snapshot.media_count } else { target_updated.media_count };
@@ -564,15 +701,17 @@ impl Scheduler {
             if needs_backfill {
                 let _ = self.db.set_setting(&story_sync_key, &now_ts.to_string());
                 let _ = self
-                    .trigger_full_archive(&target_updated.username, &target_updated.id, session_path)
+                    .trigger_full_archive(&target_updated.username, &target_updated.id, session_path, gw_policy)
                     .await;
             }
             // Metadata-only periodic repost indexing (throttled internally to 30m)
             let _ = self.sync_target_reposts(&target_updated, false).await;
         }
 
-        // Sync followers & following lists when session is present and either counts shifted or archive is empty
-        if session_path.is_some() && (!target_updated.is_private || target_updated.followed_by_viewer) {
+        // Sync followers & following lists when session OR gateway audience is operational
+        let can_sync_audience = session_path.is_some()
+            || self.is_gateway_operational_for(&target_updated.api_gateway_policy, "audience");
+        if can_sync_audience && (!target_updated.is_private || target_updated.followed_by_viewer) {
             let local_followers = self
                 .db
                 .list_relationships(&target_updated.id, "followers")
@@ -589,7 +728,7 @@ impl Scheduler {
                 || (target_updated.following_count > 0 && local_following == 0)
             {
                 let _ = self
-                    .sync_relationships(&target_updated.id, &target_updated.username, session_path)
+                    .sync_relationships(&target_updated.id, &target_updated.username, session_path, gw_policy)
                     .await;
             }
         }
@@ -668,10 +807,11 @@ impl Scheduler {
         target_id: &str,
         username: &str,
         session_path: Option<&str>,
+        gateway_policy: Option<&str>,
     ) -> Result<(usize, usize)> {
         let res = self
             .worker
-            .fetch_relationships(username, Some(target_id), session_path, 500)
+            .fetch_relationships(username, Some(target_id), session_path, 500, gateway_policy)
             .await?;
 
         let guard_enabled = self
@@ -763,6 +903,7 @@ impl Scheduler {
         username: &str,
         target_id: &str,
         session_path: Option<&str>,
+        gateway_policy: Option<&str>,
     ) -> Result<()> {
         info!("Initiating Full Archive for @{} ({})", username, target_id);
         self.downloads.mark_archiving(target_id, true);
@@ -785,7 +926,7 @@ impl Scheduler {
 
         let blitz = match self
             .worker
-            .archive_blitz(username, &out_dir, session_path, max_posts_limit)
+            .archive_blitz(username, &out_dir, session_path, max_posts_limit, gateway_policy)
             .await
         {
             Ok(b) => b,
@@ -923,6 +1064,60 @@ impl Scheduler {
             let existing_ids: std::collections::HashSet<String> =
                 existing_media.iter().map(|m| m.id.clone()).collect();
             let had_baseline = !existing_media.is_empty();
+            let had_post_baseline = existing_media
+                .iter()
+                .any(|m| m.media_type == "post" || m.media_type == "reel");
+
+            // 0. Newly added posts / reels
+            let new_posts: Vec<&crate::worker::BlitzItem> = blitz
+                .items
+                .iter()
+                .filter(|x| (x.media_type == "post" || x.media_type == "reel") && !existing_ids.contains(&x.id))
+                .collect();
+            if had_post_baseline && !new_posts.is_empty() {
+                if new_posts.len() <= 5 {
+                    for post in &new_posts {
+                        let snippet: String = post.caption.replace('\n', " ").chars().take(90).collect();
+                        let detail = if snippet.trim().is_empty() {
+                            format!("/p/{}", post.shortcode)
+                        } else {
+                            format!("/p/{} — {}", post.shortcode, snippet.trim())
+                        };
+                        let _ = self.db.log_change(target_id, "post_added", "", &detail);
+                        let (title, body) = format_notification(&notif_lang, "post_added", username, &detail);
+                        let _ = self
+                            .notify
+                            .send_event(target_id, username, "post_added", &title, &body, false)
+                            .await;
+                        let msg = serde_json::json!({
+                            "type": "change_detected",
+                            "target_id": target_id,
+                            "username": username,
+                            "event": "post_added",
+                            "old": "",
+                            "new": detail
+                        });
+                        let _ = self.events_tx.send(msg.to_string());
+                    }
+                } else {
+                    let detail = format!("+{} posts", new_posts.len());
+                    let _ = self.db.log_change(target_id, "post_added", "", &detail);
+                    let (title, body) = format_notification(&notif_lang, "post_added", username, &detail);
+                    let _ = self
+                        .notify
+                        .send_event(target_id, username, "post_added", &title, &body, false)
+                        .await;
+                    let msg = serde_json::json!({
+                        "type": "change_detected",
+                        "target_id": target_id,
+                        "username": username,
+                        "event": "post_added",
+                        "old": "",
+                        "new": detail
+                    });
+                    let _ = self.events_tx.send(msg.to_string());
+                }
+            }
 
             // 1. Newly added active stories
             let new_stories: Vec<&crate::worker::BlitzItem> = blitz
@@ -1166,15 +1361,17 @@ impl Scheduler {
             }
         }
 
-        let session_path = if std::path::Path::new("sessions/instagram_session.json").exists() {
-            Some("sessions/instagram_session.json")
-        } else {
-            None
-        };
+        let sess_owned = crate::api::targets::resolve_target_session_file(target);
+        let session_path = sess_owned.as_deref();
 
         let fetched = self
             .worker
-            .fetch_reposts(&target.username, session_path, 60)
+            .fetch_reposts(
+                &target.username,
+                session_path,
+                60,
+                Some(target.api_gateway_policy.as_str()),
+            )
             .await?;
 
         if fetched.is_private || fetched.status != "ok" {

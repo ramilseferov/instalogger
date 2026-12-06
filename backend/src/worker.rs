@@ -214,8 +214,18 @@ impl WorkerBridge {
     }
 
     fn python_cmd(&self) -> Command {
+        self.python_cmd_with_policy(None)
+    }
+
+    fn python_cmd_with_policy(&self, gateway_policy: Option<&str>) -> Command {
         let mut cmd = Command::new(&self.python_bin);
         cmd.env("INSTALOGGER_ARCHIVES_DIR", crate::vault::archives_root());
+        if let Some(policy) = gateway_policy {
+            let clean = policy.trim();
+            if !clean.is_empty() {
+                cmd.env("INSTALOGGER_TARGET_GATEWAY_POLICY", clean);
+            }
+        }
         cmd
     }
 
@@ -252,8 +262,9 @@ impl WorkerBridge {
         &self,
         target: &str,
         session_path: Option<&str>,
+        gateway_policy: Option<&str>,
     ) -> Result<ProfileSnapshot> {
-        let mut cmd = self.python_cmd();
+        let mut cmd = self.python_cmd_with_policy(gateway_policy);
         cmd.arg(&self.script_path)
             .arg("check_profile")
             .arg("--target")
@@ -301,8 +312,9 @@ impl WorkerBridge {
         output_dir: &str,
         session_path: Option<&str>,
         limit: i64,
+        gateway_policy: Option<&str>,
     ) -> Result<BlitzResult> {
-        let mut cmd = self.python_cmd();
+        let mut cmd = self.python_cmd_with_policy(gateway_policy);
         cmd.arg(&self.script_path)
             .arg("archive_blitz")
             .arg("--target")
@@ -444,8 +456,9 @@ impl WorkerBridge {
         target_id: Option<&str>,
         session_path: Option<&str>,
         limit: usize,
+        gateway_policy: Option<&str>,
     ) -> Result<RelationshipsResult> {
-        let mut cmd = self.python_cmd();
+        let mut cmd = self.python_cmd_with_policy(gateway_policy);
         cmd.arg(&self.script_path)
             .arg("fetch_relationships")
             .arg("--target")
@@ -484,8 +497,9 @@ impl WorkerBridge {
         shortcode: &str,
         session_path: Option<&str>,
         limit: usize,
+        gateway_policy: Option<&str>,
     ) -> Result<FetchCommentsResult> {
-        let mut cmd = self.python_cmd();
+        let mut cmd = self.python_cmd_with_policy(gateway_policy);
         cmd.arg(&self.script_path)
             .arg("fetch_comments")
             .arg("--shortcode")
@@ -544,9 +558,10 @@ impl WorkerBridge {
         shortcode: &str,
         session_path: Option<&str>,
         limit: usize,
+        gateway_policy: Option<&str>,
     ) -> Result<Vec<FetchedComment>> {
         Ok(self
-            .fetch_comments_detailed(shortcode, session_path, limit)
+            .fetch_comments_detailed(shortcode, session_path, limit, gateway_policy)
             .await?
             .comments)
     }
@@ -556,8 +571,9 @@ impl WorkerBridge {
         target: &str,
         session_path: Option<&str>,
         limit: usize,
+        gateway_policy: Option<&str>,
     ) -> Result<FetchRepostsResult> {
-        let mut cmd = self.python_cmd();
+        let mut cmd = self.python_cmd_with_policy(gateway_policy);
         cmd.arg(&self.script_path)
             .arg("fetch_reposts")
             .arg("--target")
@@ -592,8 +608,9 @@ impl WorkerBridge {
         cache_dir: &str,
         should_cache: bool,
         quality: &str,
+        gateway_policy: Option<&str>,
     ) -> Result<ResolveRepostMediaResult> {
-        let mut cmd = self.python_cmd();
+        let mut cmd = self.python_cmd_with_policy(gateway_policy);
         cmd.arg(&self.script_path)
             .arg("resolve_repost_media")
             .arg("--shortcode")
@@ -626,12 +643,19 @@ impl WorkerBridge {
         Ok(parsed)
     }
 
-    pub async fn test_relay_gateway(&self, probe: &str) -> Result<RelayGatewayTestResult> {
+    pub async fn test_relay_gateway(
+        &self,
+        probe: &str,
+        key_id: Option<&str>,
+    ) -> Result<RelayGatewayTestResult> {
         let mut cmd = self.python_cmd();
         cmd.arg(&self.script_path)
             .arg("test_relay_gateway")
             .arg("--probe")
             .arg(probe);
+        if let Some(kid) = key_id {
+            cmd.arg("--key-id").arg(kid);
+        }
         let output = cmd.output().await?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);

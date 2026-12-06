@@ -124,19 +124,25 @@ fun FollowerAuditBottomSheet(
     }
 
     suspend fun loadListsFromDisk() {
+        val safeTargetSegment = targetUsername.trim().trimStart('@').replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .takeIf { it.isNotBlank() && it != "." && it != ".." }
         // 1. Read followers.json safely (never throw uncaught FileNotFoundException / EACCES)
         val followersJson = runCatching {
             ArchiveDirectoryManager.getUserArchiveJson(context, targetUsername, "followers.json")
-                ?: File("/storage/emulated/0/instalogger/archives/$targetUsername/followers.json")
-                    .takeIf { it.exists() && it.canRead() }?.readText()
+                ?: safeTargetSegment?.let { seg ->
+                    File("/storage/emulated/0/instalogger/archives/$seg/followers.json")
+                        .takeIf { it.exists() && it.canRead() }?.readText()
+                }
         }.getOrNull()
         val parsedFollowers = parseUserListSafe(followersJson)
 
         // 2. Read following.json safely
         val followingJson = runCatching {
             ArchiveDirectoryManager.getUserArchiveJson(context, targetUsername, "following.json")
-                ?: File("/storage/emulated/0/instalogger/archives/$targetUsername/following.json")
-                    .takeIf { it.exists() && it.canRead() }?.readText()
+                ?: safeTargetSegment?.let { seg ->
+                    File("/storage/emulated/0/instalogger/archives/$seg/following.json")
+                        .takeIf { it.exists() && it.canRead() }?.readText()
+                }
         }.getOrNull()
         val parsedFollowing = parseUserListSafe(followingJson)
 
@@ -165,11 +171,13 @@ fun FollowerAuditBottomSheet(
 
     LaunchedEffect(targetUsername) {
         isLoadingLists = true
-        withContext(Dispatchers.IO) {
+        val canFetchAudience = withContext(Dispatchers.IO) {
             loadListsFromDisk()
+            val target = app.database.targetDao().getTarget(targetUsername)
+            val allowSession = target?.resolvedSessionPolicy() != com.instalogger.app.data.local.TargetSessionPolicy.NO_SESSION
+            (allowSession && app.sessionManager.hasSession()) ||
+                app.relayGatewayManager.isOperational(com.instalogger.app.engine.gateway.GatewayFeature.AUDIENCE)
         }
-        val canFetchAudience = app.sessionManager.hasSession() ||
-            app.relayGatewayManager.isOperational(com.instalogger.app.engine.gateway.GatewayFeature.AUDIENCE)
         if (followersList.isEmpty() && followingList.isEmpty() && canFetchAudience) {
             triggerLiveFollowerFetch()
         }
@@ -743,11 +751,19 @@ private fun FollowerAuditItemCard(
                     modifier = Modifier.size(52.dp),
                     contentAlignment = Alignment.BottomEnd
                 ) {
-                    val localFile = audit.localAvatarPath?.let { File(it) }
-                    val avatarModel: Any? = when {
-                        localFile != null && localFile.exists() && localFile.length() > 0L -> localFile
-                        !audit.profilePicUrl.isNullOrBlank() -> audit.profilePicUrl
-                        else -> null
+                    val avatarModel by produceState<Any?>(
+                        initialValue = audit.profilePicUrl?.takeIf { it.isNotBlank() },
+                        key1 = audit.localAvatarPath,
+                        key2 = audit.profilePicUrl
+                    ) {
+                        value = withContext(Dispatchers.IO) {
+                            val localFile = audit.localAvatarPath?.let { File(it) }
+                            when {
+                                localFile != null && localFile.exists() && localFile.length() > 0L -> localFile
+                                !audit.profilePicUrl.isNullOrBlank() -> audit.profilePicUrl
+                                else -> null
+                            }
+                        }
                     }
 
                     if (avatarModel != null) {

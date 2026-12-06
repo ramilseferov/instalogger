@@ -24,6 +24,7 @@ interface FollowersModalProps {
   username: string;
   initialTab?: 'followers' | 'following' | 'changes';
   hasSession?: boolean;
+  hasGatewayAudience?: boolean;
   onOpenSettings?: () => void;
   onClose: () => void;
 }
@@ -36,6 +37,7 @@ export const FollowersModal: React.FC<FollowersModalProps> = ({
   username,
   initialTab = 'followers',
   hasSession = true,
+  hasGatewayAudience = false,
   onOpenSettings,
   onClose,
 }) => {
@@ -192,7 +194,7 @@ export const FollowersModal: React.FC<FollowersModalProps> = ({
             ]}
           />
 
-          {!hasSession && (
+          {!hasSession && !hasGatewayAudience && (
             <div className="rounded-xl p-3 bg-amber-500/10 border border-amber-500/25 flex items-center justify-between gap-3 text-xs text-amber-800 dark:text-amber-300">
               <span>{t.relationships_session_required}</span>
               {onOpenSettings && (
@@ -341,7 +343,7 @@ export const FollowersModal: React.FC<FollowersModalProps> = ({
                       )}
                     </button>
                     <a
-                      href={`https://www.instagram.com/${u.username}/`}
+                      href={`https://www.instagram.com/${encodeURIComponent(u.username)}/`}
                       target="_blank"
                       rel="noreferrer"
                       className="w-8 h-8 rounded-lg hover:bg-[var(--bg-surface)] text-[#0C7FF2] dark:text-[#58A6FF] flex items-center justify-center"
@@ -371,7 +373,7 @@ export const FollowersModal: React.FC<FollowersModalProps> = ({
                   </div>
                 </div>
                 <a
-                  href={`https://www.instagram.com/${a.username}/`}
+                  href={`https://www.instagram.com/${encodeURIComponent(a.username)}/`}
                   target="_blank"
                   rel="noreferrer"
                   className="w-8 h-8 rounded-lg hover:bg-[var(--bg-surface)] text-[#0C7FF2] dark:text-[#58A6FF] flex items-center justify-center shrink-0"

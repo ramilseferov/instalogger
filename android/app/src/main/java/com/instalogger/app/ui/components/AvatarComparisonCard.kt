@@ -29,6 +29,8 @@ import com.instalogger.app.ui.theme.ShapeTokens
 import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.ui.theme.StatusRed
 import com.instalogger.app.util.LanguageManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
@@ -193,8 +195,12 @@ private fun AvatarThumbnail(
     borderColor: Color,
     onClick: () -> Unit
 ) {
-    val file = path?.let { File(it) }
-    val exists = file != null && file.exists()
+    val existingFile by produceState<File?>(initialValue = null, path) {
+        value = withContext(Dispatchers.IO) {
+            path?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+        }
+    }
+    val exists = existingFile != null
 
     Box(
         modifier = Modifier
@@ -204,9 +210,9 @@ private fun AvatarThumbnail(
             .bouncyClickable(enabled = exists, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        if (exists) {
+        if (existingFile != null) {
             AsyncImage(
-                model = file,
+                model = existingFile,
                 contentDescription = null,
                 modifier = Modifier
                     .fillMaxSize()

@@ -252,11 +252,17 @@ export const api = {
     return data.gateway;
   },
 
-  async testGateway(probeUsername?: string): Promise<{ result: RelayGatewayTestResult; gateway: RelayGatewayConfig }> {
+  async testGateway(
+    probeUsername?: string,
+    keyId?: string
+  ): Promise<{ result: RelayGatewayTestResult; gateway: RelayGatewayConfig }> {
+    const payload: Record<string, string> = {};
+    if (probeUsername) payload.probe_username = probeUsername;
+    if (keyId) payload.key_id = keyId;
     const res = await fetch(`${BASE_URL}/gateway/test`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(probeUsername ? { probe_username: probeUsername } : {}),
+      body: JSON.stringify(payload),
     });
     const data = await parseJsonOrThrow(res);
     return { result: data.result, gateway: data.gateway };
@@ -338,6 +344,21 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ check_interval_seconds }),
+    });
+    await parseJsonOrThrow(res);
+  },
+
+  async setTargetPolicies(
+    id: string,
+    payload: {
+      session_policy?: 'auto' | 'use_session' | 'no_session';
+      api_gateway_policy?: 'global' | 'fallback' | 'priority' | 'off';
+    }
+  ): Promise<void> {
+    const res = await fetch(`${BASE_URL}/targets/${encodeURIComponent(id)}/policies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
     });
     await parseJsonOrThrow(res);
   },

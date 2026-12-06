@@ -138,6 +138,35 @@ class VaultStorageManager private constructor(context: Context) {
         return cipher.doFinal(encryptedData, ciphertextOffset, ciphertextSize)
     }
 
+    private fun resolveSafeVaultDir(targetUsername: String, category: String): File {
+        val safeUser = sanitizeSegment(targetUsername, "unknown")
+        val safeCategory = sanitizeSegment(category, "media")
+        val dir = File(File(vaultRoot, safeUser), safeCategory)
+        ensureWithinVault(dir)
+        return dir.apply {
+            mkdirs()
+            ensureNoMedia(this)
+        }
+    }
+
+    private fun resolveSafeVaultFile(dir: File, filename: String): File {
+        val safeName = sanitizeSegment(filename, "item.enc")
+        val encName = if (safeName.endsWith(".enc")) safeName else "$safeName.enc"
+        val destFile = File(dir, encName)
+        ensureWithinVault(destFile)
+        return destFile
+    }
+
+    private fun ensureWithinVault(file: File) {
+        val rootCanonical = vaultRoot.canonicalFile
+        val targetCanonical = file.canonicalFile
+        val rootPath = rootCanonical.path
+        val targetPath = targetCanonical.path
+        if (targetPath != rootPath && !targetPath.startsWith(rootPath + File.separator)) {
+            throw SecurityException("Path traversal blocked outside vault root")
+        }
+    }
+
     // Memory-safe chunked VLT2 streaming file encryption (512 KB frames).
     fun saveEncryptedFile(
         targetUsername: String,
@@ -145,13 +174,9 @@ class VaultStorageManager private constructor(context: Context) {
         filename: String,
         sourceFile: File
     ): File {
-        val userDir = File(vaultRoot, "$targetUsername/$category").apply {
-            mkdirs()
-            ensureNoMedia(this)
-        }
-        val encName = if (filename.endsWith(".enc")) filename else "$filename.enc"
-        val destFile = File(userDir, encName)
-        val tmpFile = File(userDir, "$encName.tmp_${System.nanoTime()}")
+        val userDir = resolveSafeVaultDir(targetUsername, category)
+        val destFile = resolveSafeVaultFile(userDir, filename)
+        val tmpFile = File(userDir, "${destFile.name}.tmp_${System.nanoTime()}")
 
         try {
             val secretKey = getSecretKey()
@@ -194,16 +219,11 @@ class VaultStorageManager private constructor(context: Context) {
         filename: String,
         plaintextBytes: ByteArray
     ): File {
-        val userDir = File(vaultRoot, "$targetUsername/$category").apply {
-            mkdirs()
-            ensureNoMedia(this)
-        }
-
-        val encName = if (filename.endsWith(".enc")) filename else "$filename.enc"
-        val destFile = File(userDir, encName)
+        val userDir = resolveSafeVaultDir(targetUsername, category)
+        val destFile = resolveSafeVaultFile(userDir, filename)
 
         if (plaintextBytes.size > STREAM_CHUNK_BYTES) {
-            val tmpFile = File(userDir, "$encName.tmp_${System.nanoTime()}")
+            val tmpFile = File(userDir, "${destFile.name}.tmp_${System.nanoTime()}")
             try {
                 val secretKey = getSecretKey()
                 DataOutputStream(BufferedOutputStream(FileOutputStream(tmpFile), 64 * 1024)).use { dos ->
@@ -306,14 +326,24 @@ class VaultStorageManager private constructor(context: Context) {
     }
 
     fun getVaultAvatarFile(username: String): File? {
-        val f = File(vaultRoot, "$username/profile/avatar_current.jpg.enc")
-        return if (f.exists() && f.length() > 0L) f else null
+        return runCatching {
+            val safeUser = sanitizeSegment(username, "").takeIf { it.isNotBlank() } ?: return null
+            val f = File(File(File(vaultRoot, safeUser), "profile"), "avatar_current.jpg.enc")
+            ensureWithinVault(f)
+            if (f.exists() && f.length() > 0L) f else null
+        }.getOrNull()
     }
 
     fun getVaultMediaFile(username: String, category: String, filename: String): File? {
-        val encName = if (filename.endsWith(".enc")) filename else "$filename.enc"
-        val f = File(vaultRoot, "$username/$category/$encName")
-        return if (f.exists() && f.length() > 0L) f else null
+        return runCatching {
+            val safeUser = sanitizeSegment(username, "").takeIf { it.isNotBlank() } ?: return null
+            val safeCat = sanitizeSegment(category, "").takeIf { it.isNotBlank() } ?: return null
+            val safeName = sanitizeSegment(filename, "").takeIf { it.isNotBlank() } ?: return null
+            val encName = if (safeName.endsWith(".enc")) safeName else "$safeName.enc"
+            val f = File(File(File(vaultRoot, safeUser), safeCat), encName)
+            ensureWithinVault(f)
+            if (f.exists() && f.length() > 0L) f else null
+        }.getOrNull()
     }
 
     fun readEncryptedFile(file: File): ByteArray? {
@@ -399,6 +429,16 @@ class VaultStorageManager private constructor(context: Context) {
 
         @Volatile
         private var INSTANCE: VaultStorageManager? = null
+
+        fun sanitizeSegment(raw: String, fallback: String): String {
+            val cleaned = raw.trim()
+                .replace('/', '_')
+                .replace('\\', '_')
+                .replace("..", "_")
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .trim('.')
+            return if (cleaned.isBlank() || cleaned == "." || cleaned == "..") fallback else cleaned.take(128)
+        }
 
         fun getInstance(context: Context): VaultStorageManager {
             return INSTANCE ?: synchronized(this) {

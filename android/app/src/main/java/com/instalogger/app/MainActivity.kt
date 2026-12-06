@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
@@ -59,6 +60,7 @@ import com.instalogger.app.ui.screens.*
 import com.instalogger.app.ui.theme.InstaLoggerTheme
 import com.instalogger.app.util.AppDisguiseManager
 import com.instalogger.app.util.LanguageManager
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -78,12 +80,34 @@ sealed class Screen(val route: String, @StringRes val titleRes: Int, val icon: I
 
 class MainActivity : FragmentActivity() {
 
+    private val pendingNotificationDeepLink = MutableStateFlow<Pair<String, Int>?>(null)
+
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         if (isGranted) {
             startLoggerService()
         }
+    }
+
+    private fun extractNotificationDeepLink(sourceIntent: Intent?) {
+        val rawUser = sourceIntent?.getStringExtra(EXTRA_TARGET_USERNAME)?.trim()?.trimStart('@')
+        if (rawUser.isNullOrBlank()) return
+        val eventType = sourceIntent.getStringExtra(EXTRA_EVENT_TYPE)?.lowercase().orEmpty()
+        val tab = when {
+            eventType.startsWith("repost_") -> 1
+            eventType in setOf(
+                "bio_change", "name_change", "avatar_change", "privacy_change",
+                "follower_count_change", "following_count_change", "followers_change",
+                "following_change", "follower_pool_flush", "following_pool_flush",
+                "follower_spike", "follower_gained", "follower_lost",
+                "following_gained", "following_lost"
+            ) -> 2
+            else -> 0
+        }
+        pendingNotificationDeepLink.value = rawUser to tab
+        sourceIntent.removeExtra(EXTRA_TARGET_USERNAME)
+        sourceIntent.removeExtra(EXTRA_EVENT_TYPE)
     }
 
     override fun attachBaseContext(newBase: android.content.Context) {
@@ -122,10 +146,12 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         requestHighestRefreshRate()
         LanguageManager.init(this)
+        extractNotificationDeepLink(intent)
         val app = application as InstaLoggerApp
 
         // Sync Recents screen label & icon with active disguise preset / custom name
@@ -192,7 +218,7 @@ class MainActivity : FragmentActivity() {
             val startupState by app.startupProgress.collectAsStateWithLifecycle()
             val isCalculatorVaultLocked by app.appLockManager.isCalculatorVaultLocked.collectAsStateWithLifecycle()
             val isAppLocked by app.appLockManager.isAppLocked.collectAsStateWithLifecycle()
-            val isLockConfigured = remember(isAppLocked) { app.appLockManager.isLockConfigured() }
+            val isLockConfigured = app.appLockManager.isLockConfigured()
 
             val baseConfiguration = LocalConfiguration.current
             val localizedConfiguration = remember(currentLanguage, baseConfiguration) {
@@ -264,6 +290,16 @@ class MainActivity : FragmentActivity() {
                                 if (isSettingsTransitionActive) {
                                     kotlinx.coroutines.delay(600)
                                     LanguageManager.resetTransition()
+                                    app.settingsManager.resetThemeTransition()
+                                }
+                            }
+
+                            val deepLink by pendingNotificationDeepLink.collectAsStateWithLifecycle()
+                            LaunchedEffect(deepLink) {
+                                val target = deepLink ?: return@LaunchedEffect
+                                pendingNotificationDeepLink.value = null
+                                navController.navigate(Screen.TargetDetail.createRoute(target.first, target.second)) {
+                                    launchSingleTop = true
                                 }
                             }
 
@@ -409,6 +445,7 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        extractNotificationDeepLink(intent)
         if (intent.getBooleanExtra(EXTRA_OPEN_UPDATE_SHEET, false)) {
             (application as? InstaLoggerApp)?.updateManager?.let { um ->
                 um.openSheet()
@@ -437,6 +474,8 @@ class MainActivity : FragmentActivity() {
 
     companion object {
         const val EXTRA_OPEN_UPDATE_SHEET = "extra_open_update_sheet"
+        const val EXTRA_TARGET_USERNAME = "extra_target_username"
+        const val EXTRA_EVENT_TYPE = "extra_event_type"
     }
 
     private fun startLoggerService() {

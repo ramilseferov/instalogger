@@ -104,7 +104,7 @@ pub async fn get_settings(State(state): State<Arc<AppState>>) -> impl IntoRespon
         .map(|s| s.success())
         .unwrap_or(false);
 
-    let session_exists = std::path::Path::new("sessions/instagram_session.json").exists();
+    let session_exists = has_valid_session_cookie_file("sessions/instagram_session.json");
 
     (
         StatusCode::OK,
@@ -180,7 +180,20 @@ pub async fn update_settings(
     } else if let Some(cookie) = payload.session_cookie {
         if !cookie.trim().is_empty() {
             let _ = std::fs::create_dir_all("sessions");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions("sessions", std::fs::Permissions::from_mode(0o700));
+            }
             let _ = std::fs::write("sessions/instagram_session.json", cookie.trim());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(
+                    "sessions/instagram_session.json",
+                    std::fs::Permissions::from_mode(0o600),
+                );
+            }
             crate::api::dev_logs::push_dev_log("I", "Session", "Instagram session cookie updated");
         }
     }
@@ -305,4 +318,58 @@ pub async fn export_session_cookie() -> impl IntoResponse {
             })),
         ),
     }
+}
+
+fn is_valid_session_id_value(raw: &str) -> bool {
+    let v = raw.trim().trim_matches('"').trim_matches('\'');
+    if v.len() < 8 {
+        return false;
+    }
+    !matches!(
+        v.to_ascii_lowercase().as_str(),
+        "deleted" | "null" | "none" | "undefined"
+    )
+}
+
+pub fn has_valid_session_cookie_file(path: &str) -> bool {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        if let Some(obj) = val.as_object() {
+            if let Some(sid) = obj.get("sessionid").and_then(|v| v.as_str()) {
+                return is_valid_session_id_value(sid);
+            }
+            if let Some(cookies_arr) = obj.get("cookies").and_then(|v| v.as_array()) {
+                for item in cookies_arr {
+                    if item.get("name").and_then(|v| v.as_str()) == Some("sessionid") {
+                        if let Some(sv) = item.get("value").and_then(|v| v.as_str()) {
+                            return is_valid_session_id_value(sv);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(arr) = val.as_array() {
+            for item in arr {
+                if item.get("name").and_then(|v| v.as_str()) == Some("sessionid") {
+                    if let Some(sv) = item.get("value").and_then(|v| v.as_str()) {
+                        return is_valid_session_id_value(sv);
+                    }
+                }
+            }
+        }
+    }
+    for part in trimmed.split(';') {
+        if let Some((k, v)) = part.split_once('=') {
+            if k.trim().eq_ignore_ascii_case("sessionid") {
+                return is_valid_session_id_value(v);
+            }
+        }
+    }
+    false
 }

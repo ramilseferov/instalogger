@@ -88,6 +88,7 @@ import coil.request.ImageRequest
 import coil.size.Size
 import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
+import com.instalogger.app.data.local.TargetSessionPolicy
 import com.instalogger.app.ui.animation.bouncyClickable
 import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.ShapeTokens
@@ -117,12 +118,10 @@ fun ImagePreviewDialog(
     val haptic = LocalHapticFeedback.current
 
     var activeLocalFile by remember(imagePath) {
-        val f = File(imagePath)
-        mutableStateOf(if (!imagePath.startsWith("http") && f.exists() && f.length() > 0L) f else null)
+        mutableStateOf<File?>(null)
     }
     var activeModel by remember(imagePath) {
-        val f = File(imagePath)
-        mutableStateOf<Any>(if (!imagePath.startsWith("http") && f.exists() && f.length() > 0L) f else imagePath)
+        mutableStateOf<Any>(if (imagePath.startsWith("http")) imagePath else File(imagePath))
     }
     var imageWidth by remember(imagePath) { mutableIntStateOf(0) }
     var imageHeight by remember(imagePath) { mutableIntStateOf(0) }
@@ -151,21 +150,37 @@ fun ImagePreviewDialog(
     // Measure local image resolution and upgrade to true 1080x1080 HD if currently low-res (< 640px)
     LaunchedEffect(imagePath, username, remoteHdUrl, userId) {
         withContext(Dispatchers.IO) {
-            val localFile = activeLocalFile
-            if (localFile != null && localFile.exists()) {
+            val resolvedFile = if (!imagePath.startsWith("http")) {
+                File(imagePath).takeIf { it.exists() && it.length() > 0L }
+            } else {
+                null
+            }
+            if (resolvedFile != null) {
                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(localFile.absolutePath, opts)
-                if (opts.outWidth > 0 && opts.outHeight > 0) {
-                    imageWidth = opts.outWidth
-                    imageHeight = opts.outHeight
+                BitmapFactory.decodeFile(resolvedFile.absolutePath, opts)
+                withContext(Dispatchers.Main) {
+                    activeLocalFile = resolvedFile
+                    activeModel = resolvedFile
+                    if (opts.outWidth > 0 && opts.outHeight > 0) {
+                        imageWidth = opts.outWidth
+                        imageHeight = opts.outHeight
+                    }
                 }
             }
 
-            val needsHdUpgrade = (imageWidth in 1..639 || imageWidth == 0) && (!username.isNullOrBlank() || !remoteHdUrl.isNullOrBlank())
+            val currentWidth = withContext(Dispatchers.Main) { imageWidth }
+            val needsHdUpgrade = (currentWidth in 1..639 || currentWidth == 0) && (!username.isNullOrBlank() || !remoteHdUrl.isNullOrBlank())
             if (needsHdUpgrade) {
                 withContext(Dispatchers.Main) { isUpgradingHd = true }
                 try {
-                    val cookie = app.sessionManager.getCookieString().takeIf { it.isNotBlank() }
+                    val targetPolicy = username?.takeIf { it.isNotBlank() }?.let {
+                        app.database.targetDao().getTarget(it)?.resolvedSessionPolicy()
+                    }
+                    val cookie = if (targetPolicy == TargetSessionPolicy.NO_SESSION) {
+                        null
+                    } else {
+                        app.sessionManager.getCookieString().takeIf { it.isNotBlank() }
+                    }
                     val bestUrl = if (!username.isNullOrBlank()) {
                         app.instagramEngine.fetchBestHdAvatarUrl(username, userId, cookie) ?: remoteHdUrl
                     } else {

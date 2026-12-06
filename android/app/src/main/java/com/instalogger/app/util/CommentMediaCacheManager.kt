@@ -265,7 +265,8 @@ class CommentMediaCacheManager(
             }
         }
 
-        // 2. Fallback: fetch once from cloud
+        // 2. Fallback: fetch once from cloud (strict HTTPS + allowed media host validation + 20 MB cap)
+        if (!isAllowedCommentMediaUrl(remoteUrl)) return@withContext null
         runCatching {
             val req = Request.Builder()
                 .url(remoteUrl)
@@ -274,10 +275,48 @@ class CommentMediaCacheManager(
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                resp.body?.bytes()?.takeIf { it.isNotEmpty() }
+                val contentLength = resp.body?.contentLength() ?: -1L
+                if (contentLength > MAX_COMMENT_MEDIA_BYTES) return@use null
+                val stream = resp.body?.byteStream() ?: return@use null
+                val baos = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0L
+                stream.use { input ->
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > MAX_COMMENT_MEDIA_BYTES) return@use null
+                        baos.write(buf, 0, n)
+                    }
+                }
+                baos.toByteArray().takeIf { it.isNotEmpty() }
             }
         }.getOrNull()
     }
+
+    private fun isAllowedCommentMediaUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        return runCatching {
+            val uri = java.net.URI(url.trim())
+            val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
+            val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+            if (scheme != "https") return false
+            val allowedSuffixes = listOf(
+                "instagram.com",
+                "cdninstagram.com",
+                "fbcdn.net",
+                "fbsbx.com",
+                "giphy.com",
+                "tenor.com"
+            )
+            if (allowedSuffixes.none { host == it || host.endsWith(".$it") }) return false
+            val addrs = java.net.InetAddress.getAllByName(host)
+            addrs.none { it.isLoopbackAddress || it.isSiteLocalAddress || it.isLinkLocalAddress || it.isAnyLocalAddress }
+        }.getOrDefault(false)
+    }
+
+    private val MAX_COMMENT_MEDIA_BYTES = 20L * 1024L * 1024L
 
     /**
      * Explicit on-demand save to device Downloads/InstaLogger/GIFs.

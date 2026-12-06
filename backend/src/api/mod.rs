@@ -57,6 +57,7 @@ pub fn create_router(db: Database, scheduler: Arc<Scheduler>) -> Router {
         .route("/targets/{id}/turbo", post(targets::toggle_turbo))
         .route("/targets/{id}/status", post(targets::set_target_status))
         .route("/targets/{id}/interval", post(targets::set_target_interval))
+        .route("/targets/{id}/policies", post(targets::set_target_policies))
         .route("/targets/{id}/history", get(targets::get_target_history))
         .route("/targets/{id}/check-now", post(targets::check_target_now))
         .route("/targets/{id}/sync-media", post(targets::sync_target_media))

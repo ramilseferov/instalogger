@@ -1287,4 +1287,42 @@
     <string name="target_sync_stories">Active Stories</string>
     <string name="target_sync_stories_desc">Check and archive 24-hour active stories</string>
     <string name="target_turbo_override_desc">Use faster 60s polling for this profile</string>
+
+    <!-- Multi-Key Cloud API Pool & Redesigned Per-Account Settings -->
+    <string name="gateway_pool_title">API Keys Pool</string>
+    <string name="gateway_pool_subtitle">Add multiple keys (3–4+ supported). When one hits its quota, it auto-deactivates and rotates to the next active key.</string>
+    <string name="gateway_pool_active_count">%1$d / %2$d active</string>
+    <string name="gateway_pool_empty">No API keys added yet. Add 1 or more keys to enable automatic failover.</string>
+    <string name="gateway_pool_add_btn">Add Key</string>
+    <string name="gateway_pool_add_confirm">Add to Pool</string>
+    <string name="gateway_pool_label_hint">Label (optional, e.g. Key #1)</string>
+    <string name="gateway_key_status_active">Active</string>
+    <string name="gateway_key_status_exhausted">Quota full · Deactivated</string>
+    <string name="gateway_key_status_invalid">Invalid · Deactivated</string>
+    <string name="gateway_key_status_paused">Paused</string>
+    <string name="gateway_key_status_cooldown">Cooldown</string>
+    <string name="gateway_key_action_test">Test</string>
+    <string name="gateway_key_action_pause">Pause</string>
+    <string name="gateway_key_action_resume">Resume</string>
+    <string name="gateway_key_action_reset">Reset</string>
+    <string name="gateway_toast_key_added">API key encrypted and added to pool</string>
+    <string name="gateway_toast_key_removed">API key removed from pool</string>
+    <string name="gateway_toast_key_reset">Key usage counter reset and re-activated</string>
+    <string name="target_tab_access">Access</string>
+    <string name="target_tab_monitoring">Monitoring</string>
+    <string name="target_tab_pool">Pool</string>
+    <string name="target_session_policy_title">Session Usage (This Profile)</string>
+    <string name="target_session_policy_auto">Auto</string>
+    <string name="target_session_policy_use">Use Session</string>
+    <string name="target_session_policy_none">No Session</string>
+    <string name="target_session_desc_auto">Uses your Instagram session if logged in; falls back to anonymous/Cloud API when logged out.</string>
+    <string name="target_session_desc_use">Always uses your logged-in Instagram session for this profile (ideal for private accounts).</string>
+    <string name="target_session_desc_none">Never touches your Instagram session. Uses only public requests and Cloud API Gateway.</string>
+    <string name="target_session_global_on">Session connected</string>
+    <string name="target_session_global_off">No session</string>
+    <string name="target_api_desc_global">Inherits global Cloud API Gateway mode (%1$s).</string>
+    <string name="target_api_desc_fallback">Tries direct requests first; uses Cloud API when direct fails or sessionless stories are needed.</string>
+    <string name="target_api_desc_priority">Always prefers Cloud API Gateway first for this profile.</string>
+    <string name="target_api_desc_off">Never spends Cloud API credits on this profile.</string>
+    <string name="target_pool_advanced_title">Advanced Pool Timing</string>
 </resources>

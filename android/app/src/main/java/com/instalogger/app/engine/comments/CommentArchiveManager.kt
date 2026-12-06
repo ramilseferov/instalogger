@@ -172,16 +172,15 @@ class CommentArchiveManager(
                                     }
 
                                     updateJobState(key) { st ->
-                                        val updated = st.copy(
+                                        st.copy(
                                             completedPosts = doneNow,
                                             failedPosts = failedCounter.get(),
                                             commentsFound = foundNow,
                                             rateLimited = rateLimitedFlag.get(),
                                             activeShortcodes = inFlightShortcodes.filterNot { it == post.id }.sorted()
                                         )
-                                        postProgressNotification(updated, isFirstAlert = false)
-                                        updated
                                     }
+                                    _jobs.value[key]?.let { postProgressNotification(it, isFirstAlert = false) }
 
                                     // Small gentle pacing jitter between posts per worker
                                     if (!cancelFlag.get() && !rateLimitedFlag.get()) {
@@ -194,14 +193,13 @@ class CommentArchiveManager(
                                     val doneNow = completedCounter.incrementAndGet()
                                     val failedNow = failedCounter.incrementAndGet()
                                     updateJobState(key) { st ->
-                                        val updated = st.copy(
+                                        st.copy(
                                             completedPosts = doneNow,
                                             failedPosts = failedNow,
                                             activeShortcodes = inFlightShortcodes.filterNot { it == post.id }.sorted()
                                         )
-                                        postProgressNotification(updated, isFirstAlert = false)
-                                        updated
                                     }
+                                    _jobs.value[key]?.let { postProgressNotification(it, isFirstAlert = false) }
                                 } finally {
                                     inFlightShortcodes.remove(post.id)
                                 }
@@ -218,26 +216,33 @@ class CommentArchiveManager(
                 val foundFinal = commentsCounter.get()
                 val finishedAt = System.currentTimeMillis()
 
-                activeJobs.remove(key)
-                cancelFlags.remove(key)
+                val currentJob = coroutineContext[Job]
+                val isStillOwner = if (currentJob != null) {
+                    activeJobs.remove(key, currentJob)
+                } else {
+                    false
+                }
+                cancelFlags.remove(key, cancelFlag)
 
-                val finalState = (_jobs.value[key] ?: initialState).copy(
-                    completedPosts = doneFinal,
-                    failedPosts = failedFinal,
-                    commentsFound = foundFinal,
-                    activeShortcodes = emptyList(),
-                    isRunning = false,
-                    isCancelling = false,
-                    wasCancelled = cancelled,
-                    rateLimited = rateLimitedFlag.get(),
-                    finishedAt = finishedAt
-                )
-                _jobs.update { it + (key to finalState) }
-                AppLogger.i(
-                    "CommentArchiveManager",
-                    "Archive finished for @$key: completed=$doneFinal/${distinctPosts.size}, failed=$failedFinal, comments=$foundFinal, cancelled=$cancelled, rateLimited=${rateLimitedFlag.get()}"
-                )
-                postFinalNotification(finalState)
+                if (isStillOwner || activeJobs[key] == null) {
+                    val finalState = (_jobs.value[key] ?: initialState).copy(
+                        completedPosts = doneFinal,
+                        failedPosts = failedFinal,
+                        commentsFound = foundFinal,
+                        activeShortcodes = emptyList(),
+                        isRunning = false,
+                        isCancelling = false,
+                        wasCancelled = cancelled,
+                        rateLimited = rateLimitedFlag.get(),
+                        finishedAt = finishedAt
+                    )
+                    _jobs.update { it + (key to finalState) }
+                    AppLogger.i(
+                        "CommentArchiveManager",
+                        "Archive finished for @$key: completed=$doneFinal/${distinctPosts.size}, failed=$failedFinal, comments=$foundFinal, cancelled=$cancelled, rateLimited=${rateLimitedFlag.get()}"
+                    )
+                    postFinalNotification(finalState)
+                }
             }
         }
 

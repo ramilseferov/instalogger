@@ -18,12 +18,19 @@ import requests
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 try:
+    import instaloader  # type: ignore
+except ImportError:
+    instaloader = None  # type: ignore
+
+try:
     from engine.instagram_client import InstagramClient, parse_cookie_text
     from engine.providers import PythonProviderOrchestrator
+    from engine.providers.base import is_allowed_media_url
     from engine.relay_gateway import get_relay_gateway
 except ImportError:
     from instagram_client import InstagramClient, parse_cookie_text
     from providers import PythonProviderOrchestrator
+    from providers.base import is_allowed_media_url
     from relay_gateway import get_relay_gateway
 
 
@@ -197,49 +204,62 @@ def sync_profile_avatar(profile: Dict[str, Any], session: Optional[requests.Sess
         except Exception:
             baseline_dhash = None
 
-    # Download candidate avatar bytes
-    sess = session or requests.Session()
-    try:
-        r = sess.get(url, timeout=15)
-        if r.status_code == 200 and len(r.content) > 0:
-            raw_sha = hashlib.sha256(r.content).hexdigest()
-            cand_dhash = compute_avatar_dhash(r.content)
-            effective_hash = cand_dhash or raw_sha
+    # Validate avatar CDN URL strictly and download WITHOUT Instagram session cookies
+    extra_host = get_relay_gateway().get_configured_host()
+    if not is_allowed_media_url(url, extra_host=extra_host):
+        sys.stderr.write("Avatar sync skipped: disallowed avatar URL host or scheme\n")
+    else:
+        try:
+            r = requests.get(
+                url,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                    "Accept": "image/avif,image/webp,image/*,*/*;q=0.8",
+                },
+                timeout=15,
+                allow_redirects=True,
+            )
+            if r.status_code == 200 and len(r.content) > 0:
+                if not is_allowed_media_url(r.url, extra_host=extra_host):
+                    raise ValueError("Avatar redirect target disallowed")
+                raw_sha = hashlib.sha256(r.content).hexdigest()
+                cand_dhash = compute_avatar_dhash(r.content)
+                effective_hash = cand_dhash or raw_sha
 
-            # 1. Exact SHA-256 match against previous avatar
-            same_bytes = bool(stored_sha and raw_sha == stored_sha) or (stored_hash == raw_sha)
-            # 2. Perceptual visual match (CDN URL rotation / JPEG re-encoding immunity)
-            dist = dhash_hamming_distance(baseline_dhash, cand_dhash)
-            same_visual = dist is not None and dist <= AVATAR_DHASH_THRESHOLD
+                # 1. Exact SHA-256 match against previous avatar
+                same_bytes = bool(stored_sha and raw_sha == stored_sha) or (stored_hash == raw_sha)
+                # 2. Perceptual visual match (CDN URL rotation / JPEG re-encoding immunity)
+                dist = dhash_hamming_distance(baseline_dhash, cand_dhash)
+                same_visual = dist is not None and dist <= AVATAR_DHASH_THRESHOLD
 
-            if (same_bytes or same_visual) and stored_rel and os.path.exists(resolve_archive_fs_path(stored_rel)):
-                stable_hash = baseline_dhash or effective_hash
-                profile["avatar_hash"] = stable_hash
-                try:
-                    with open(key_file, "w", encoding="utf-8") as kf:
-                        kf.write(f"{asset_key}||{stable_hash}||{stored_rel}||{raw_sha}")
-                except Exception:
-                    pass
-                return stored_rel
+                if (same_bytes or same_visual) and stored_rel and os.path.exists(resolve_archive_fs_path(stored_rel)):
+                    stable_hash = baseline_dhash or effective_hash
+                    profile["avatar_hash"] = stable_hash
+                    try:
+                        with open(key_file, "w", encoding="utf-8") as kf:
+                            kf.write(f"{asset_key}||{stable_hash}||{stored_rel}||{raw_sha}")
+                    except Exception:
+                        pass
+                    return stored_rel
 
-            # Visually distinct new avatar -> persist historical copy
-            now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S")
-            history_filename = f"avatar_{now_str}.jpg"
-            history_path = os.path.join(profile_dir, history_filename)
+                # Visually distinct new avatar -> persist historical copy
+                now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S")
+                history_filename = f"avatar_{now_str}.jpg"
+                history_path = os.path.join(profile_dir, history_filename)
 
-            with open(history_path, "wb") as f:
-                f.write(r.content)
-            with open(current_path, "wb") as f:
-                f.write(r.content)
+                with open(history_path, "wb") as f:
+                    f.write(r.content)
+                with open(current_path, "wb") as f:
+                    f.write(r.content)
 
-            profile["avatar_hash"] = effective_hash
-            rel_path = f"archives/{safe_target_id}/profile/{history_filename}"
-            with open(key_file, "w", encoding="utf-8") as kf:
-                kf.write(f"{asset_key}||{effective_hash}||{rel_path}||{raw_sha}")
+                profile["avatar_hash"] = effective_hash
+                rel_path = f"archives/{safe_target_id}/profile/{history_filename}"
+                with open(key_file, "w", encoding="utf-8") as kf:
+                    kf.write(f"{asset_key}||{effective_hash}||{rel_path}||{raw_sha}")
 
-            return rel_path
-    except Exception as e:
-        sys.stderr.write(f"Avatar sync error: {e}\n")
+                return rel_path
+        except Exception as e:
+            sys.stderr.write(f"Avatar sync error: {e}\n")
 
     if stored_rel and os.path.exists(resolve_archive_fs_path(stored_rel)):
         if baseline_dhash or stored_hash:
@@ -518,7 +538,23 @@ def _hydrate_one_item(
     media_type = item.get("media_type") or "post"
     item_id = item.get("id") or f"{media_type}_{shortcode}"
     rel_path = item.get("relative_file_path", "")
-    dest_path = Path(os.path.join(output_dir, rel_path.replace(f"archives/{target_id}/", "")))
+    sub_rel = rel_path.replace(f"archives/{target_id}/", "").lstrip("/\\")
+    base_out = Path(output_dir).resolve()
+    dest_path = (base_out / sub_rel).resolve()
+    try:
+        dest_path.relative_to(base_out)
+    except ValueError:
+        return {
+            "ok": False,
+            "id": item_id,
+            "shortcode": shortcode,
+            "media_type": media_type,
+            "provider": "path_rejected",
+            "actual_path": rel_path,
+            "file_size": 0,
+            "speed_bps": 0,
+            "error": "Destination path escapes output directory",
+        }
     ensure_private_dir(str(dest_path.parent))
 
     # Check if either target path or alternate extension already exists
@@ -862,35 +898,56 @@ def action_fetch_comments(
 
 
 def action_check_highlights(target: str, output_dir: str, session_path: Optional[str]):
-    """Traverse and extract highlight collections."""
+    """Traverse and extract highlight collections using multi-tier InstagramClient (gateway + SSR + REST + GraphQL + Instaloader)."""
     client = InstagramClient(session_path)
     try:
-        profile = instaloader.Profile.from_username(client.il.context, target)
-        highlights_data = []
+        prof_res = client.fetch_web_profile(target)
+        if prof_res.get("status") != "ok":
+            print(json.dumps({"status": "error", "message": prof_res.get("message") or "Profile lookup failed"}))
+            return
+        user_data = (prof_res.get("data") or {}).get("user") or {}
+        profile = parse_profile_metadata(user_data)
+        uid = profile.get("id") or ""
+        clean_user = profile.get("username") or target.strip().lstrip("@").lower()
+        safe_uid = sanitize_identifier(uid or clean_user)
 
-        for highlight in client.il.get_highlights(user=profile):
-            title = highlight.title.replace("/", "_").replace("\\", "_")
+        trays = client.fetch_user_highlights(
+            uid,
+            username=clean_user,
+            is_private=bool(profile.get("is_private", False)),
+        )
+        highlights_data = []
+        for tray in trays:
+            raw_title = str(tray.get("title") or "Highlight").strip() or "Highlight"
+            safe_title = sanitize_identifier(raw_title)
+            stories = client.fetch_highlight_stories(str(tray.get("id") or ""))
             items = []
-            for item in highlight.get_items():
+            for st in stories:
+                st_id = sanitize_identifier(st.get("id") or str(int(time.time())))
+                is_vid = st.get("media_type") == "video"
+                taken_at = int(st.get("taken_at") or int(time.time()))
+                dt_str = datetime.fromtimestamp(taken_at, tz=timezone.utc).strftime("%Y-%m-%d_%H-%M-%S")
                 items.append({
-                    "id": f"highlight_{item.mediaid}",
-                    "shortcode": item.shortcode,
+                    "id": f"highlight_{st_id}",
+                    "shortcode": st_id,
                     "media_type": "highlight",
-                    "highlight_title": title,
-                    "cdn_url": item.video_url if item.is_video else item.url,
-                    "posted_at": int(item.date_utc.replace(tzinfo=timezone.utc).timestamp()),
-                    "relative_file_path": f"archives/{profile.userid}/highlights/{title}/{item.date_utc.strftime('%Y-%m-%d_%H-%M-%S')}_{item.shortcode}.{'mp4' if item.is_video else 'jpg'}"
+                    "highlight_title": raw_title,
+                    "cdn_url": st.get("cdn_url") or "",
+                    "posted_at": taken_at,
+                    "relative_file_path": f"archives/{safe_uid}/highlights/{safe_title}/{dt_str}_{st_id}.{'mp4' if is_vid else 'jpg'}",
                 })
             highlights_data.append({
-                "title": title,
+                "id": tray.get("id"),
+                "title": raw_title,
+                "cover_url": tray.get("cover_url") or "",
                 "count": len(items),
-                "items": items
+                "items": items,
             })
 
         print(json.dumps({
             "status": "ok",
             "highlights": highlights_data,
-            "total_highlights": len(highlights_data)
+            "total_highlights": len(highlights_data),
         }))
     except Exception as e:
         print(json.dumps({"status": "error", "message": f"Failed to fetch highlights: {e}"}))
@@ -1167,20 +1224,21 @@ def action_resolve_repost_media(
     thumb_url = ""
 
     # 1. Try Instaloader shortcode lookup for clean CDN URL + author metadata
-    try:
-        client = InstagramClient(session_path)
-        post = instaloader.Post.from_shortcode(client.il.context, safe_code)
-        author_username = str(post.owner_username or "").strip().lower()
-        caption = str(post.caption or "").strip()[:2000]
-        thumb_url = str(post.url or "").strip()
-        if post.is_video and post.video_url:
-            media_url = str(post.video_url)
-            resolved_type = "reel" if media_type == "reel" else "video"
-        else:
-            media_url = str(post.url or "")
-            resolved_type = "image"
-    except Exception:
-        pass
+    if instaloader is not None:
+        try:
+            client = InstagramClient(session_path)
+            post = instaloader.Post.from_shortcode(client.il.context, safe_code)
+            author_username = str(post.owner_username or "").strip().lower()
+            caption = str(post.caption or "").strip()[:2000]
+            thumb_url = str(post.url or "").strip()
+            if post.is_video and post.video_url:
+                media_url = str(post.video_url)
+                resolved_type = "reel" if media_type == "reel" else "video"
+            else:
+                media_url = str(post.url or "")
+                resolved_type = "image"
+        except Exception:
+            pass
 
     # 2. If caching enabled, download into private repost cache
     ensure_private_dir(cache_dir)
@@ -1189,18 +1247,24 @@ def action_resolve_repost_media(
     local_path = os.path.join(cache_dir, f"{safe_code}.{ext}")
     rel_cache_path = f"archives/_repost_cache/{safe_code}.{ext}"
     file_size = 0
+    extra_host = get_relay_gateway().get_configured_host()
 
     if should_cache:
         if os.path.exists(local_path) and os.path.getsize(local_path) > 1024:
             file_size = os.path.getsize(local_path)
-        elif media_url:
+        elif media_url and is_allowed_media_url(media_url, extra_host=extra_host):
             try:
                 req = urllib.request.Request(
                     media_url,
                     headers={"User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36"},
                 )
-                with urllib.request.urlopen(req, timeout=30) as resp, open(local_path, "wb") as out_f:
-                    out_f.write(resp.read())
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    final_url = str(getattr(resp, "geturl", lambda: media_url)())
+                    if not is_allowed_media_url(final_url, extra_host=extra_host):
+                        raise ValueError("Disallowed repost media redirect host")
+                    data_bytes = resp.read(250 * 1024 * 1024)
+                with open(local_path, "wb") as out_f:
+                    out_f.write(data_bytes)
                 if os.path.exists(local_path) and os.path.getsize(local_path) > 512:
                     file_size = os.path.getsize(local_path)
                 else:
@@ -1213,15 +1277,25 @@ def action_resolve_repost_media(
 
         # yt-dlp fallback for videos/reels when direct CDN URL wasn't obtained
         if file_size == 0 and is_vid:
+            tmp_cookie = build_netscape_cookie_tempfile(session_path)
             try:
                 import subprocess
                 post_url = f"https://www.instagram.com/reel/{safe_code}/" if resolved_type == "reel" else f"https://www.instagram.com/p/{safe_code}/"
-                cmd = ["yt-dlp", "-f", "best[ext=mp4]/best", "-o", local_path, "--no-playlist", "--quiet", post_url]
+                cmd = ["yt-dlp", "-f", "best[ext=mp4]/best", "-o", local_path, "--no-playlist", "--quiet"]
+                if tmp_cookie:
+                    cmd.extend(["--cookies", str(tmp_cookie)])
+                cmd.append(post_url)
                 res = subprocess.run(cmd, timeout=45, capture_output=True)
                 if res.returncode == 0 and os.path.exists(local_path) and os.path.getsize(local_path) > 1024:
                     file_size = os.path.getsize(local_path)
             except Exception:
                 pass
+            finally:
+                if tmp_cookie and session_path and str(tmp_cookie) != str(session_path):
+                    try:
+                        tmp_cookie.unlink(missing_ok=True)
+                    except Exception:
+                        pass
 
     if file_size > 0:
         print(json.dumps({
@@ -1255,9 +1329,9 @@ def action_resolve_repost_media(
         }))
 
 
-def action_test_relay_gateway(probe_username: str = "instagram"):
+def action_test_relay_gateway(probe_username: str = "instagram", key_id: Optional[str] = None):
     gw = get_relay_gateway()
-    report = gw.test_connection(probe_username=probe_username or "instagram")
+    report = gw.test_connection(probe_username=probe_username or "instagram", key_id=key_id)
     print(json.dumps(report, ensure_ascii=False))
 
 
@@ -1329,8 +1403,16 @@ def main():
 
     p_gw_test = subparsers.add_parser("test_relay_gateway")
     p_gw_test.add_argument("--probe", default="instagram", help="Public username for connectivity probe")
+    p_gw_test.add_argument("--key-id", default=None, help="Optional specific key slot ID to test")
 
+    parser.add_argument(
+        "--gateway-policy",
+        default=None,
+        help="Optional per-target API gateway policy override (global|fallback|priority|off)",
+    )
     args = parser.parse_args()
+    if getattr(args, "gateway_policy", None):
+        os.environ["INSTALOGGER_TARGET_GATEWAY_POLICY"] = str(args.gateway_policy).strip().lower()
 
     if args.action == "check_profile":
         action_check_profile(args.target, args.session)
@@ -1378,7 +1460,7 @@ def main():
             quality=args.quality,
         )
     elif args.action == "test_relay_gateway":
-        action_test_relay_gateway(args.probe)
+        action_test_relay_gateway(args.probe, args.key_id)
 
 
 if __name__ == "__main__":

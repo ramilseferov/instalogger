@@ -148,6 +148,8 @@ class InstagramEngine(
 
     private val headlessScraper: HeadlessInstagramScraper? = context?.let { HeadlessInstagramScraper(it) }
     private val guestCookieLock = Any()
+
+    fun getExtraAllowedMediaHost(): String? = relayGatewayClient?.getConfiguredHost()
     @Volatile
     private var cachedGuestCookies: String? = null
     @Volatile
@@ -2650,6 +2652,29 @@ class InstagramEngine(
                     )
                 }
                 if (wvResult.items.isNotEmpty()) {
+                    // Without a session, WebView often captures only a partial preview stub (e.g. 1-4 items).
+                    // If Cloud API Gateway is available as fallback, prefer/merge it so no live stories are missed.
+                    if (!hasSession && gw != null && gw.manager.shouldTryAsFallback(GatewayFeature.STORIES, profileGatewayPolicy)) {
+                        val gwRes = gw.fetchStories(cleanUser, bypassCache = forceFresh)
+                        if (gwRes.status.hasUsableData && gwRes.data.size >= wvResult.items.size) {
+                            val nowMsGw = System.currentTimeMillis()
+                            val mapped = gwRes.data.map { item ->
+                                val normalizedMs = TimestampNormalizer.toEpochMillis(
+                                    item.takenAtMs.takeIf { it > 0L } ?: item.takenAtSec,
+                                    fallbackMs = nowMsGw
+                                )
+                                InstagramHighlightItem(
+                                    id = item.id,
+                                    highlightId = virtualHighlightId,
+                                    mediaType = item.mediaType,
+                                    mediaUrl = item.mediaUrl,
+                                    takenAt = normalizedMs
+                                )
+                            }
+                            AppLogger.i(TAG, "fetchActiveUserStories(@$cleanUser) upgraded partial WebView (${wvResult.items.size}) -> CloudGateway (${mapped.size} items)")
+                            return StoryFeedResult(mapped, authoritative = gwRes.status.isAuthoritative)
+                        }
+                    }
                     AppLogger.i(TAG, "fetchActiveUserStories(@$cleanUser) Tier2-WebView OK (${wvResult.items.size} items, auth=${wvResult.authoritative}, hasSession=$hasSession)")
                     return StoryFeedResult(wvResult.items, authoritative = hasSession && wvResult.authoritative)
                 }
@@ -2783,7 +2808,9 @@ class InstagramEngine(
         username: String,
         cookieString: String?,
         limit: Int = 24,
-        isPrivate: Boolean = false
+        isPrivate: Boolean = false,
+        profileGatewayPolicy: String? = null,
+        forceFresh: Boolean = false
     ): PostFetchResult {
         val cleanUser = username.trim().trimStart('@').lowercase()
         val hasRealSession = !cookieString.isNullOrBlank()
@@ -2791,6 +2818,19 @@ class InstagramEngine(
         // Private accounts require a valid user session to view timeline posts
         if (isPrivate && !hasRealSession) {
             return PostFetchResult.RequiresSession
+        }
+
+        val gw = relayGatewayClient
+        if (!isPrivate && gw != null && gw.manager.shouldTryFirst(GatewayFeature.POSTS, hasRealSession, profileGatewayPolicy)) {
+            val gwRes = gw.fetchPosts(cleanUser, bypassCache = forceFresh)
+            if (gwRes.status == GatewayCallStatus.SUCCESS || gwRes.status == GatewayCallStatus.PARTIAL) {
+                AppLogger.i(TAG, "fetchRecentPostsDetailed(@$cleanUser) CloudGateway-Priority OK (${gwRes.data.size} items)")
+                return PostFetchResult.Success(gwRes.data.take(limit), isCompleteFeed = !gwRes.hasNextPage && gwRes.data.size < limit)
+            }
+            if (gwRes.status == GatewayCallStatus.EMPTY) {
+                AppLogger.i(TAG, "fetchRecentPostsDetailed(@$cleanUser) CloudGateway-Priority confirmed 0 posts")
+                return PostFetchResult.Success(emptyList(), isCompleteFeed = true)
+            }
         }
 
         val list = mutableListOf<InstagramPostItem>()
@@ -3070,6 +3110,22 @@ class InstagramEngine(
         }
 
         if (list.isNotEmpty()) return PostFetchResult.Success(list)
+
+        // Cloud API Gateway fallback for public accounts when native/SSR tiers failed or returned empty
+        if (!isPrivate && gw != null &&
+            !gw.manager.shouldTryFirst(GatewayFeature.POSTS, hasRealSession, profileGatewayPolicy) &&
+            gw.manager.shouldTryAsFallback(GatewayFeature.POSTS, profileGatewayPolicy)
+        ) {
+            val gwRes = gw.fetchPosts(cleanUser, bypassCache = forceFresh)
+            if (gwRes.status == GatewayCallStatus.SUCCESS || gwRes.status == GatewayCallStatus.PARTIAL) {
+                AppLogger.i(TAG, "fetchRecentPostsDetailed(@$cleanUser) CloudGateway-Fallback OK (${gwRes.data.size} items)")
+                return PostFetchResult.Success(gwRes.data.take(limit), isCompleteFeed = !gwRes.hasNextPage && gwRes.data.size < limit)
+            }
+            if (gwRes.status == GatewayCallStatus.EMPTY) {
+                return PostFetchResult.Success(emptyList(), isCompleteFeed = true)
+            }
+        }
+
         if (isPrivate && !hasRealSession) return PostFetchResult.RequiresSession
         if (sawRateLimit) return PostFetchResult.RateLimited
         return PostFetchResult.Error("No posts returned")
@@ -4163,22 +4219,31 @@ class InstagramEngine(
             }
         }
 
-        // Stage 4: Fallback to Cloud API Gateway or single-page fetchRecentPostsDetailed if still empty
-        if (allByCode.isEmpty() && !isPrivate && gw != null &&
+        // Stage 4: Fallback to Cloud API Gateway when empty OR when SSR returned fewer/stale items than expectedTotal sessionless
+        val needsGatewayPostsSupplement = allByCode.isEmpty() ||
+            (!hasRealSession && expectedTotal > 0L && allByCode.size.toLong() < expectedTotal)
+        if (needsGatewayPostsSupplement && !isPrivate && gw != null &&
             !gw.manager.shouldTryFirst(GatewayFeature.POSTS, hasRealSession, profileGatewayPolicy) &&
             gw.manager.shouldTryAsFallback(GatewayFeature.POSTS, profileGatewayPolicy)
         ) {
-            val postsRes = gw.fetchPosts(cleanUser)
+            val postsRes = gw.fetchPosts(cleanUser, bypassCache = expectedTotal > allByCode.size.toLong())
             if (postsRes.status.hasUsableData) {
                 emitNew(postsRes.data)
             }
-            if (allByCode.isNotEmpty()) {
-                AppLogger.i(TAG, "fetchAllPostsPaginated(@$cleanUser) Stage4-CloudGateway-Fallback OK (${allByCode.size} items)")
-                return PostFetchResult.Success(allByCode.values.toList(), isCompleteFeed = !postsRes.hasNextPage)
+            if (allByCode.isNotEmpty() && postsRes.status.hasUsableData) {
+                AppLogger.i(TAG, "fetchAllPostsPaginated(@$cleanUser) Stage4-CloudGateway-Fallback OK (merged total=${allByCode.size} items)")
+                return PostFetchResult.Success(allByCode.values.toList(), isCompleteFeed = !postsRes.hasNextPage && allByCode.size.toLong() >= expectedTotal)
             }
         }
         if (allByCode.isEmpty()) {
-            return fetchRecentPostsDetailed(userId, cleanUser, cookieString, limit = 24, isPrivate = isPrivate)
+            return fetchRecentPostsDetailed(
+                userId = userId,
+                username = cleanUser,
+                cookieString = cookieString,
+                limit = 24,
+                isPrivate = isPrivate,
+                profileGatewayPolicy = profileGatewayPolicy
+            )
         }
 
         val isCompleteFeed = (maxPosts == 0) &&
@@ -5498,9 +5563,13 @@ class InstagramEngine(
             Log.d(TAG, "SSR reposts probe skipped for @$cleanUser: ${e.message}")
         }
 
-        // 2. Resilient Headless WebView /<username>/reposts/ GraphQL + DOM extraction (streaming items one-by-one)
-        return headlessScraper?.scrapeUserReposts(cleanUser, limit = limit, onItemDiscovered = onItemDiscovered)
-            ?: RepostScrapeResult(items = emptyList(), authoritative = false)
+        // 2. Resilient Headless WebView /<username>/reposts/ GraphQL + DOM extraction (strictly respecting per-target session policy)
+        return headlessScraper?.scrapeUserReposts(
+            username = cleanUser,
+            cookieString = cookieString,
+            limit = limit,
+            onItemDiscovered = onItemDiscovered
+        ) ?: RepostScrapeResult(items = emptyList(), authoritative = false)
     }
 
     private fun parseRepostsFromSsrHtml(html: String, limit: Int): List<InstagramRepostItem> {

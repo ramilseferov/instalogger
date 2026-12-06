@@ -66,6 +66,8 @@ impl Database {
                 status TEXT NOT NULL DEFAULT 'active',
                 turbo_mode BOOLEAN NOT NULL DEFAULT 0,
                 check_interval_seconds INTEGER NOT NULL DEFAULT 300,
+                session_policy TEXT NOT NULL DEFAULT 'auto',
+                api_gateway_policy TEXT NOT NULL DEFAULT 'global',
                 last_checked_at TEXT,
                 last_status_change_at TEXT,
                 created_at TEXT NOT NULL
@@ -268,6 +270,8 @@ impl Database {
         let _ = conn.execute("ALTER TABLE targets ADD COLUMN followers_count INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE targets ADD COLUMN following_count INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE targets ADD COLUMN latest_story_at INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE targets ADD COLUMN session_policy TEXT NOT NULL DEFAULT 'auto'", []);
+        let _ = conn.execute("ALTER TABLE targets ADD COLUMN api_gateway_policy TEXT NOT NULL DEFAULT 'global'", []);
         let _ = conn.execute("ALTER TABLE post_comments ADD COLUMN media_key TEXT", []);
         let _ = conn.execute("ALTER TABLE post_comments ADD COLUMN media_type TEXT", []);
         let _ = conn.execute("ALTER TABLE post_comments ADD COLUMN media_url TEXT", []);
@@ -291,8 +295,9 @@ impl Database {
                 id, username, full_name, biography, is_private, followed_by_viewer,
                 media_count, followers_count, following_count, latest_story_at,
                 profile_pic_path, avatar_hash, profile_hash, status, turbo_mode,
-                check_interval_seconds, last_checked_at, last_status_change_at, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                check_interval_seconds, session_policy, api_gateway_policy,
+                last_checked_at, last_status_change_at, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
             params![
                 target.id,
                 target.username,
@@ -310,6 +315,8 @@ impl Database {
                 target.status,
                 target.turbo_mode,
                 target.check_interval_seconds,
+                target.session_policy,
+                target.api_gateway_policy,
                 target.last_checked_at.map(|t| t.to_rfc3339()),
                 target.last_status_change_at.map(|t| t.to_rfc3339()),
                 target.created_at.to_rfc3339(),
@@ -324,8 +331,9 @@ impl Database {
             "SELECT id, username, full_name, biography, is_private, followed_by_viewer,
                     media_count, followers_count, following_count, latest_story_at,
                     profile_pic_path, avatar_hash, profile_hash, status, turbo_mode,
-                    check_interval_seconds, last_checked_at, last_status_change_at, created_at
-             FROM targets WHERE id = ?1 OR username = ?1 LIMIT 1",
+                    check_interval_seconds, session_policy, api_gateway_policy,
+                    last_checked_at, last_status_change_at, created_at
+             FROM targets WHERE id = ?1 OR LOWER(username) = LOWER(?1) LIMIT 1",
         )?;
 
         let target = stmt
@@ -347,15 +355,17 @@ impl Database {
                     status: row.get(13)?,
                     turbo_mode: row.get(14)?,
                     check_interval_seconds: row.get(15)?,
+                    session_policy: row.get::<_, Option<String>>(16)?.unwrap_or_else(|| "auto".to_string()),
+                    api_gateway_policy: row.get::<_, Option<String>>(17)?.unwrap_or_else(|| "global".to_string()),
                     last_checked_at: row
-                        .get::<_, Option<String>>(16)?
+                        .get::<_, Option<String>>(18)?
                         .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
                         .map(|dt| dt.with_timezone(&Utc)),
                     last_status_change_at: row
-                        .get::<_, Option<String>>(17)?
+                        .get::<_, Option<String>>(19)?
                         .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
                         .map(|dt| dt.with_timezone(&Utc)),
-                    created_at: DateTime::parse_from_rfc3339(&row.get::<_, String>(18)?)
+                    created_at: DateTime::parse_from_rfc3339(&row.get::<_, String>(20)?)
                         .map(|dt| dt.with_timezone(&Utc))
                         .unwrap_or_else(|_| Utc::now()),
                 })
@@ -371,7 +381,8 @@ impl Database {
             "SELECT id, username, full_name, biography, is_private, followed_by_viewer,
                     media_count, followers_count, following_count, latest_story_at,
                     profile_pic_path, avatar_hash, profile_hash, status, turbo_mode,
-                    check_interval_seconds, last_checked_at, last_status_change_at, created_at
+                    check_interval_seconds, session_policy, api_gateway_policy,
+                    last_checked_at, last_status_change_at, created_at
              FROM targets ORDER BY created_at DESC",
         )?;
 
@@ -393,15 +404,17 @@ impl Database {
                 status: row.get(13)?,
                 turbo_mode: row.get(14)?,
                 check_interval_seconds: row.get(15)?,
+                session_policy: row.get::<_, Option<String>>(16)?.unwrap_or_else(|| "auto".to_string()),
+                api_gateway_policy: row.get::<_, Option<String>>(17)?.unwrap_or_else(|| "global".to_string()),
                 last_checked_at: row
-                    .get::<_, Option<String>>(16)?
+                    .get::<_, Option<String>>(18)?
                     .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
                     .map(|dt| dt.with_timezone(&Utc)),
                 last_status_change_at: row
-                    .get::<_, Option<String>>(17)?
+                    .get::<_, Option<String>>(19)?
                     .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
                     .map(|dt| dt.with_timezone(&Utc)),
-                created_at: DateTime::parse_from_rfc3339(&row.get::<_, String>(18)?)
+                created_at: DateTime::parse_from_rfc3339(&row.get::<_, String>(20)?)
                     .map(|dt| dt.with_timezone(&Utc))
                     .unwrap_or_else(|_| Utc::now()),
             })
@@ -468,7 +481,7 @@ impl Database {
     pub fn set_target_status(&self, id: &str, status: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "UPDATE targets SET status = ?1 WHERE id = ?2 OR username = ?2",
+            "UPDATE targets SET status = ?1 WHERE id = ?2 OR LOWER(username) = LOWER(?2)",
             params![status, id],
         )?;
         Ok(())
@@ -477,15 +490,37 @@ impl Database {
     pub fn set_target_interval(&self, id: &str, interval_seconds: i64) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "UPDATE targets SET check_interval_seconds = ?1 WHERE id = ?2 OR username = ?2",
+            "UPDATE targets SET check_interval_seconds = ?1 WHERE id = ?2 OR LOWER(username) = LOWER(?2)",
             params![interval_seconds.clamp(30, 86400), id],
         )?;
         Ok(())
     }
 
+    pub fn set_target_policies(
+        &self,
+        id: &str,
+        session_policy: Option<&str>,
+        api_gateway_policy: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        if let Some(sp) = session_policy {
+            conn.execute(
+                "UPDATE targets SET session_policy = ?1 WHERE id = ?2 OR LOWER(username) = LOWER(?2)",
+                params![sp, id],
+            )?;
+        }
+        if let Some(gp) = api_gateway_policy {
+            conn.execute(
+                "UPDATE targets SET api_gateway_policy = ?1 WHERE id = ?2 OR LOWER(username) = LOWER(?2)",
+                params![gp, id],
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn delete_target(&self, id_or_username: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT id, username FROM targets WHERE id = ?1 OR username = ?1 LIMIT 1")?;
+        let mut stmt = conn.prepare("SELECT id, username FROM targets WHERE id = ?1 OR LOWER(username) = LOWER(?1) LIMIT 1")?;
         let maybe_target = stmt.query_row(params![id_or_username], |row| {
             let id: String = row.get(0)?;
             let username: String = row.get(1)?;
@@ -493,13 +528,17 @@ impl Database {
         });
 
         if let Ok((id, username)) = maybe_target {
-            conn.execute("DELETE FROM targets WHERE id = ?1 OR username = ?2", params![id, username])?;
-            let _ = conn.execute("DELETE FROM change_logs WHERE target_id = ?1 OR target_id = ?2", params![id, username]);
-            let _ = conn.execute("DELETE FROM archived_media WHERE target_id = ?1 OR target_id = ?2", params![id, username]);
+            conn.execute("DELETE FROM targets WHERE id = ?1 OR LOWER(username) = LOWER(?2)", params![id, username])?;
+            let _ = conn.execute("DELETE FROM change_logs WHERE target_id = ?1 OR LOWER(target_id) = LOWER(?2)", params![id, username]);
+            let _ = conn.execute("DELETE FROM archived_media WHERE target_id = ?1 OR LOWER(target_id) = LOWER(?2)", params![id, username]);
+            let _ = conn.execute("DELETE FROM notifications WHERE target_id = ?1 OR LOWER(username) = LOWER(?2)", params![id, username]);
+            let _ = conn.execute("DELETE FROM comment_trackers WHERE target_id = ?1", params![id]);
         } else {
-            conn.execute("DELETE FROM targets WHERE id = ?1 OR username = ?1", params![id_or_username])?;
+            conn.execute("DELETE FROM targets WHERE id = ?1 OR LOWER(username) = LOWER(?1)", params![id_or_username])?;
             let _ = conn.execute("DELETE FROM change_logs WHERE target_id = ?1", params![id_or_username]);
             let _ = conn.execute("DELETE FROM archived_media WHERE target_id = ?1", params![id_or_username]);
+            let _ = conn.execute("DELETE FROM notifications WHERE target_id = ?1 OR LOWER(username) = LOWER(?1)", params![id_or_username]);
+            let _ = conn.execute("DELETE FROM comment_trackers WHERE target_id = ?1", params![id_or_username]);
         }
         Ok(())
     }
@@ -679,8 +718,8 @@ impl Database {
                                   downloaded_at, is_vanished, vanished_at
                            FROM archived_media
                            WHERE (target_id = ?1
-                              OR target_id = (SELECT id FROM targets WHERE username = ?1 LIMIT 1)
-                              OR target_id = (SELECT username FROM targets WHERE id = ?1 LIMIT 1))";
+                              OR target_id = (SELECT id FROM targets WHERE LOWER(username) = LOWER(?1) LIMIT 1)
+                              OR LOWER(target_id) = LOWER((SELECT username FROM targets WHERE id = ?1 LIMIT 1)))";
 
         let map_row = |row: &rusqlite::Row| {
             Ok(ArchivedMedia {
@@ -795,6 +834,12 @@ impl Database {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
         )?;
+        Ok(())
+    }
+
+    pub fn delete_setting(&self, key: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM system_settings WHERE key = ?1", params![key])?;
         Ok(())
     }
 

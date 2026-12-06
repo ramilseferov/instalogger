@@ -89,8 +89,11 @@ object AppLogger {
     private const val MAX_CHUNKS_ON_DISK = 10
     private const val PERSIST_DEBOUNCE_MS = 1500L
     private const val UI_EMIT_COALESCE_MS = 120L
-    private const val DEDUP_WINDOW_MS = 60_000L
+    private const val DEDUP_WINDOW_MS = 90_000L
+    private const val DEDUP_LOOKBACK_ENTRIES = 24
     private val TARGET_MENTION_REGEX = Regex("@([a-zA-Z0-9._]{1,30})")
+    private val rateLimitLastEmitMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val rateLimitSuppressedCounts = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
 
     private val gson = Gson()
     private val idCounter = AtomicLong(1L)
@@ -209,6 +212,30 @@ object AppLogger {
         log(LogLevel.ERROR, tag, full, stack)
     }
 
+    /**
+     * Emits a WARN log at most once per [windowMs] for a given [throttleKey].
+     * Prevents background poll loops (e.g. all API keys exhausted) from flooding logs.
+     */
+    fun rateLimitedWarn(throttleKey: String, windowMs: Long, tag: String, message: String) {
+        val nowMs = System.currentTimeMillis()
+        val prev = rateLimitLastEmitMs[throttleKey]
+        if (prev != null && (nowMs - prev) in 0L until windowMs) {
+            rateLimitSuppressedCounts
+                .computeIfAbsent(throttleKey) { AtomicInteger(0) }
+                .incrementAndGet()
+            return
+        }
+        val suppressed = rateLimitSuppressedCounts.remove(throttleKey)?.get() ?: 0
+        rateLimitLastEmitMs[throttleKey] = nowMs
+        val suffix = if (suppressed > 0) " (+$suppressed suppressed earlier)" else ""
+        w(tag, "$message$suffix")
+    }
+
+    fun clearThrottleKey(throttleKey: String) {
+        rateLimitLastEmitMs.remove(throttleKey)
+        rateLimitSuppressedCounts.remove(throttleKey)
+    }
+
     private fun formatStackTrace(throwable: Throwable): String {
         val sw = StringWriter()
         throwable.printStackTrace(PrintWriter(sw))
@@ -241,20 +268,28 @@ object AppLogger {
 
         val cap = effectiveCap()
         synchronized(lock) {
-            val last = ringBuffer.lastOrNull()
-            if (last != null &&
-                last.level == level &&
-                last.tag == cleanTag &&
-                last.message == sanitized &&
-                last.stackTrace == sanitizedStack &&
-                (nowMs - last.timestampMs) in 0L..DEDUP_WINDOW_MS
-            ) {
-                ringBuffer.removeLast()
-                ringBuffer.addLast(
-                    last.copy(
-                        timestampMs = nowMs,
-                        repeatCount = last.repeatCount + 1
-                    )
+            // Sliding-window deduplication across the last DEDUP_LOOKBACK_ENTRIES entries
+            // so interleaved logs from parallel targets don't bypass dedup and flood the console.
+            val startIdx = (ringBuffer.size - DEDUP_LOOKBACK_ENTRIES).coerceAtLeast(0)
+            var matchedIdx = -1
+            for (idx in ringBuffer.size - 1 downTo startIdx) {
+                val candidate = ringBuffer[idx]
+                if ((nowMs - candidate.timestampMs) !in 0L..DEDUP_WINDOW_MS) continue
+                if (candidate.level == level &&
+                    candidate.tag == cleanTag &&
+                    candidate.message == sanitized &&
+                    candidate.stackTrace == sanitizedStack
+                ) {
+                    matchedIdx = idx
+                    break
+                }
+            }
+
+            if (matchedIdx >= 0) {
+                val existing = ringBuffer[matchedIdx]
+                ringBuffer[matchedIdx] = existing.copy(
+                    timestampMs = nowMs,
+                    repeatCount = existing.repeatCount + 1
                 )
             } else {
                 while (ringBuffer.size >= cap) {
@@ -300,9 +335,11 @@ object AppLogger {
                 .append(" | SpeedPreset: ").append(speed.key)
                 .append(" | Downloads: active=").append(dlActive).append(", queued=").append(dlQueued)
                 .append(", paused=").append(dlPaused).append("\n")
-            sb.append("CloudGateway: hasKey=").append(gw.hasKey)
+            sb.append("CloudGateway: keys=").append(gw.activeKeyCount).append("/").append(gw.keys.size)
+                .append(" (exhausted=").append(gw.exhaustedKeyCount)
+                .append(", invalid=").append(gw.invalidKeyCount)
+                .append(", paused=").append(gw.pausedKeyCount).append(")")
                 .append(", mode=").append(gw.mode.key)
-                .append(", plan=").append(gw.plan.key)
                 .append(", today=").append(gw.todayUsed).append(if (gw.dailyLimit > 0) "/${gw.dailyLimit}" else "")
                 .append(", month=").append(gw.monthlyUsed).append("/").append(gw.monthlyLimit)
                 .append(", last=").append(gw.lastStatus).append(" (").append(gw.lastLatencyMs).append("ms)\n")
@@ -324,7 +361,7 @@ object AppLogger {
                 .append(
                     targets.joinToString("; ") { t ->
                         val effInt = t.effectiveCheckIntervalSeconds()
-                        "@${t.username}[active=${t.isActive},priv=${t.isPrivate},int=${effInt}s${if (t.isTurbo) "(T)" else ""},api=${t.apiGatewayPolicy},S=${t.syncStories}/H=${t.syncHighlights}/P=${t.syncPosts}]"
+                        "@${t.username}[active=${t.isActive},priv=${t.isPrivate},int=${effInt}s${if (t.isTurbo) "(T)" else ""},sess=${t.sessionPolicy},api=${t.apiGatewayPolicy},S=${t.syncStories}/H=${t.syncHighlights}/P=${t.syncPosts}/R=${t.syncReposts}]"
                     }
                 )
                 .append("\n")

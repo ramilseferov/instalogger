@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { ArchivedMedia } from '../../types';
 import { X, ChevronLeft, ChevronRight, Trash2, EyeOff } from 'lucide-react';
 import { useI18n } from '../../i18n';
@@ -27,41 +27,43 @@ export const InstagramStoryViewerModal: React.FC<InstagramStoryViewerModalProps>
   const { t } = useI18n();
   const [currentIndex, setCurrentIndex] = useState(0);
   const [progress, setProgress] = useState(0);
-  const STORY_DURATION = 5000; // 5 seconds per story
+  const STORY_DURATION = 5000; // 5 seconds per photo story
 
   const currentItem = items[currentIndex];
+  const isVideo = currentItem ? /\.mp4$/i.test(currentItem.relative_file_path) : false;
 
-  useEffect(() => {
-    setProgress(0);
-    const interval = 50; // update every 50ms
-    const step = 100 / (STORY_DURATION / interval);
-
-    const timer = setInterval(() => {
-      setProgress((prev) => {
-        if (prev >= 100) {
-          handleNext();
-          return 0;
-        }
-        return prev + step;
-      });
-    }, interval);
-
-    return () => clearInterval(timer);
-  }, [currentIndex, items.length]);
-
-  const handleNext = () => {
+  const handleNext = useCallback(() => {
     if (currentIndex < items.length - 1) {
       setCurrentIndex((prev) => prev + 1);
     } else {
       onClose();
     }
-  };
+  }, [currentIndex, items.length, onClose]);
 
-  const handlePrev = () => {
+  const handlePrev = useCallback(() => {
     if (currentIndex > 0) {
       setCurrentIndex((prev) => prev - 1);
     }
-  };
+  }, [currentIndex]);
+
+  useEffect(() => {
+    setProgress(0);
+    if (!currentItem || isVideo) return;
+    const interval = 50;
+    const step = 100 / (STORY_DURATION / interval);
+
+    const timer = window.setInterval(() => {
+      setProgress((prev) => Math.min(100, prev + step));
+    }, interval);
+
+    return () => window.clearInterval(timer);
+  }, [currentIndex, items.length, isVideo, currentItem]);
+
+  useEffect(() => {
+    if (!isVideo && progress >= 100) {
+      handleNext();
+    }
+  }, [isVideo, progress, handleNext]);
 
   // Keyboard navigation
   useEffect(() => {
@@ -72,11 +74,10 @@ export const InstagramStoryViewerModal: React.FC<InstagramStoryViewerModalProps>
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentIndex, items.length]);
+  }, [handleNext, handlePrev, onClose]);
 
   if (!currentItem) return null;
 
-  const isVideo = /\.mp4$/i.test(currentItem.relative_file_path);
   const postedMs = normalizeEpochMs(currentItem.posted_at);
   const postedLabel =
     postedMs > 0
@@ -178,7 +179,13 @@ export const InstagramStoryViewerModal: React.FC<InstagramStoryViewerModalProps>
               controls
               autoPlay
               playsInline
-              loop
+              onTimeUpdate={(e) => {
+                const v = e.currentTarget;
+                if (v.duration && Number.isFinite(v.duration) && v.duration > 0) {
+                  setProgress(Math.min(100, (v.currentTime / v.duration) * 100));
+                }
+              }}
+              onEnded={handleNext}
               className="w-full h-full object-contain"
               onError={(e) => {
                 const vid = e.currentTarget;
@@ -207,12 +214,12 @@ export const InstagramStoryViewerModal: React.FC<InstagramStoryViewerModalProps>
           {/* Left / Right Touch Tap Areas */}
           <div
             onClick={handlePrev}
-            className="absolute left-0 inset-y-0 w-1/3 z-20 cursor-pointer"
+            className={`absolute left-0 ${isVideo ? 'inset-y-16' : 'inset-y-0'} w-1/3 z-20 cursor-pointer`}
             title={t.previous}
           />
           <div
             onClick={handleNext}
-            className="absolute right-0 inset-y-0 w-1/3 z-20 cursor-pointer"
+            className={`absolute right-0 ${isVideo ? 'inset-y-16' : 'inset-y-0'} w-1/3 z-20 cursor-pointer`}
             title={t.next}
           />
         </div>

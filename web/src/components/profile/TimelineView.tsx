@@ -197,6 +197,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
           </div>
         );
       }
+      case 'post_added':
       case 'story_added':
       case 'story_vanished':
       case 'highlight_added':
@@ -204,8 +205,18 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
       case 'repost_added':
       case 'repost_vanished': {
         const isVanished = log.event_type.endsWith('vanished');
+        const postAddedLabel =
+          language === 'az'
+            ? 'Yeni paylaşım'
+            : language === 'ru'
+            ? 'Новая публикация'
+            : language === 'tr'
+            ? 'Yeni gönderi'
+            : 'New post';
         const label =
-          log.event_type === 'story_added'
+          log.event_type === 'post_added'
+            ? postAddedLabel
+            : log.event_type === 'story_added'
             ? t.event_story_added
             : log.event_type === 'story_vanished'
             ? t.event_story_vanished
@@ -254,7 +265,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ logs }) => {
             </span>
             {userRef && (
               <a
-                href={`https://www.instagram.com/${userRef}/`}
+                href={`https://www.instagram.com/${encodeURIComponent(userRef)}/`}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 font-mono font-medium text-[var(--accent)] hover:underline"

@@ -258,7 +258,7 @@ enum class NotificationEventKey(
                 "follower_lost" -> FOLLOWERS_LOST
                 "following_gained", "following_lost", "following_count_change", "following_change", "following_pool_flush" -> FOLLOWING_CHANGED
                 "follower_spike" -> FOLLOWER_SPIKE
-                "post_count_change", "new_post", "post_deleted", "post_vanished" -> NEW_POSTS
+                "post_added", "post_count_change", "new_post", "post_deleted", "post_vanished" -> NEW_POSTS
                 "story_posted", "story_added", "story_vanished", "highlight_archived", "highlight_added", "highlight_updated", "highlight_vanished", "highlight_item_vanished" -> STORIES_ARCHIVED
                 "repost_added" -> REPOST_ADDED
                 "repost_vanished" -> REPOST_VANISHED
@@ -725,6 +725,10 @@ class AppSettingsManager(private val context: Context) {
         } finally {
             _isTransitioning.value = false
         }
+    }
+
+    fun resetThemeTransition() {
+        _isTransitioning.value = false
     }
 
     fun setStatusBarNotifications(enabled: Boolean) {

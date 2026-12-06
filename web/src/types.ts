@@ -17,6 +17,8 @@ export interface Target {
   status: string;
   turbo_mode: boolean;
   check_interval_seconds: number;
+  session_policy?: 'auto' | 'use_session' | 'no_session';
+  api_gateway_policy?: 'global' | 'fallback' | 'priority' | 'off';
   last_checked_at: string | null;
   last_status_change_at: string | null;
   created_at: string;
@@ -420,17 +422,38 @@ export interface RepostCacheStats {
 
 export type RelayGatewayMode = 'off' | 'fallback' | 'priority';
 export type RelayGatewayPlan = 'free' | 'pro' | 'ultra' | 'mega';
+export type RelayGatewayKeyStatus = 'active' | 'quota_exceeded' | 'invalid_key' | 'paused';
+
+export interface RelayGatewayKeySlot {
+  id: string;
+  label: string;
+  key_masked: string;
+  plan: RelayGatewayPlan;
+  monthly_used: number;
+  monthly_limit: number;
+  status: RelayGatewayKeyStatus;
+  cooldown_until: number;
+  last_status: string;
+  last_error: string | null;
+  last_latency_ms: number;
+}
 
 export interface RelayGatewayFeatures {
   stories: boolean;
   comments: boolean;
   profiles: boolean;
+  posts?: boolean;
   audience: boolean;
 }
 
 export interface RelayGatewayConfig {
   has_key: boolean;
   key_masked: string;
+  keys?: RelayGatewayKeySlot[];
+  active_key_count?: number;
+  exhausted_key_count?: number;
+  invalid_key_count?: number;
+  paused_key_count?: number;
   mode: RelayGatewayMode;
   plan: RelayGatewayPlan;
   base_url: string;
@@ -457,6 +480,18 @@ export interface RelayGatewayTestResult {
 export interface RelayGatewayUpdatePayload {
   api_key?: string;
   clear_api_key?: boolean;
+  add_key?: {
+    label?: string;
+    api_key: string;
+    plan?: RelayGatewayPlan;
+  };
+  remove_key_id?: string;
+  toggle_pause_key_id?: string;
+  reset_key_id?: string;
+  update_key_plan?: {
+    id: string;
+    plan: RelayGatewayPlan;
+  };
   mode?: RelayGatewayMode;
   plan?: RelayGatewayPlan;
   base_url?: string;

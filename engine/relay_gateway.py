@@ -1,5 +1,6 @@
 """
-Provider-agnostic Cloud API Gateway client for InstaLogger Python engine.
+Provider-agnostic Multi-Key Cloud API Gateway client for InstaLogger Python engine.
+Supports up to 10 API keys with automatic quota/auth deactivation and seamless rotation.
 Uses `curl` with stdin header injection (`-H @-`) so the Bearer credential never appears
 in process arguments and TLS/HTTP2 fingerprints pass edge protections reliably on Termux/Linux.
 """
@@ -9,6 +10,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -21,6 +23,8 @@ from urllib.parse import urlparse
 
 DEFAULT_BASE_URL = "https://scraperapi.to/scrape/instagram-scraper"
 DEFAULT_DB_PATH = os.environ.get("INSTALOGGER_DB_PATH", "data/instalogger.db")
+MAX_KEYS = 10
+BURST_COOLDOWN_SEC = 60
 
 PLANS: Dict[str, Dict[str, Any]] = {
     "free": {"limit": 1_000, "min_interval": 0.65, "max_rps": 2},
@@ -29,8 +33,26 @@ PLANS: Dict[str, Dict[str, Any]] = {
     "mega": {"limit": 1_000_000, "min_interval": 0.06, "max_rps": 20},
 }
 
+_QUOTA_KEYWORDS = (
+    "quota",
+    "limit exceeded",
+    "limit reached",
+    "monthly limit",
+    "credit",
+    "insufficient",
+    "exhausted",
+    "plan limit",
+    "upgrade your plan",
+    "out of requests",
+    "no requests left",
+    "subscription expired",
+    "payment required",
+)
+
 _PACE_LOCK = threading.Lock()
 _LAST_CALL_MONO = 0.0
+_THROTTLE_LOCK = threading.Lock()
+_THROTTLE_TIMESTAMPS: Dict[str, float] = {}
 
 
 def _emit_log(level: str, message: str) -> None:
@@ -45,6 +67,21 @@ def _emit_log(level: str, message: str) -> None:
         pass
 
 
+def _emit_throttled_log(key: str, window_sec: float, level: str, message: str) -> None:
+    now = time.monotonic()
+    with _THROTTLE_LOCK:
+        last = _THROTTLE_TIMESTAMPS.get(key, 0.0)
+        if now - last < window_sec:
+            return
+        _THROTTLE_TIMESTAMPS[key] = now
+    _emit_log(level, message)
+
+
+def _clear_throttle(key: str) -> None:
+    with _THROTTLE_LOCK:
+        _THROTTLE_TIMESTAMPS.pop(key, None)
+
+
 def current_year_month() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m")
 
@@ -56,6 +93,16 @@ def mask_api_key(raw: str) -> str:
     if len(clean) <= 4:
         return "••••"
     return "••••" + clean[-4:]
+
+
+def is_quota_exceeded_error(http_code: int, raw_message: str = "") -> bool:
+    """Detect monthly/credit quota exhaustion vs transient burst rate limiting."""
+    if http_code == 402:
+        return True
+    msg = (raw_message or "").strip().lower()
+    if not msg:
+        return False
+    return any(kw in msg for kw in _QUOTA_KEYWORDS)
 
 
 def validate_base_url(raw_url: str) -> Tuple[bool, str]:
@@ -106,6 +153,164 @@ def _open_db(db_path: str = DEFAULT_DB_PATH) -> Optional[sqlite3.Connection]:
         return None
 
 
+def _normalize_plan(raw: Optional[str]) -> str:
+    p = (raw or "free").strip().lower()
+    return p if p in PLANS else "free"
+
+
+def _normalize_key_slot(raw: Dict[str, Any], index: int, month_now: str) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    api_key = str(raw.get("api_key") or "").strip()
+    if not api_key:
+        return None
+    plan = _normalize_plan(raw.get("plan"))
+    monthly_limit = int(raw.get("monthly_limit") or PLANS[plan]["limit"])
+    if monthly_limit <= 0:
+        monthly_limit = PLANS[plan]["limit"]
+    stored_month = str(raw.get("usage_month") or month_now).strip()
+    status = str(raw.get("status") or "active").strip().lower()
+    if status not in ("active", "quota_exceeded", "invalid_key", "paused"):
+        status = "active"
+    try:
+        used = max(0, int(raw.get("monthly_used") or 0))
+    except Exception:
+        used = 0
+    if stored_month != month_now:
+        used = 0
+        if status == "quota_exceeded":
+            status = "active"
+    if status == "active" and monthly_limit > 0 and used >= monthly_limit:
+        status = "quota_exceeded"
+    try:
+        cooldown_until = int(raw.get("cooldown_until") or 0)
+    except Exception:
+        cooldown_until = 0
+    key_id = str(raw.get("id") or "").strip() or f"key_{index + 1}_{secrets.token_hex(3)}"
+    label = str(raw.get("label") or f"Key #{index + 1}").strip()[:40] or f"Key #{index + 1}"
+    return {
+        "id": key_id,
+        "label": label,
+        "api_key": api_key,
+        "plan": plan,
+        "monthly_limit": monthly_limit,
+        "monthly_used": used,
+        "usage_month": month_now,
+        "status": status,
+        "cooldown_until": cooldown_until,
+        "last_status": str(raw.get("last_status") or "idle"),
+        "last_error": str(raw.get("last_error") or "")[:240],
+        "last_latency_ms": max(0, int(raw.get("last_latency_ms") or 0)),
+    }
+
+
+def _resolve_effective_mode(global_mode: str, policy_override: Optional[str] = None) -> str:
+    raw = (
+        policy_override
+        if policy_override is not None and str(policy_override).strip() != ""
+        else os.environ.get("INSTALOGGER_TARGET_GATEWAY_POLICY", "")
+    )
+    norm = str(raw or "").strip().lower()
+    if norm in ("off", "fallback", "priority"):
+        return norm
+    return global_mode
+
+
+def _persist_pool_slots(
+    slots: List[Dict[str, Any]],
+    last_status: str,
+    last_latency_ms: int,
+    last_error: str,
+    db_path: str = DEFAULT_DB_PATH,
+    updated_slot: Optional[Dict[str, Any]] = None,
+    usage_delta: int = 0,
+) -> None:
+    conn = _open_db(db_path)
+    if conn is None:
+        return
+    try:
+        conn.isolation_level = None
+        month_now = current_year_month()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            merged_slots: List[Dict[str, Any]] = list(slots[:MAX_KEYS])
+            if updated_slot is not None:
+                row = conn.execute(
+                    "SELECT value FROM system_settings WHERE key = 'relay_api_keys_json'"
+                ).fetchone()
+                persisted_slots: List[Dict[str, Any]] = []
+                if row and row[0]:
+                    try:
+                        parsed = json.loads(row[0])
+                        if isinstance(parsed, list):
+                            for idx, item in enumerate(parsed[:MAX_KEYS]):
+                                norm = _normalize_key_slot(item, idx, month_now)
+                                if norm:
+                                    persisted_slots.append(norm)
+                    except Exception:
+                        persisted_slots = []
+                if persisted_slots:
+                    merged_slots = persisted_slots
+                target_id = updated_slot.get("id")
+                found_idx = next((i for i, s in enumerate(merged_slots) if s.get("id") == target_id), None)
+                if found_idx is not None:
+                    cur = dict(merged_slots[found_idx])
+                    if usage_delta > 0:
+                        cur["monthly_used"] = max(0, int(cur.get("monthly_used") or 0)) + usage_delta
+                    if updated_slot.get("status") == "quota_exceeded":
+                        cur["status"] = "quota_exceeded"
+                        cur["monthly_used"] = max(
+                            int(cur.get("monthly_used") or 0),
+                            int(cur.get("monthly_limit") or 0),
+                        )
+                    elif updated_slot.get("status") in ("invalid_key", "paused"):
+                        cur["status"] = updated_slot["status"]
+                    elif cur.get("status") != "paused":
+                        cur["status"] = (
+                            "quota_exceeded"
+                            if (int(cur.get("monthly_limit") or 0) > 0 and int(cur.get("monthly_used") or 0) >= int(cur.get("monthly_limit") or 0))
+                            else "active"
+                        )
+                    cur["usage_month"] = month_now
+                    cur["cooldown_until"] = int(updated_slot.get("cooldown_until") or 0)
+                    cur["last_status"] = str(updated_slot.get("last_status") or last_status)
+                    cur["last_error"] = str(updated_slot.get("last_error") or "")[:240]
+                    cur["last_latency_ms"] = max(0, int(updated_slot.get("last_latency_ms") or last_latency_ms))
+                    merged_slots[found_idx] = cur
+                    # Sync caller's local copy
+                    updated_slot["monthly_used"] = cur["monthly_used"]
+                    updated_slot["status"] = cur["status"]
+
+            total_used = sum(int(k.get("monthly_used") or 0) for k in merged_slots)
+            payload_json = json.dumps(merged_slots[:MAX_KEYS], ensure_ascii=False)
+            primary_key = merged_slots[0]["api_key"] if merged_slots else ""
+            for k, v in [
+                ("relay_api_keys_json", payload_json),
+                ("relay_api_key", primary_key),
+                ("relay_api_usage_month", month_now),
+                ("relay_api_monthly_used", str(max(0, total_used))),
+                ("relay_last_status", last_status),
+                ("relay_last_latency_ms", str(max(0, int(last_latency_ms)))),
+                ("relay_last_error", (last_error or "")[:240]),
+                ("relay_last_checked_at", datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")),
+            ]:
+                conn.execute(
+                    "INSERT INTO system_settings (key, value) VALUES (?1, ?2) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (k, v),
+                )
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+    except Exception:
+        pass
+    finally:
+        conn.close()
+
+
 def load_gateway_config(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
     settings: Dict[str, str] = {}
     conn = _open_db(db_path)
@@ -121,42 +326,96 @@ def load_gateway_config(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
         finally:
             conn.close()
 
-    api_key = (settings.get("relay_api_key") or os.environ.get("INSTALOGGER_RELAY_API_KEY") or "").strip()
+    month_now = current_year_month()
     mode = (settings.get("relay_api_mode") or "fallback").strip().lower()
     if mode not in ("off", "fallback", "priority"):
         mode = "fallback"
 
-    plan = (settings.get("relay_api_plan") or "free").strip().lower()
-    if plan not in PLANS:
-        plan = "free"
+    default_plan = _normalize_plan(settings.get("relay_api_plan"))
 
     raw_url = (settings.get("relay_api_base_url") or DEFAULT_BASE_URL).strip().rstrip("/")
     ok_url, clean_url = validate_base_url(raw_url)
     base_url = clean_url if ok_url else DEFAULT_BASE_URL
 
-    month_now = current_year_month()
-    stored_month = (settings.get("relay_api_usage_month") or "").strip()
-    try:
-        monthly_used = int(settings.get("relay_api_monthly_used") or "0") if stored_month == month_now else 0
-    except ValueError:
-        monthly_used = 0
-    monthly_limit = PLANS[plan]["limit"]
+    slots: List[Dict[str, Any]] = []
+    raw_pool_json = (settings.get("relay_api_keys_json") or "").strip()
+    if raw_pool_json:
+        try:
+            parsed = json.loads(raw_pool_json)
+            if isinstance(parsed, list):
+                for idx, item in enumerate(parsed[:MAX_KEYS]):
+                    norm = _normalize_key_slot(item, idx, month_now)
+                    if norm:
+                        slots.append(norm)
+        except Exception:
+            slots = []
+
+    # One-time migration from legacy single key or environment variable
+    if not slots:
+        legacy_key = (settings.get("relay_api_key") or os.environ.get("INSTALOGGER_RELAY_API_KEY") or "").strip()
+        if legacy_key:
+            stored_month = (settings.get("relay_api_usage_month") or "").strip()
+            try:
+                legacy_used = int(settings.get("relay_api_monthly_used") or "0") if stored_month == month_now else 0
+            except ValueError:
+                legacy_used = 0
+            norm = _normalize_key_slot(
+                {
+                    "id": "key_primary",
+                    "label": "Primary Key",
+                    "api_key": legacy_key,
+                    "plan": default_plan,
+                    "monthly_limit": PLANS[default_plan]["limit"],
+                    "monthly_used": max(0, legacy_used),
+                    "usage_month": month_now,
+                    "status": "active",
+                },
+                0,
+                month_now,
+            )
+            if norm:
+                slots.append(norm)
+
+    now_sec = int(time.time())
+    active_slots = [
+        k for k in slots
+        if k["status"] == "active"
+        and (k["monthly_limit"] <= 0 or k["monthly_used"] < k["monthly_limit"])
+    ]
+    usable_slots = [k for k in active_slots if k["cooldown_until"] <= now_sec]
+    exhausted_count = sum(1 for k in slots if k["status"] == "quota_exceeded")
+    invalid_count = sum(1 for k in slots if k["status"] == "invalid_key")
+    paused_count = sum(1 for k in slots if k["status"] == "paused")
+
+    total_used = sum(k["monthly_used"] for k in slots)
+    total_limit = sum(k["monthly_limit"] for k in slots) if slots else PLANS[default_plan]["limit"]
+    min_interval = min((PLANS[k["plan"]]["min_interval"] for k in active_slots), default=PLANS[default_plan]["min_interval"])
+
+    primary_key = active_slots[0]["api_key"] if active_slots else (slots[0]["api_key"] if slots else "")
 
     return {
-        "api_key": api_key,
-        "has_key": bool(api_key),
-        "key_masked": mask_api_key(api_key),
+        "api_key": primary_key,
+        "has_key": bool(slots),
+        "has_active_key": bool(active_slots),
+        "has_usable_key": bool(usable_slots),
+        "key_masked": mask_api_key(primary_key),
+        "keys": slots,
+        "active_key_count": len(active_slots),
+        "exhausted_key_count": exhausted_count,
+        "invalid_key_count": invalid_count,
+        "paused_key_count": paused_count,
         "mode": mode,
-        "plan": plan,
+        "plan": default_plan,
         "base_url": base_url,
-        "monthly_used": max(0, monthly_used),
-        "monthly_limit": monthly_limit,
+        "monthly_used": max(0, total_used),
+        "monthly_limit": max(1, total_limit),
         "usage_month": month_now,
-        "min_interval": PLANS[plan]["min_interval"],
+        "min_interval": min_interval,
         "features": {
             "stories": _bool_setting(settings.get("relay_feat_stories"), True),
             "comments": _bool_setting(settings.get("relay_feat_comments"), True),
             "profiles": _bool_setting(settings.get("relay_feat_profiles"), True),
+            "posts": _bool_setting(settings.get("relay_feat_posts"), True),
             "audience": _bool_setting(settings.get("relay_feat_audience"), True),
         },
         "last_status": settings.get("relay_last_status") or "idle",
@@ -165,55 +424,19 @@ def load_gateway_config(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
     }
 
 
-def _record_usage(
-    status: str,
-    latency_ms: int,
-    error_msg: str = "",
-    increment: bool = True,
-    db_path: str = DEFAULT_DB_PATH,
-) -> None:
-    conn = _open_db(db_path)
-    if conn is None:
-        return
-    try:
-        month_now = current_year_month()
-        with conn:
-            if increment:
-                cur = conn.execute(
-                    "SELECT key, value FROM system_settings WHERE key IN ('relay_api_usage_month', 'relay_api_monthly_used')"
-                )
-                rows = dict(cur.fetchall())
-                prev_month = str(rows.get("relay_api_usage_month") or "")
-                try:
-                    prev_used = int(rows.get("relay_api_monthly_used") or "0") if prev_month == month_now else 0
-                except ValueError:
-                    prev_used = 0
-                next_used = prev_used + 1
-                conn.execute(
-                    "INSERT INTO system_settings (key, value) VALUES ('relay_api_usage_month', ?1) "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    (month_now,),
-                )
-                conn.execute(
-                    "INSERT INTO system_settings (key, value) VALUES ('relay_api_monthly_used', ?1) "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    (str(next_used),),
-                )
-            for k, v in [
-                ("relay_last_status", status),
-                ("relay_last_latency_ms", str(max(0, int(latency_ms)))),
-                ("relay_last_error", (error_msg or "")[:240]),
-                ("relay_last_checked_at", datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")),
-            ]:
-                conn.execute(
-                    "INSERT INTO system_settings (key, value) VALUES (?1, ?2) "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    (k, v),
-                )
-    except Exception:
-        pass
-    finally:
-        conn.close()
+def _select_candidate_keys(cfg: Dict[str, Any], preferred_key_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    slots = list(cfg.get("keys") or [])
+    if preferred_key_id:
+        return [k for k in slots if k["id"] == preferred_key_id]
+    now_sec = int(time.time())
+    candidates = [
+        k for k in slots
+        if k["status"] == "active"
+        and (k["monthly_limit"] <= 0 or k["monthly_used"] < k["monthly_limit"])
+        and k["cooldown_until"] <= now_sec
+    ]
+    candidates.sort(key=lambda k: (k["monthly_used"] / max(1, k["monthly_limit"]), k["monthly_used"]))
+    return candidates
 
 
 def _pace(min_interval: float) -> None:
@@ -254,7 +477,7 @@ def _has_next_page(container: Optional[Dict[str, Any]]) -> bool:
 
 
 class RelayGatewayClient:
-    """Thread-safe Cloud API Gateway client shared across Python workers."""
+    """Thread-safe Multi-Key Cloud API Gateway client shared across Python workers."""
 
     def __init__(self, db_path: str = DEFAULT_DB_PATH):
         self.db_path = db_path
@@ -262,59 +485,58 @@ class RelayGatewayClient:
     def config(self) -> Dict[str, Any]:
         return load_gateway_config(self.db_path)
 
-    def is_operational(self, feature: Optional[str] = None) -> bool:
+    def _feature_enabled(self, cfg: Dict[str, Any], feature: Optional[str]) -> bool:
+        if not feature:
+            return True
+        feats = cfg.get("features") or {}
+        if feature in feats:
+            return bool(feats[feature])
+        if feature in ("highlights", "stories_and_highlights"):
+            return bool(feats.get("stories", True))
+        if feature in ("reels", "tagged_posts"):
+            return bool(feats.get("posts", feats.get("profiles", True)))
+        return True
+
+    def get_configured_host(self) -> Optional[str]:
         cfg = self.config()
-        if not cfg["has_key"] or cfg["mode"] == "off":
+        try:
+            host = (urlparse(cfg.get("base_url") or "").hostname or "").strip().lower()
+            return host or None
+        except Exception:
+            return None
+
+    def is_operational(self, feature: Optional[str] = None, policy_override: Optional[str] = None) -> bool:
+        cfg = self.config()
+        effective_mode = _resolve_effective_mode(cfg["mode"], policy_override)
+        if not cfg["has_active_key"] or effective_mode == "off":
             return False
-        if cfg["monthly_limit"] > 0 and cfg["monthly_used"] >= cfg["monthly_limit"]:
-            return False
-        if feature and not cfg["features"].get(feature, True):
+        if not self._feature_enabled(cfg, feature):
             return False
         return True
 
-    def should_try_first(self, feature: str, has_session: bool) -> bool:
+    def should_try_first(self, feature: str, has_session: bool, policy_override: Optional[str] = None) -> bool:
         cfg = self.config()
-        if not cfg["has_key"] or cfg["mode"] == "off":
+        effective_mode = _resolve_effective_mode(cfg["mode"], policy_override)
+        if not cfg["has_active_key"] or effective_mode == "off":
             return False
-        if cfg["monthly_limit"] > 0 and cfg["monthly_used"] >= cfg["monthly_limit"]:
+        if not self._feature_enabled(cfg, feature):
             return False
-        if not cfg["features"].get(feature, True):
-            return False
-        if cfg["mode"] == "priority":
+        if effective_mode == "priority":
             return True
-        return cfg["mode"] == "fallback" and not has_session
+        if effective_mode == "fallback" and not has_session:
+            # Sessionless stories, highlights, and comments are login-walled natively -> gateway first
+            return feature in ("stories", "highlights", "stories_and_highlights", "comments")
+        return False
 
-    def should_try_as_fallback(self, feature: str) -> bool:
+    def should_try_as_fallback(self, feature: str, policy_override: Optional[str] = None) -> bool:
         cfg = self.config()
-        if not cfg["has_key"] or cfg["mode"] != "fallback":
+        effective_mode = _resolve_effective_mode(cfg["mode"], policy_override)
+        if not cfg["has_active_key"] or effective_mode != "fallback":
             return False
-        if cfg["monthly_limit"] > 0 and cfg["monthly_used"] >= cfg["monthly_limit"]:
-            return False
-        return bool(cfg["features"].get(feature, True))
+        return self._feature_enabled(cfg, feature)
 
-    def _post(self, endpoint: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        cfg = self.config()
-        api_key = cfg["api_key"]
-        if not api_key:
-            return {"status": "AUTH_ERROR", "http_code": 0, "latency_ms": 0, "error": "API key not configured", "root": None}
-
-        ok_url, base_url = validate_base_url(cfg["base_url"])
-        if not ok_url:
-            _record_usage("error", 0, base_url, increment=False, db_path=self.db_path)
-            return {"status": "API_ERROR", "http_code": 0, "latency_ms": 0, "error": base_url, "root": None}
-
-        if cfg["monthly_limit"] > 0 and cfg["monthly_used"] >= cfg["monthly_limit"]:
-            msg = f"Monthly budget reached ({cfg['monthly_used']}/{cfg['monthly_limit']})"
-            _record_usage("rate_limited", 0, msg, increment=False, db_path=self.db_path)
-            return {"status": "RATE_LIMITED", "http_code": 429, "latency_ms": 0, "error": msg, "root": None}
-
-        _pace(float(cfg["min_interval"]))
-        url = f"{base_url}/{endpoint.lstrip('/')}"
-        body_str = json.dumps(payload, ensure_ascii=False)
+    def _single_http_post(self, url: str, api_key: str, body_str: str) -> Tuple[int, str, int, Optional[str]]:
         started = time.monotonic()
-
-        http_code = 0
-        raw_body = ""
         curl_bin = shutil.which("curl")
         try:
             if curl_bin:
@@ -328,7 +550,7 @@ class RelayGatewayClient:
                     "-H", "@-",
                     "-H", "Content-Type: application/json",
                     "-H", "Accept: application/json",
-                    "-H", "User-Agent: InstaLogger-Relay/1.0",
+                    "-H", "User-Agent: InstaLogger-Relay/2.0",
                     "--data-raw", body_str,
                     "-w", "\n%{http_code}",
                     url,
@@ -343,16 +565,11 @@ class RelayGatewayClient:
                 latency_ms = max(1, int((time.monotonic() - started) * 1000))
                 if proc.returncode != 0 and not proc.stdout:
                     err = (proc.stderr or f"curl exit {proc.returncode}").strip()[:180]
-                    _record_usage("network_error", latency_ms, err, increment=False, db_path=self.db_path)
-                    _emit_log("W", f"Gateway /{endpoint} network error: {err}")
-                    return {"status": "NETWORK_ERROR", "http_code": 0, "latency_ms": latency_ms, "error": err, "root": None}
+                    return 0, "", latency_ms, err
                 out_lines = proc.stdout.rsplit("\n", 1)
                 if len(out_lines) == 2 and out_lines[1].strip().isdigit():
-                    raw_body = out_lines[0]
-                    http_code = int(out_lines[1].strip())
-                else:
-                    raw_body = proc.stdout
-                    http_code = 200 if proc.returncode == 0 else 0
+                    return int(out_lines[1].strip()), out_lines[0], latency_ms, None
+                return (200 if proc.returncode == 0 else 0), proc.stdout, latency_ms, None
             else:
                 import requests
                 resp = requests.post(
@@ -361,76 +578,190 @@ class RelayGatewayClient:
                         "Authorization": f"Bearer {api_key}",
                         "Content-Type": "application/json",
                         "Accept": "application/json",
-                        "User-Agent": "InstaLogger-Relay/1.0",
+                        "User-Agent": "InstaLogger-Relay/2.0",
                     },
                     data=body_str.encode("utf-8"),
                     timeout=(20, 120),
                     allow_redirects=False,
                 )
                 latency_ms = max(1, int((time.monotonic() - started) * 1000))
-                http_code = resp.status_code
-                raw_body = resp.text or ""
+                return resp.status_code, resp.text or "", latency_ms, None
         except Exception as exc:
             latency_ms = max(1, int((time.monotonic() - started) * 1000))
-            err = f"{type(exc).__name__}: {str(exc)[:140]}"
-            _record_usage("network_error", latency_ms, err, increment=False, db_path=self.db_path)
-            _emit_log("W", f"Gateway /{endpoint} exception: {err}")
-            return {"status": "NETWORK_ERROR", "http_code": 0, "latency_ms": latency_ms, "error": err, "root": None}
+            return 0, "", latency_ms, f"{type(exc).__name__}: {str(exc)[:140]}"
 
-        parsed_json: Optional[Dict[str, Any]] = None
-        if raw_body.strip().startswith("{"):
-            try:
-                parsed_json = json.loads(raw_body)
-            except Exception:
-                parsed_json = None
+    def _post(
+        self,
+        endpoint: str,
+        payload: Dict[str, Any],
+        preferred_key_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        cfg = self.config()
+        all_slots: List[Dict[str, Any]] = list(cfg.get("keys") or [])
+        if not all_slots:
+            return {"status": "AUTH_ERROR", "http_code": 0, "latency_ms": 0, "error": "No API keys configured", "root": None}
 
-        def _err_from_body(default_msg: str) -> str:
-            if isinstance(parsed_json, dict):
-                for key in ("message", "error", "detail"):
-                    v = parsed_json.get(key)
-                    if isinstance(v, str) and v.strip():
-                        return v.strip()[:200]
-                    if isinstance(v, dict) and isinstance(v.get("message"), str):
-                        return v["message"].strip()[:200]
-            return default_msg
+        ok_url, base_url = validate_base_url(cfg["base_url"])
+        if not ok_url:
+            _persist_pool_slots(all_slots, "error", 0, base_url, db_path=self.db_path)
+            return {"status": "API_ERROR", "http_code": 0, "latency_ms": 0, "error": base_url, "root": None}
 
-        if http_code in (401, 403):
-            msg = _err_from_body(f"HTTP {http_code} authentication rejected")
-            _record_usage("auth_error", latency_ms, msg, increment=True, db_path=self.db_path)
-            _emit_log("W", f"Gateway /{endpoint} auth error HTTP {http_code} ({latency_ms}ms)")
-            return {"status": "AUTH_ERROR", "http_code": http_code, "latency_ms": latency_ms, "error": msg, "root": None}
+        candidates = _select_candidate_keys(cfg, preferred_key_id=preferred_key_id)
+        if not candidates:
+            msg = (
+                f"All API keys exhausted or inactive "
+                f"(exhausted={cfg['exhausted_key_count']}, invalid={cfg['invalid_key_count']}, paused={cfg['paused_key_count']})"
+            )
+            _emit_throttled_log("gateway_pool_exhausted", 600.0, "W", msg)
+            _persist_pool_slots(all_slots, "rate_limited", 0, msg, db_path=self.db_path)
+            return {"status": "RATE_LIMITED", "http_code": 429, "latency_ms": 0, "error": msg, "root": None}
 
-        if http_code == 429:
-            msg = _err_from_body("HTTP 429 rate limited")
-            _record_usage("rate_limited", latency_ms, msg, increment=True, db_path=self.db_path)
-            _emit_log("W", f"Gateway /{endpoint} rate limited ({latency_ms}ms)")
-            return {"status": "RATE_LIMITED", "http_code": http_code, "latency_ms": latency_ms, "error": msg, "root": None}
+        url = f"{base_url}/{endpoint.lstrip('/')}"
+        body_str = json.dumps(payload, ensure_ascii=False)
+        slot_by_id = {s["id"]: s for s in all_slots}
 
-        if not (200 <= http_code <= 299):
-            msg = _err_from_body(f"HTTP {http_code} from gateway")
-            _record_usage("error", latency_ms, msg, increment=True, db_path=self.db_path)
-            _emit_log("W", f"Gateway /{endpoint} HTTP {http_code} ({latency_ms}ms)")
-            return {"status": "API_ERROR", "http_code": http_code, "latency_ms": latency_ms, "error": msg, "root": None}
+        last_failure: Dict[str, Any] = {
+            "status": "RATE_LIMITED",
+            "http_code": 429,
+            "latency_ms": 0,
+            "error": "No active API keys available",
+            "root": None,
+        }
 
-        if parsed_json is None:
-            msg = "Invalid JSON response from gateway"
-            _record_usage("error", latency_ms, msg, increment=True, db_path=self.db_path)
-            return {"status": "API_ERROR", "http_code": http_code, "latency_ms": latency_ms, "error": msg, "root": None}
+        for cand in candidates:
+            slot = slot_by_id.get(cand["id"], cand)
+            _pace(float(PLANS[slot["plan"]]["min_interval"]))
+            http_code, raw_body, latency_ms, net_err = self._single_http_post(url, slot["api_key"], body_str)
 
-        if parsed_json.get("error"):
-            msg = _err_from_body("Gateway returned error payload")
-            _record_usage("error", latency_ms, msg, increment=True, db_path=self.db_path)
-            return {"status": "API_ERROR", "http_code": http_code, "latency_ms": latency_ms, "error": msg, "root": None}
+            if net_err is not None:
+                slot["last_status"] = "network_error"
+                slot["last_error"] = net_err
+                slot["last_latency_ms"] = latency_ms
+                _persist_pool_slots(all_slots, "network_error", latency_ms, net_err, db_path=self.db_path, updated_slot=slot, usage_delta=0)
+                _emit_log("W", f"Gateway /{endpoint} [{slot['label']}] network error: {net_err}")
+                return {"status": "NETWORK_ERROR", "http_code": 0, "latency_ms": latency_ms, "error": net_err, "root": None}
 
-        _record_usage("ok", latency_ms, "", increment=True, db_path=self.db_path)
-        _emit_log("D", f"Gateway /{endpoint} OK ({latency_ms}ms)")
-        return {"status": "SUCCESS", "http_code": http_code, "latency_ms": latency_ms, "error": None, "root": parsed_json}
+            parsed_json: Optional[Dict[str, Any]] = None
+            if raw_body.strip().startswith("{"):
+                try:
+                    parsed_json = json.loads(raw_body)
+                except Exception:
+                    parsed_json = None
+
+            def _err_from_body(default_msg: str) -> str:
+                if isinstance(parsed_json, dict):
+                    for key in ("message", "error", "detail"):
+                        v = parsed_json.get(key)
+                        if isinstance(v, str) and v.strip():
+                            return v.strip()[:200]
+                        if isinstance(v, dict) and isinstance(v.get("message"), str):
+                            return v["message"].strip()[:200]
+                return default_msg
+
+            body_err_text = _err_from_body("")
+
+            # 1) Quota exhaustion -> auto-deactivate this key slot & rotate to next key
+            if http_code == 402 or is_quota_exceeded_error(http_code, body_err_text):
+                msg = body_err_text or f"HTTP {http_code} monthly quota reached"
+                slot["status"] = "quota_exceeded"
+                slot["monthly_used"] = max(slot["monthly_used"], slot["monthly_limit"])
+                slot["last_status"] = "quota_exceeded"
+                slot["last_error"] = msg
+                slot["last_latency_ms"] = latency_ms
+                _persist_pool_slots(all_slots, "quota_exceeded", latency_ms, msg, db_path=self.db_path, updated_slot=slot, usage_delta=0)
+                _emit_log("W", f"Gateway key '{slot['label']}' reached limit — auto-deactivated ({msg})")
+                last_failure = {"status": "RATE_LIMITED", "http_code": http_code, "latency_ms": latency_ms, "error": msg, "root": None}
+                continue
+
+            # 2) Auth error -> auto-deactivate invalid key & rotate to next key
+            if http_code in (401, 403):
+                msg = body_err_text or f"HTTP {http_code} authentication rejected"
+                slot["status"] = "invalid_key"
+                slot["last_status"] = "auth_error"
+                slot["last_error"] = msg
+                slot["last_latency_ms"] = latency_ms
+                _persist_pool_slots(all_slots, "auth_error", latency_ms, msg, db_path=self.db_path, updated_slot=slot, usage_delta=0)
+                _emit_log("W", f"Gateway key '{slot['label']}' rejected (HTTP {http_code}) — auto-deactivated")
+                last_failure = {"status": "AUTH_ERROR", "http_code": http_code, "latency_ms": latency_ms, "error": msg, "root": None}
+                continue
+
+            # 3) Transient burst HTTP 429 -> 60s cooldown on this key & rotate to next key
+            if http_code == 429:
+                msg = body_err_text or "HTTP 429 burst rate limit"
+                slot["cooldown_until"] = int(time.time()) + BURST_COOLDOWN_SEC
+                slot["last_status"] = "rate_limited"
+                slot["last_error"] = msg
+                slot["last_latency_ms"] = latency_ms
+                _persist_pool_slots(all_slots, "rate_limited", latency_ms, msg, db_path=self.db_path, updated_slot=slot, usage_delta=0)
+                _emit_log("W", f"Gateway key '{slot['label']}' burst-limited (60s cooldown), rotating")
+                last_failure = {"status": "RATE_LIMITED", "http_code": http_code, "latency_ms": latency_ms, "error": msg, "root": None}
+                continue
+
+            # 4) Other HTTP / payload errors
+            if not (200 <= http_code <= 299):
+                msg = body_err_text or f"HTTP {http_code} from gateway"
+                slot["monthly_used"] += 1
+                slot["last_status"] = "error"
+                slot["last_error"] = msg
+                slot["last_latency_ms"] = latency_ms
+                if slot["monthly_limit"] > 0 and slot["monthly_used"] >= slot["monthly_limit"]:
+                    slot["status"] = "quota_exceeded"
+                _persist_pool_slots(all_slots, "error", latency_ms, msg, db_path=self.db_path, updated_slot=slot, usage_delta=1)
+                _emit_log("W", f"Gateway /{endpoint} [{slot['label']}] HTTP {http_code} ({latency_ms}ms)")
+                return {"status": "API_ERROR", "http_code": http_code, "latency_ms": latency_ms, "error": msg, "root": None}
+
+            if parsed_json is None:
+                msg = "Invalid JSON response from gateway"
+                slot["monthly_used"] += 1
+                slot["last_status"] = "error"
+                slot["last_error"] = msg
+                slot["last_latency_ms"] = latency_ms
+                _persist_pool_slots(all_slots, "error", latency_ms, msg, db_path=self.db_path, updated_slot=slot, usage_delta=1)
+                return {"status": "API_ERROR", "http_code": http_code, "latency_ms": latency_ms, "error": msg, "root": None}
+
+            if parsed_json.get("error"):
+                msg = body_err_text or "Gateway returned error payload"
+                if is_quota_exceeded_error(http_code, msg):
+                    slot["status"] = "quota_exceeded"
+                    slot["monthly_used"] = max(slot["monthly_used"], slot["monthly_limit"])
+                    slot["last_status"] = "quota_exceeded"
+                    slot["last_error"] = msg
+                    slot["last_latency_ms"] = latency_ms
+                    _persist_pool_slots(all_slots, "quota_exceeded", latency_ms, msg, db_path=self.db_path, updated_slot=slot, usage_delta=0)
+                    _emit_log("W", f"Gateway key '{slot['label']}' quota error in payload — auto-deactivated")
+                    last_failure = {"status": "RATE_LIMITED", "http_code": http_code, "latency_ms": latency_ms, "error": msg, "root": None}
+                    continue
+                slot["monthly_used"] += 1
+                slot["last_status"] = "error"
+                slot["last_error"] = msg
+                slot["last_latency_ms"] = latency_ms
+                _persist_pool_slots(all_slots, "error", latency_ms, msg, db_path=self.db_path, updated_slot=slot, usage_delta=1)
+                return {"status": "API_ERROR", "http_code": http_code, "latency_ms": latency_ms, "error": msg, "root": None}
+
+            # 5) Success!
+            slot["monthly_used"] += 1
+            slot["cooldown_until"] = 0
+            slot["last_status"] = "ok"
+            slot["last_error"] = ""
+            slot["last_latency_ms"] = latency_ms
+            if slot["status"] != "paused":
+                slot["status"] = "quota_exceeded" if (slot["monthly_limit"] > 0 and slot["monthly_used"] >= slot["monthly_limit"]) else "active"
+            _clear_throttle("gateway_pool_exhausted")
+            _persist_pool_slots(all_slots, "ok", latency_ms, "", db_path=self.db_path, updated_slot=slot, usage_delta=1)
+            _emit_log("D", f"Gateway /{endpoint} [{slot['label']}] OK ({latency_ms}ms)")
+            return {"status": "SUCCESS", "http_code": http_code, "latency_ms": latency_ms, "error": None, "root": parsed_json, "key_id": slot["id"]}
+
+        return last_failure
 
     # --- 11 Normalized Endpoint Methods ---
 
-    def fetch_user_info(self, username: str) -> Tuple[str, Optional[Dict[str, Any]], Dict[str, Any]]:
+    def fetch_user_info(
+        self,
+        username: str,
+        preferred_key_id: Optional[str] = None,
+    ) -> Tuple[str, Optional[Dict[str, Any]], Dict[str, Any]]:
         clean = username.strip().lstrip("@").lower()
-        res = self._post("userInfo", {"username": clean})
+        res = self._post("userInfo", {"username": clean}, preferred_key_id=preferred_key_id)
         if res["status"] != "SUCCESS":
             return res["status"], None, res
         container = _unwrap_result(res["root"])
@@ -458,7 +789,6 @@ class RelayGatewayClient:
         if not uid and not avatar and followers == 0 and posts_cnt == 0 and not full_name and not bio:
             return "API_ERROR", None, res
 
-        # Return exact shape expected by InstagramClient.fetch_web_profile / parse_profile_metadata
         user_obj = {
             "id": uid,
             "pk": uid,
@@ -733,7 +1063,11 @@ class RelayGatewayClient:
         status = "EMPTY" if not items else ("PARTIAL" if more else "SUCCESS")
         return status, items, {**res, "has_next_page": more}
 
-    def test_connection(self, probe_username: str = "instagram") -> Dict[str, Any]:
+    def test_connection(
+        self,
+        probe_username: str = "instagram",
+        key_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         cfg = self.config()
         if not cfg["has_key"]:
             return {
@@ -741,10 +1075,10 @@ class RelayGatewayClient:
                 "status": "AUTH_ERROR",
                 "http_code": 0,
                 "latency_ms": 0,
-                "message": "API key is not configured",
+                "message": "No API keys configured",
                 "sample_username": None,
             }
-        status, data, meta = self.fetch_user_info(probe_username or "instagram")
+        status, data, meta = self.fetch_user_info(probe_username or "instagram", preferred_key_id=key_id)
         ok = status == "SUCCESS" and bool(data)
         user = ((data or {}).get("data") or {}).get("user") if ok else None
         uname = user.get("username") if isinstance(user, dict) else None

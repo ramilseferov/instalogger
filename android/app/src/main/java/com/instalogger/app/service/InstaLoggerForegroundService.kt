@@ -360,6 +360,12 @@ class InstaLoggerForegroundService : Service() {
 
         val contentIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (!targetUsername.isNullOrBlank()) {
+                putExtra(MainActivity.EXTRA_TARGET_USERNAME, targetUsername)
+            }
+            if (!eventType.isNullOrBlank()) {
+                putExtra(MainActivity.EXTRA_EVENT_TYPE, eventType)
+            }
         }
         val pendingContent = PendingIntent.getActivity(
             this,
@@ -401,6 +407,7 @@ class InstaLoggerForegroundService : Service() {
             action = NotificationActionReceiver.ACTION_MARK_READ
             putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, id)
             putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_TAG, notifTag)
+            putExtra(NotificationActionReceiver.EXTRA_SYSTEM_NOTIF_ID, notifIntId)
         }
         val pendingMarkRead = PendingIntent.getBroadcast(
             this,
@@ -484,6 +491,12 @@ class InstaLoggerForegroundService : Service() {
 
         val contentIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (!targetUsername.isNullOrBlank()) {
+                putExtra(MainActivity.EXTRA_TARGET_USERNAME, targetUsername)
+            }
+            if (!eventType.isNullOrBlank()) {
+                putExtra(MainActivity.EXTRA_EVENT_TYPE, eventType)
+            }
         }
         val pendingContent = PendingIntent.getActivity(
             this,
@@ -652,6 +665,28 @@ class InstaLoggerForegroundService : Service() {
 
         fun refreshLanguageNotification() {
             instance?.updateForegroundNotificationLanguage()
+        }
+
+        fun resetTargetBackoff(username: String) {
+            val svc = instance ?: return
+            val clean = username.trim().trimStart('@')
+            if (clean.isBlank()) return
+            svc.consecutiveFailures.keys.filter { it.equals(clean, ignoreCase = true) }.forEach {
+                svc.consecutiveFailures.remove(it)
+            }
+            svc.failureBackoffUntilMs.keys.filter { it.equals(clean, ignoreCase = true) }.forEach {
+                svc.failureBackoffUntilMs.remove(it)
+            }
+            svc.lastBackfillAttemptMs.keys.filter { it.equals(clean, ignoreCase = true) }.forEach {
+                svc.lastBackfillAttemptMs.remove(it)
+            }
+        }
+
+        fun resetAllBackoffs() {
+            val svc = instance ?: return
+            svc.consecutiveFailures.clear()
+            svc.failureBackoffUntilMs.clear()
+            svc.lastBackfillAttemptMs.clear()
         }
 
         fun sendStealthTestNotification(context: Context) {

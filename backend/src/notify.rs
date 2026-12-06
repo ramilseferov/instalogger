@@ -13,6 +13,19 @@ pub struct Notifier {
     http_client: Client,
 }
 
+fn escape_telegram_html(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn is_in_quiet_hours(start: Option<&str>, end: Option<&str>) -> bool {
     let (Some(s), Some(e)) = (start, end) else {
         return false;
@@ -47,7 +60,7 @@ fn rule_allows_event(rule: &NotificationRule, event_type: &str) -> bool {
         "privacy_change" | "account_opened" | "account_closed" => rule.privacy_change,
         "bio_change" | "full_name_change" | "username_change" => rule.bio_change,
         "avatar_change" => rule.avatar_change,
-        "post_count_change" => rule.post_count_change,
+        "post_count_change" | "post_added" => rule.post_count_change,
         "post_vanished" => rule.post_vanished,
         "story_added"
         | "story_posted"
@@ -148,12 +161,16 @@ impl Notifier {
 
         if let (Some(token), Some(chat_id)) = (token_opt, chat_id_opt) {
             if !token.is_empty() && !chat_id.is_empty() {
-                let text = format!("*{}*\n{}", title, content);
+                let text = format!(
+                    "<b>{}</b>\n{}",
+                    escape_telegram_html(title),
+                    escape_telegram_html(content)
+                );
                 let url = format!("https://api.telegram.org/bot{}/sendMessage", token);
                 let payload = serde_json::json!({
                     "chat_id": chat_id,
                     "text": text,
-                    "parse_mode": "Markdown"
+                    "parse_mode": "HTML"
                 });
 
                 if let Err(e) = self.http_client.post(&url).json(&payload).send().await {

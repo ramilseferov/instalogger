@@ -232,6 +232,12 @@ pub async fn open_repost(
             Json(json!({ "status": "error", "error": "Repost not found" })),
         );
     };
+    if repost.target_id != target.id {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "status": "error", "error": "Repost not found for this target" })),
+        );
+    }
 
     let reuse_archives = state
         .db
@@ -313,11 +319,8 @@ pub async fn open_repost(
     }
 
     // TIER 3: On-Demand Resolve & Optional Cache Write
-    let session_path = if FsPath::new("sessions/instagram_session.json").exists() {
-        Some("sessions/instagram_session.json")
-    } else {
-        None
-    };
+    let sess_owned = crate::api::targets::resolve_target_session_file(&target);
+    let session_path = sess_owned.as_deref();
     let quality = state
         .db
         .get_setting("yt_dlp_quality")
@@ -339,6 +342,7 @@ pub async fn open_repost(
             &repost_cache_str,
             cache_on_open,
             &quality,
+            Some(target.api_gateway_policy.as_str()),
         )
         .await
     {

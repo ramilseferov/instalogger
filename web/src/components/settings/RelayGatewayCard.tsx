@@ -3,6 +3,7 @@ import { api } from '../../api/client';
 import {
   RelayGatewayConfig,
   RelayGatewayFeatures,
+  RelayGatewayKeySlot,
   RelayGatewayMode,
   RelayGatewayPlan,
   RelayGatewayTestResult,
@@ -24,6 +25,10 @@ import {
   Trash2,
   RefreshCw,
   SlidersHorizontal,
+  Plus,
+  Pause,
+  Play,
+  RotateCcw,
 } from 'lucide-react';
 
 const PLANS: { id: RelayGatewayPlan; label: string; short: string }[] = [
@@ -38,13 +43,16 @@ export const RelayGatewayCard: React.FC = () => {
   const isAz = language === 'az';
 
   const [config, setConfig] = useState<RelayGatewayConfig | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [labelInput, setLabelInput] = useState('');
   const [keyInput, setKeyInput] = useState('');
+  const [planInput, setPlanInput] = useState<RelayGatewayPlan>('free');
   const [showKey, setShowKey] = useState(false);
   const [endpointDraft, setEndpointDraft] = useState('');
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState(false);
+  const [testingKeyId, setTestingKeyId] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<RelayGatewayTestResult | null>(null);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
@@ -53,6 +61,9 @@ export const RelayGatewayCard: React.FC = () => {
       const gw = await api.getGatewayStatus();
       setConfig(gw);
       setEndpointDraft(gw.base_url);
+      if (!gw.keys || gw.keys.length === 0) {
+        setAddOpen(true);
+      }
     } catch {
       // ignore initial load race
     }
@@ -67,7 +78,10 @@ export const RelayGatewayCard: React.FC = () => {
     window.setTimeout(() => setNotice(null), 3500);
   };
 
-  const applyUpdate = async (payload: Parameters<typeof api.updateGatewayConfig>[0], okMessage?: string) => {
+  const applyUpdate = async (
+    payload: Parameters<typeof api.updateGatewayConfig>[0],
+    okMessage?: string
+  ) => {
     setSaving(true);
     try {
       const next = await api.updateGatewayConfig(payload);
@@ -81,32 +95,31 @@ export const RelayGatewayCard: React.FC = () => {
     }
   };
 
-  const handleSaveKey = async () => {
+  const handleAddKey = async () => {
     const trimmed = keyInput.trim();
     if (!trimmed) return;
     await applyUpdate(
-      { api_key: trimmed },
-      isAz ? 'API açarı saxlandı' : 'API key saved securely'
+      {
+        add_key: {
+          label: labelInput.trim() || undefined,
+          api_key: trimmed,
+          plan: planInput,
+        },
+      },
+      isAz ? 'Yeni API açarı hovuza əlavə edildi' : 'API key added to pool'
     );
     setKeyInput('');
+    setLabelInput('');
     setShowKey(false);
+    setAddOpen(false);
     setTestResult(null);
   };
 
-  const handleClearKey = async () => {
-    await applyUpdate(
-      { clear_api_key: true },
-      isAz ? 'API açarı silindi' : 'API key removed'
-    );
-    setKeyInput('');
-    setTestResult(null);
-  };
-
-  const handleTest = async () => {
-    setTesting(true);
+  const handleTest = async (keyId?: string) => {
+    setTestingKeyId(keyId || '__all__');
     setTestResult(null);
     try {
-      const { result, gateway } = await api.testGateway();
+      const { result, gateway } = await api.testGateway(undefined, keyId);
       setConfig(gateway);
       setTestResult(result);
     } catch (err: any) {
@@ -118,7 +131,7 @@ export const RelayGatewayCard: React.FC = () => {
         message: err?.message || (isAz ? 'Bağlantı testi alınmadı' : 'Connection test failed'),
       });
     } finally {
-      setTesting(false);
+      setTestingKeyId(null);
     }
   };
 
@@ -127,12 +140,17 @@ export const RelayGatewayCard: React.FC = () => {
     applyUpdate({ features: { [key]: !config.features[key] } });
   };
 
-  const usagePct = config && config.monthly_limit > 0
-    ? Math.min(100, Math.round((config.monthly_used / config.monthly_limit) * 100))
-    : 0;
+  const keys: RelayGatewayKeySlot[] = config?.keys || [];
+  const activeCount = config?.active_key_count ?? keys.filter((k) => k.status === 'active').length;
+  const exhaustedCount = config?.exhausted_key_count ?? keys.filter((k) => k.status === 'quota_exceeded').length;
+
+  const usagePct =
+    config && config.monthly_limit > 0
+      ? Math.min(100, Math.round((config.monthly_used / config.monthly_limit) * 100))
+      : 0;
 
   const statusBadge = (() => {
-    if (!config || !config.has_key) {
+    if (!config || keys.length === 0) {
       return {
         label: isAz ? 'Qurulmayıb' : 'Not configured',
         cls: 'bg-[var(--bg-subtle)] text-[var(--text-muted)] border-[var(--border-subtle)]',
@@ -144,34 +162,53 @@ export const RelayGatewayCard: React.FC = () => {
         cls: 'bg-[var(--bg-subtle)] text-[var(--text-muted)] border-[var(--border-subtle)]',
       };
     }
-    if (config.monthly_used >= config.monthly_limit || config.last_status === 'rate_limited') {
+    if (activeCount === 0) {
       return {
-        label: isAz ? 'Limit dolub' : 'Quota limit',
+        label: isAz ? 'Bütün açarlar dolub' : 'All keys exhausted',
         cls: 'bg-amber-500/12 text-amber-700 dark:text-amber-400 border-amber-500/25',
       };
     }
-    if (config.last_status === 'auth_error') {
+    return {
+      label: isAz ? `${activeCount}/${keys.length} Aktiv` : `${activeCount}/${keys.length} Active`,
+      cls: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/25',
+    };
+  })();
+
+  const keyStatusMeta = (slot: RelayGatewayKeySlot) => {
+    if (slot.status === 'quota_exceeded') {
       return {
-        label: isAz ? 'Açar yanlışdır' : 'Key invalid',
+        label: isAz ? 'Limit doldu · Deaktiv' : 'Quota full · Deactivated',
+        cls: 'bg-amber-500/12 text-amber-700 dark:text-amber-400 border-amber-500/25',
+      };
+    }
+    if (slot.status === 'invalid_key') {
+      return {
+        label: isAz ? 'Yanlış açar · Deaktiv' : 'Invalid · Deactivated',
         cls: 'bg-red-500/12 text-red-700 dark:text-red-400 border-red-500/25',
+      };
+    }
+    if (slot.status === 'paused') {
+      return {
+        label: isAz ? 'Dayandırılıb' : 'Paused',
+        cls: 'bg-[var(--bg-subtle)] text-[var(--text-muted)] border-[var(--border-subtle)]',
       };
     }
     return {
       label: isAz ? 'Aktiv' : 'Active',
       cls: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/25',
     };
-  })();
+  };
 
   const modeDescriptions: Record<RelayGatewayMode, string> = isAz
     ? {
         off: 'Yalnız birbaşa sorğular işləyir. Bulud API çağırılmır.',
-        fallback: 'Əvvəlcə pulsuz birbaşa sorğular yoxlanır; yalnız bloklandıqda və ya cavab alınmadıqda Bulud API işə düşür.',
-        priority: 'Açıq profillər, hekayələr və rəylər üçün əvvəlcə Bulud API istifadə olunur.',
+        fallback: 'Sessiyasız hekayə və rəylərdə avtomatik qoşulur; bir açarın limiti dolduqda digər aktiv açara keçir.',
+        priority: 'Açıq profillər, postlar, hekayələr və rəylər üçün öncəliklə Bulud API hovuzu istifadə olunur.',
       }
     : {
         off: 'Direct requests only. Cloud API Gateway will not be called.',
-        fallback: 'Tries free direct requests first; calls Cloud API only when blocked or unavailable.',
-        priority: 'Uses Cloud API Gateway first for public profiles, stories, and comments.',
+        fallback: 'Auto-handles sessionless stories & comments; automatically rotates to the next key when a quota fills.',
+        priority: 'Uses the Cloud API key pool first for public profiles, posts, stories, and comments.',
       };
 
   const currentMode: RelayGatewayMode = config?.mode || 'fallback';
@@ -179,7 +216,7 @@ export const RelayGatewayCard: React.FC = () => {
   return (
     <section className="space-y-2.5">
       <h2 className="text-xs font-medium text-[var(--text-muted)] px-1">
-        {isAz ? 'Bulud API Bağlantısı' : 'Cloud API Gateway'}
+        {isAz ? 'Bulud API Hovuzu' : 'Cloud API Gateway Pool'}
       </h2>
 
       <Card className="space-y-4">
@@ -201,8 +238,8 @@ export const RelayGatewayCard: React.FC = () => {
               </div>
               <div className="text-xs text-[var(--text-muted)]">
                 {isAz
-                  ? 'Sessiya olmadan hekayə, highlight və rəy bildirişlərini işlədir'
-                  : 'Powers sessionless stories, highlights, comments & alerts'}
+                  ? 'Çoxlu açar dəstəyi — limit dolduqda açar avtomatik deaktiv olur və növbəti açara keçir'
+                  : 'Multi-key rotation — keys auto-deactivate on quota limit and seamlessly switch'}
               </div>
             </div>
           </div>
@@ -212,12 +249,12 @@ export const RelayGatewayCard: React.FC = () => {
           </span>
         </div>
 
-        {/* Smooth Quota Bar */}
+        {/* Aggregate Quota Bar */}
         {config && (
           <div className="space-y-1.5 rounded-xl bg-[var(--bg-subtle)]/65 px-3.5 py-2.5 border border-[var(--border-subtle)]">
             <div className="flex items-center justify-between text-xs">
               <span className="text-[var(--text-muted)]">
-                {isAz ? 'Aylıq sorğu balansı' : 'Monthly budget'} ({config.usage_month})
+                {isAz ? 'Ümumi aylıq hovuz balansı' : 'Combined monthly budget'} ({config.usage_month})
               </span>
               <span className="font-mono font-medium text-[var(--text-primary)]">
                 {config.monthly_used.toLocaleString()} / {config.monthly_limit.toLocaleString()}
@@ -231,79 +268,216 @@ export const RelayGatewayCard: React.FC = () => {
                 style={{ width: `${Math.max(config.monthly_used > 0 ? 3 : 0, usagePct)}%` }}
               />
             </div>
+            {exhaustedCount > 0 && (
+              <div className="text-[11px] text-amber-600 dark:text-amber-400">
+                {isAz
+                  ? `${exhaustedCount} açar limiti dolduğu üçün avtomatik deaktiv edilib.`
+                  : `${exhaustedCount} key(s) auto-deactivated due to monthly quota limit.`}
+              </div>
+            )}
           </div>
         )}
 
-        {/* API Key Input */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <label className="text-xs font-medium text-[var(--text-secondary)]">
-              {isAz ? 'API Giriş Açarı' : 'API Access Key'}
-            </label>
-            <span className="inline-flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400">
-              <Lock size={11} />
-              {config?.has_key ? config.key_masked : isAz ? 'Maskalanır' : 'Protected'}
-            </span>
-          </div>
-
-          <div className="flex flex-col sm:flex-row gap-2">
-            <div className="relative flex-1">
-              <input
-                type={showKey ? 'text' : 'password'}
-                value={keyInput}
-                onChange={(e) => setKeyInput(e.target.value)}
-                placeholder={
-                  config?.has_key
-                    ? config.key_masked
-                    : isAz
-                      ? 'API açarını yapışdırın…'
-                      : 'Paste your API key…'
-                }
-                autoComplete="off"
-                spellCheck={false}
-                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 pr-9 text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#0C7FF2] transition-colors"
-              />
-              <button
-                type="button"
-                onClick={() => setShowKey((v) => !v)}
-                aria-label="Toggle API key visibility"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] p-1"
-              >
-                {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
-              </button>
+        {/* Multi-Key Pool List */}
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
+              <Lock size={12} className="text-emerald-600 dark:text-emerald-400" />
+              <span>
+                {isAz ? `API Açarları (${keys.length}/10)` : `API Keys Pool (${keys.length}/10)`}
+              </span>
             </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={handleSaveKey}
-                disabled={saving || !keyInput.trim()}
-              >
-                {isAz ? 'Saxla' : 'Save Key'}
-              </Button>
+            {keys.length < 10 && (
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={handleTest}
-                disabled={testing || !config?.has_key}
+                onClick={() => setAddOpen((v) => !v)}
               >
-                <Zap size={13} className="mr-1" />
-                {testing ? (isAz ? 'Yoxlanılır…' : 'Testing…') : isAz ? 'Yoxla' : 'Test'}
+                <Plus size={13} className="mr-1" />
+                {isAz ? 'Açar əlavə et' : 'Add Key'}
               </Button>
-              {config?.has_key && (
-                <button
-                  type="button"
-                  onClick={handleClearKey}
-                  disabled={saving}
-                  title={isAz ? 'Açarı sil' : 'Remove key'}
-                  className="p-2 rounded-lg border border-[var(--border-subtle)] text-red-500 hover:bg-red-500/10 transition-colors"
-                >
-                  <Trash2 size={14} />
-                </button>
-              )}
-            </div>
+            )}
           </div>
+
+          {keys.length > 0 && (
+            <div className="space-y-2">
+              {keys.map((slot) => {
+                const badge = keyStatusMeta(slot);
+                const slotPct =
+                  slot.monthly_limit > 0
+                    ? Math.min(100, Math.round((slot.monthly_used / slot.monthly_limit) * 100))
+                    : 0;
+                const isTestingThis = testingKeyId === slot.id;
+                return (
+                  <div
+                    key={slot.id}
+                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 px-3 py-2.5 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                            {slot.label}
+                          </span>
+                          <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                            {slot.key_masked}
+                          </span>
+                          <span className="text-[10px] uppercase font-medium px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                            {slot.plan}
+                          </span>
+                        </div>
+                        {slot.last_error && (
+                          <div className="text-[11px] text-amber-600 dark:text-amber-400 truncate mt-0.5">
+                            {slot.last_error}
+                          </div>
+                        )}
+                      </div>
+                      <span className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${badge.cls}`}>
+                        {badge.label}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      <div className="flex-1 h-1 rounded-full bg-[var(--border-subtle)] overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${
+                            slot.status === 'quota_exceeded' || slotPct >= 95
+                              ? 'bg-amber-500'
+                              : slot.status === 'invalid_key'
+                                ? 'bg-red-500'
+                                : 'bg-[#0C7FF2]'
+                          }`}
+                          style={{ width: `${Math.max(slot.monthly_used > 0 ? 4 : 0, slotPct)}%` }}
+                        />
+                      </div>
+                      <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">
+                        {slot.monthly_used.toLocaleString()} / {slot.monthly_limit.toLocaleString()}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        disabled={saving || testingKeyId !== null}
+                        onClick={() => handleTest(slot.id)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                      >
+                        <Zap size={11} />
+                        {isTestingThis ? (isAz ? 'Yoxlanır…' : 'Testing…') : isAz ? 'Yoxla' : 'Test'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() =>
+                          applyUpdate(
+                            { toggle_pause_key_id: slot.id },
+                            slot.status === 'paused'
+                              ? isAz ? 'Açar aktivləşdirildi' : 'Key resumed'
+                              : isAz ? 'Açar dayandırıldı' : 'Key paused'
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                      >
+                        {slot.status === 'paused' ? <Play size={11} /> : <Pause size={11} />}
+                        {slot.status === 'paused'
+                          ? isAz ? 'Aktiv et' : 'Resume'
+                          : isAz ? 'Dayandır' : 'Pause'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() =>
+                          applyUpdate(
+                            { reset_key_id: slot.id },
+                            isAz ? 'Açar sayğacı sıfırlandı' : 'Key counter reset'
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                      >
+                        <RotateCcw size={11} />
+                        {isAz ? 'Sıfırla' : 'Reset'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() =>
+                          applyUpdate(
+                            { remove_key_id: slot.id },
+                            isAz ? 'Açar silindi' : 'Key removed'
+                          )
+                        }
+                        title={isAz ? 'Sil' : 'Remove'}
+                        className="p-1.5 rounded-lg border border-[var(--border-subtle)] text-red-500 hover:bg-red-500/10 transition-colors"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Expandable Add Key Form */}
+          {addOpen && (
+            <div className="rounded-xl border border-[#0C7FF2]/30 bg-[var(--bg-subtle)]/50 p-3 space-y-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={labelInput}
+                  onChange={(e) => setLabelInput(e.target.value)}
+                  placeholder={isAz ? 'Etiket (məs. Açar #2)' : 'Label (e.g. Key #2)'}
+                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#0C7FF2]"
+                />
+                <div className="grid grid-cols-4 gap-1">
+                  {PLANS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setPlanInput(p.id)}
+                      className={`rounded-lg border text-[11px] font-medium py-1.5 transition-colors ${
+                        planInput === p.id
+                          ? 'border-[#0C7FF2] bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {p.short}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <div className="relative flex-1">
+                  <input
+                    type={showKey ? 'text' : 'password'}
+                    value={keyInput}
+                    onChange={(e) => setKeyInput(e.target.value)}
+                    placeholder={isAz ? 'API açarını yapışdırın…' : 'Paste your API key…'}
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 pr-9 text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#0C7FF2]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowKey((v) => !v)}
+                    aria-label="Toggle API key visibility"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] p-1"
+                  >
+                    {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                </div>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={handleAddKey}
+                  disabled={saving || !keyInput.trim()}
+                >
+                  {isAz ? 'Hovuza əlavə et' : 'Add to Pool'}
+                </Button>
+              </div>
+            </div>
+          )}
 
           {testResult && (
             <div
@@ -337,7 +511,7 @@ export const RelayGatewayCard: React.FC = () => {
         </div>
 
         {/* 3-Pill Routing Mode Switch */}
-        <div className="space-y-2 pt-1 border-t border-[var(--border-subtle)]">
+        <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
           <div className="text-xs font-medium text-[var(--text-secondary)]">
             {isAz ? 'İşləmə Rejimi' : 'Routing Mode'}
           </div>
@@ -370,33 +544,6 @@ export const RelayGatewayCard: React.FC = () => {
           <p className="text-[11px] text-[var(--text-muted)]">{modeDescriptions[currentMode]}</p>
         </div>
 
-        {/* Plan Selector */}
-        <div className="space-y-2">
-          <div className="text-xs font-medium text-[var(--text-secondary)]">
-            {isAz ? 'Plan və Sürət Limiti' : 'Quota & Pacing Plan'}
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {PLANS.map((p) => {
-              const active = (config?.plan || 'free') === p.id;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  disabled={saving}
-                  onClick={() => applyUpdate({ plan: p.id })}
-                  className={`px-3 py-1.5 rounded-xl border text-xs font-medium transition-[border-color,background-color,color] duration-150 ${
-                    active
-                      ? 'border-[#0C7FF2] bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
-                  }`}
-                >
-                  {p.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
         {/* Collapsed-by-default Advanced Controls */}
         <div className="pt-2 border-t border-[var(--border-subtle)]">
           <button
@@ -418,7 +565,8 @@ export const RelayGatewayCard: React.FC = () => {
                   [
                     ['stories', isAz ? 'Hekayələr və Highlight' : 'Stories & Highlights'],
                     ['comments', isAz ? 'Rəylər və İzləyicilər' : 'Comments & Trackers'],
-                    ['profiles', isAz ? 'Profillər, Postlar, Reels' : 'Profiles, Posts & Reels'],
+                    ['profiles', isAz ? 'Profillər və Metadata' : 'Profiles & Metadata'],
+                    ['posts', isAz ? 'Postlar və Reels' : 'Posts & Reels'],
                     ['audience', isAz ? 'İzləyicilər / İzlənilənlər' : 'Followers & Following'],
                   ] as [keyof RelayGatewayFeatures, string][]
                 ).map(([featKey, label]) => (
@@ -429,7 +577,7 @@ export const RelayGatewayCard: React.FC = () => {
                     <span className="text-xs text-[var(--text-primary)]">{label}</span>
                     <input
                       type="checkbox"
-                      checked={Boolean(config.features[featKey])}
+                      checked={Boolean(config.features[featKey] ?? true)}
                       onChange={() => toggleFeature(featKey)}
                       className="accent-[#0C7FF2] h-4 w-4 rounded"
                     />
@@ -472,12 +620,12 @@ export const RelayGatewayCard: React.FC = () => {
                   onClick={() =>
                     applyUpdate(
                       { reset_usage: true },
-                      isAz ? 'Aylıq sayğac sıfırlandı' : 'Monthly counter reset'
+                      isAz ? 'Bütün sayğaclar sıfırlandı' : 'All monthly counters reset'
                     )
                   }
                 >
                   <RefreshCw size={13} className="mr-1.5" />
-                  {isAz ? 'Aylıq Sayğacı Sıfırla' : 'Reset Monthly Counter'}
+                  {isAz ? 'Bütün Sayğacları Sıfırla' : 'Reset All Counters'}
                 </Button>
               </div>
             </div>

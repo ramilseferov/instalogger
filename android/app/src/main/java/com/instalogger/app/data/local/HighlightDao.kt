@@ -74,13 +74,13 @@ interface HighlightDao {
     @Query("DELETE FROM highlight_media WHERE id = :id")
     suspend fun deleteHighlightMediaById(id: String)
 
-    @Query("DELETE FROM highlight_media WHERE highlightId = 'active_story:' || :username")
+    @Query("DELETE FROM highlight_media WHERE LOWER(highlightId) = 'active_story:' || LOWER(:username)")
     suspend fun deleteArchivedStoriesForUser(username: String)
 
-    @Query("DELETE FROM highlights WHERE username = :username")
+    @Query("DELETE FROM highlights WHERE LOWER(username) = LOWER(:username)")
     suspend fun deleteHighlightsForUser(username: String)
 
-    @Query("DELETE FROM highlight_media WHERE username = :username")
+    @Query("DELETE FROM highlight_media WHERE LOWER(username) = LOWER(:username)")
     suspend fun deleteMediaForUser(username: String)
 
     @Query("DELETE FROM highlights")

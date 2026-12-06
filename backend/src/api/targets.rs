@@ -35,8 +35,28 @@ pub struct SetIntervalPayload {
 }
 
 #[derive(Deserialize)]
+pub struct SetPoliciesPayload {
+    pub session_policy: Option<String>,     // auto | use_session | no_session
+    pub api_gateway_policy: Option<String>, // global | fallback | priority | off
+}
+
+#[derive(Deserialize)]
 pub struct HistoryQuery {
     pub range: Option<String>, // 24h | 7d | 30d | all
+}
+
+pub fn resolve_target_session_file(target: &Target) -> Option<String> {
+    if target.session_policy.eq_ignore_ascii_case("no_session") {
+        return None;
+    }
+    let session_file = format!("sessions/session_{}.json", target.username);
+    if std::path::Path::new(&session_file).exists() {
+        Some(session_file)
+    } else if std::path::Path::new("sessions/instagram_session.json").exists() {
+        Some("sessions/instagram_session.json".to_string())
+    } else {
+        None
+    }
 }
 
 pub async fn list_targets(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -86,6 +106,17 @@ pub async fn add_target(
         );
     }
 
+    if let Ok(Some(existing)) = state.db.get_target(&clean_username) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "status": "error",
+                "message": format!("Target @{} is already being monitored", existing.username),
+                "target": existing
+            })),
+        );
+    }
+
     info!("Adding new target: @{}", clean_username);
 
     // Resolve profile
@@ -102,7 +133,7 @@ pub async fn add_target(
     let snapshot = match state
         .scheduler
         .worker
-        .check_profile(&clean_username, session_path)
+        .check_profile(&clean_username, session_path, Some("global"))
         .await
     {
         Ok(s) => {
@@ -160,10 +191,23 @@ pub async fn add_target(
         status: "active".to_string(),
         turbo_mode: payload.turbo.unwrap_or(false),
         check_interval_seconds: 300,
+        session_policy: "auto".to_string(),
+        api_gateway_policy: "global".to_string(),
         last_checked_at: Some(Utc::now()),
         last_status_change_at: None,
         created_at: Utc::now(),
     };
+
+    if let Ok(Some(existing)) = state.db.get_target(&target.id) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "status": "error",
+                "message": format!("Target @{} is already being monitored", existing.username),
+                "target": existing
+            })),
+        );
+    }
 
     if let Err(e) = state.db.create_target(&target) {
         return (
@@ -180,7 +224,7 @@ pub async fn add_target(
         let sess_owned = session_path.map(|s| s.to_string());
         tokio::spawn(async move {
             let _ = scheduler_clone
-                .trigger_full_archive(&u_clone, &id_clone, sess_owned.as_deref())
+                .trigger_full_archive(&u_clone, &id_clone, sess_owned.as_deref(), Some("global"))
                 .await;
         });
     }
@@ -195,6 +239,25 @@ pub async fn delete_target(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
+    let existing = state.db.get_target(&id).ok().flatten();
+    state.scheduler.downloads.cancel_for_target(&id);
+    let mut keys_to_clean = vec![id.clone()];
+    if let Some(ref t) = existing {
+        state.scheduler.downloads.cancel_for_target(&t.id);
+        state.scheduler.downloads.cancel_for_target(&t.username);
+        keys_to_clean.push(t.id.clone());
+        keys_to_clean.push(t.username.clone());
+    }
+    for k in keys_to_clean {
+        for prefix in [
+            "target_pool:",
+            "target_pool_state:",
+            "last_story_hl_sync:",
+            "last_reposts_sync:",
+        ] {
+            let _ = state.db.delete_setting(&format!("{}{}", prefix, k));
+        }
+    }
     match state.db.delete_target(&id) {
         Ok(_) => (StatusCode::OK, Json(json!({ "status": "ok" }))),
         Err(e) => (
@@ -248,6 +311,54 @@ pub async fn set_target_interval(
             StatusCode::OK,
             Json(json!({ "status": "ok", "check_interval_seconds": clamped })),
         ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "status": "error", "message": e.to_string() })),
+        ),
+    }
+}
+
+pub async fn set_target_policies(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<SetPoliciesPayload>,
+) -> impl IntoResponse {
+    let norm_sess = payload.session_policy.as_deref().map(|v| {
+        match v.trim().to_lowercase().as_str() {
+            "use_session" => "use_session",
+            "no_session" => "no_session",
+            _ => "auto",
+        }
+    });
+    let norm_gw = payload.api_gateway_policy.as_deref().map(|v| {
+        match v.trim().to_lowercase().as_str() {
+            "fallback" => "fallback",
+            "priority" => "priority",
+            "off" => "off",
+            _ => "global",
+        }
+    });
+    match state.db.set_target_policies(&id, norm_sess, norm_gw) {
+        Ok(_) => {
+            crate::api::dev_logs::push_dev_log(
+                "I",
+                "Targets",
+                &format!(
+                    "Updated policies for {} (session={:?}, api={:?})",
+                    id, norm_sess, norm_gw
+                ),
+            );
+            let updated = state.db.get_target(&id).ok().flatten();
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "status": "ok",
+                    "session_policy": norm_sess,
+                    "api_gateway_policy": norm_gw,
+                    "target": updated
+                })),
+            )
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "status": "error", "message": e.to_string() })),
@@ -422,21 +533,20 @@ pub async fn sync_target_media(
         }
     };
 
-    let session_file = format!("sessions/session_{}.json", target.username);
-    let sess_owned = if std::path::Path::new(&session_file).exists() {
-        Some(session_file)
-    } else if std::path::Path::new("sessions/instagram_session.json").exists() {
-        Some("sessions/instagram_session.json".to_string())
-    } else {
-        None
-    };
+    let sess_owned = resolve_target_session_file(&target);
 
     let scheduler_clone = Arc::clone(&state.scheduler);
     let u_clone = target.username.clone();
     let id_clone = target.id.clone();
+    let gw_policy = target.api_gateway_policy.clone();
     tokio::spawn(async move {
         if let Err(e) = scheduler_clone
-            .trigger_full_archive(&u_clone, &id_clone, sess_owned.as_deref())
+            .trigger_full_archive(
+                &u_clone,
+                &id_clone,
+                sess_owned.as_deref(),
+                Some(gw_policy.as_str()),
+            )
             .await
         {
             error!("Manual media sync failed for @{}: {}", u_clone, e);
@@ -514,17 +624,29 @@ pub async fn flush_target_pool(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let key = format!("target_pool:{}", id);
+    let canonical_id = state
+        .db
+        .get_target(&id)
+        .ok()
+        .flatten()
+        .map(|t| t.id)
+        .unwrap_or_else(|| id.clone());
+    let key = format!("target_pool:{}", canonical_id);
     let mut config: serde_json::Value = state
         .db
         .get_setting(&key)
         .unwrap_or(None)
+        .or_else(|| state.db.get_setting(&format!("target_pool:{}", id)).unwrap_or(None))
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_else(|| json!({ "override_mode": "GLOBAL", "custom_threshold": 50, "custom_percent": 0.5 }));
     let now = Utc::now().to_rfc3339();
     config["last_flushed_at"] = json!(now);
     let _ = state.db.set_setting(&key, &config.to_string());
-    crate::api::dev_logs::push_dev_log("I", "PoolPolicy", &format!("Manual pool flush/reset executed for {}", id));
+    let _ = state.db.delete_setting(&format!("target_pool_state:{}", canonical_id));
+    if canonical_id != id {
+        let _ = state.db.delete_setting(&format!("target_pool_state:{}", id));
+    }
+    crate::api::dev_logs::push_dev_log("I", "PoolPolicy", &format!("Manual pool flush/reset executed for {}", canonical_id));
     (StatusCode::OK, Json(json!({ "status": "ok", "pool": config })))
 }
 
@@ -651,18 +773,16 @@ pub async fn sync_target_relationships(
         }
     };
 
-    let session_file = format!("sessions/session_{}.json", target.username);
-    let sess_owned = if std::path::Path::new(&session_file).exists() {
-        Some(session_file)
-    } else if std::path::Path::new("sessions/instagram_session.json").exists() {
-        Some("sessions/instagram_session.json".to_string())
-    } else {
-        None
-    };
+    let sess_owned = resolve_target_session_file(&target);
 
     match state
         .scheduler
-        .sync_relationships(&target.id, &target.username, sess_owned.as_deref())
+        .sync_relationships(
+            &target.id,
+            &target.username,
+            sess_owned.as_deref(),
+            Some(target.api_gateway_policy.as_str()),
+        )
         .await
     {
         Ok((fl_count, fg_count)) => {

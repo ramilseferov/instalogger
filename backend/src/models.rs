@@ -1,6 +1,14 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+fn default_session_policy() -> String {
+    "auto".to_string()
+}
+
+fn default_api_gateway_policy() -> String {
+    "global".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Target {
     pub id: String,
@@ -24,6 +32,10 @@ pub struct Target {
     pub status: String, // 'active', 'paused', 'error'
     pub turbo_mode: bool,
     pub check_interval_seconds: i64,
+    #[serde(default = "default_session_policy")]
+    pub session_policy: String, // 'auto' | 'use_session' | 'no_session'
+    #[serde(default = "default_api_gateway_policy")]
+    pub api_gateway_policy: String, // 'global' | 'fallback' | 'priority' | 'off'
     pub last_checked_at: Option<DateTime<Utc>>,
     pub last_status_change_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,

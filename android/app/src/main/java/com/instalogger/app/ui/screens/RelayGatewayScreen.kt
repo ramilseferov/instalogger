@@ -40,6 +40,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
@@ -50,6 +51,8 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
@@ -63,6 +66,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -100,14 +104,18 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
+import com.instalogger.app.engine.gateway.GatewayKeySlot
+import com.instalogger.app.engine.gateway.GatewayKeyStatus
 import com.instalogger.app.engine.gateway.GatewayQuotaPlan
 import com.instalogger.app.engine.gateway.GatewayRoutingMode
 import com.instalogger.app.engine.gateway.GatewayTestReport
 import com.instalogger.app.engine.gateway.RelayGatewayManager
 import com.instalogger.app.engine.gateway.RelayGatewayState
+import com.instalogger.app.service.InstaLoggerForegroundService
 import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.StatusAmber
 import com.instalogger.app.ui.theme.StatusGreen
@@ -134,13 +142,18 @@ fun RelayGatewayScreen(
 
     val state by app.relayGatewayManager.state.collectAsStateWithLifecycle()
 
+    var showAddKeyForm by remember(state.keys.isEmpty()) { mutableStateOf(state.keys.isEmpty()) }
     var keyDraft by remember { mutableStateOf("") }
+    var labelDraft by remember { mutableStateOf("") }
+    var selectedNewPlan by remember { mutableStateOf(GatewayQuotaPlan.FREE) }
     var showKeyText by remember { mutableStateOf(false) }
+    var addKeyError by remember { mutableStateOf<String?>(null) }
+
+    var testingKeyId by remember { mutableStateOf<String?>(null) }
+    var testReport by remember { mutableStateOf<GatewayTestReport?>(null) }
     var advancedExpanded by remember { mutableStateOf(false) }
     var endpointDraft by remember(state.baseUrl) { mutableStateOf(state.baseUrl) }
     var endpointError by remember { mutableStateOf<String?>(null) }
-    var isTesting by remember { mutableStateOf(false) }
-    var testReport by remember { mutableStateOf<GatewayTestReport?>(null) }
 
     val statusInfo = remember(state) { resolveGatewayStatusVisual(state) }
     val animatedAccent by animateColorAsState(
@@ -210,7 +223,7 @@ fun RelayGatewayScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // 1. Calm Hero Status & Quota Ring Card
+                // 1. Calm Hero Status & Aggregate Quota Ring Card
                 GatewayHeroCard(
                     state = state,
                     statusLabel = stringResource(statusInfo.labelRes),
@@ -218,7 +231,7 @@ fun RelayGatewayScreen(
                     quotaProgress = animatedQuota
                 )
 
-                // 2. Encrypted API Key Vault Card
+                // 2. Multi-Key Pool Card (Supports 3–4+ keys with auto-deactivation & rotation)
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
@@ -232,165 +245,264 @@ fun RelayGatewayScreen(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Key,
-                                contentDescription = null,
-                                tint = AccentBlue,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.gateway_vault_title),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-
-                        if (state.hasKey) {
-                            Text(
-                                text = stringResource(R.string.gateway_key_saved_hint, state.maskedKey),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        OutlinedTextField(
-                            value = keyDraft,
-                            onValueChange = { keyDraft = it },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("gateway_api_key_input"),
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            placeholder = {
-                                Text(
-                                    text = if (state.hasKey) state.maskedKey else stringResource(R.string.gateway_key_placeholder),
-                                    fontFamily = FontFamily.Monospace
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Key,
+                                    contentDescription = null,
+                                    tint = AccentBlue,
+                                    modifier = Modifier.size(18.dp)
                                 )
-                            },
-                            visualTransformation = if (showKeyText) VisualTransformation.None else PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Password,
-                                autoCorrectEnabled = false
-                            ),
-                            trailingIcon = {
-                                IconButton(
-                                    onClick = { showKeyText = !showKeyText },
-                                    modifier = Modifier.testTag("gateway_toggle_key_visibility")
+                                Text(
+                                    text = stringResource(R.string.gateway_pool_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = (if (state.activeKeyCount > 0) StatusGreen else StatusAmber).copy(alpha = 0.14f)
                                 ) {
-                                    Icon(
-                                        imageVector = if (showKeyText) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                        contentDescription = stringResource(R.string.gateway_cd_toggle_key)
+                                    Text(
+                                        text = stringResource(R.string.gateway_pool_active_count, state.activeKeyCount, state.keys.size),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (state.activeKeyCount > 0) StatusGreen else StatusAmber,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                     )
                                 }
                             }
+
+                            if (state.keys.size < RelayGatewayManager.MAX_KEYS) {
+                                TextButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showAddKeyForm = !showAddKeyForm
+                                        addKeyError = null
+                                    },
+                                    modifier = Modifier.testTag("gateway_toggle_add_key")
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.gateway_pool_add_btn), fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = stringResource(R.string.gateway_pool_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    val pasted = clipboard.getText()?.text?.trim().orEmpty()
-                                    if (pasted.isNotEmpty()) {
-                                        keyDraft = pasted
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                modifier = Modifier.testTag("gateway_paste_button")
+                        // Existing Key Slots
+                        if (state.keys.isEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.gateway_btn_paste))
+                                Text(
+                                    text = stringResource(R.string.gateway_pool_empty),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(14.dp)
+                                )
                             }
-
-                            Button(
-                                onClick = {
-                                    val cleaned = keyDraft.trim()
-                                    if (cleaned.isNotEmpty()) {
-                                        val ok = app.relayGatewayManager.saveApiKey(cleaned)
-                                        if (ok) {
-                                            keyDraft = ""
-                                            showKeyText = false
-                                            testReport = null
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                state.keys.forEach { slot ->
+                                    GatewayKeySlotRow(
+                                        slot = slot,
+                                        isTesting = testingKeyId == slot.id,
+                                        onTest = {
+                                            if (testingKeyId == null) {
+                                                testingKeyId = slot.id
+                                                testReport = null
+                                                scope.launch {
+                                                    val rep = withContext(Dispatchers.IO) {
+                                                        app.relayGatewayClient.testKey(slot.id)
+                                                    }
+                                                    testReport = rep
+                                                    testingKeyId = null
+                                                }
+                                            }
+                                        },
+                                        onTogglePause = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            val willPause = slot.status != GatewayKeyStatus.PAUSED
+                                            app.relayGatewayManager.toggleKeyPaused(slot.id, willPause)
+                                            if (!willPause) {
+                                                InstaLoggerForegroundService.resetAllBackoffs()
+                                            }
+                                        },
+                                        onResetUsage = {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            app.relayGatewayManager.resetKeyUsage(slot.id)
+                                            InstaLoggerForegroundService.resetAllBackoffs()
                                             scope.launch {
-                                                snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_saved))
+                                                snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_reset))
+                                            }
+                                        },
+                                        onDelete = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            app.relayGatewayManager.removeApiKey(slot.id)
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_removed))
                                             }
                                         }
-                                    }
-                                },
-                                enabled = keyDraft.trim().isNotEmpty(),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentBlue),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("gateway_save_key_button")
-                            ) {
-                                Text(stringResource(R.string.gateway_btn_save), fontWeight = FontWeight.SemiBold)
-                            }
-
-                            if (state.hasKey) {
-                                IconButton(
-                                    onClick = {
-                                        app.relayGatewayManager.clearApiKey()
-                                        keyDraft = ""
-                                        testReport = null
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        scope.launch {
-                                            snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_cleared))
-                                        }
-                                    },
-                                    modifier = Modifier.testTag("gateway_clear_key_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.DeleteOutline,
-                                        contentDescription = stringResource(R.string.gateway_btn_clear),
-                                        tint = StatusRed
                                     )
                                 }
                             }
                         }
 
-                        // Live Connection Test Action + Animated Result Strip
-                        OutlinedButton(
-                            onClick = {
-                                if (!isTesting) {
-                                    isTesting = true
-                                    testReport = null
-                                    scope.launch {
-                                        val report = withContext(Dispatchers.IO) {
-                                            app.relayGatewayClient.testConnection()
+                        // Expandable Add Key Form
+                        AnimatedVisibility(
+                            visible = showAddKeyForm,
+                            enter = fadeIn(tween(180)) + expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
+                            exit = fadeOut(tween(120)) + shrinkVertically()
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(0.9.dp, AccentBlue.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = labelDraft,
+                                        onValueChange = { labelDraft = it.take(32) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp),
+                                        placeholder = { Text(stringResource(R.string.gateway_pool_label_hint)) }
+                                    )
+
+                                    OutlinedTextField(
+                                        value = keyDraft,
+                                        onValueChange = {
+                                            keyDraft = it
+                                            addKeyError = null
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("gateway_api_key_input"),
+                                        singleLine = true,
+                                        isError = addKeyError != null,
+                                        supportingText = addKeyError?.let { err -> { Text(err) } },
+                                        shape = RoundedCornerShape(12.dp),
+                                        placeholder = {
+                                            Text(
+                                                text = stringResource(R.string.gateway_key_placeholder),
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                        },
+                                        visualTransformation = if (showKeyText) VisualTransformation.None else PasswordVisualTransformation(),
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Password,
+                                            autoCorrectEnabled = false
+                                        ),
+                                        trailingIcon = {
+                                            IconButton(
+                                                onClick = { showKeyText = !showKeyText },
+                                                modifier = Modifier.testTag("gateway_toggle_key_visibility")
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (showKeyText) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                    contentDescription = stringResource(R.string.gateway_cd_toggle_key)
+                                                )
+                                            }
                                         }
-                                        testReport = report
-                                        isTesting = false
+                                    )
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        GatewayQuotaPlan.entries.forEach { plan ->
+                                            val sel = selectedNewPlan == plan
+                                            FilterChip(
+                                                selected = sel,
+                                                onClick = { selectedNewPlan = plan },
+                                                label = { Text(plan.label, fontSize = 11.5.sp) },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = AccentBlue.copy(alpha = 0.16f),
+                                                    selectedLabelColor = AccentBlue
+                                                )
+                                            )
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                                                if (pasted.isNotEmpty()) {
+                                                    keyDraft = pasted
+                                                    addKeyError = null
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.testTag("gateway_paste_button")
+                                        ) {
+                                            Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(stringResource(R.string.gateway_btn_paste))
+                                        }
+
+                                        Button(
+                                            onClick = {
+                                                val res = app.relayGatewayManager.addApiKey(
+                                                    rawKey = keyDraft,
+                                                    label = labelDraft,
+                                                    plan = selectedNewPlan
+                                                )
+                                                res.fold(
+                                                    onSuccess = {
+                                                        keyDraft = ""
+                                                        labelDraft = ""
+                                                        showKeyText = false
+                                                        addKeyError = null
+                                                        showAddKeyForm = false
+                                                        InstaLoggerForegroundService.resetAllBackoffs()
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        scope.launch {
+                                                            snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_added))
+                                                        }
+                                                    },
+                                                    onFailure = { err ->
+                                                        addKeyError = err.message
+                                                    }
+                                                )
+                                            },
+                                            enabled = keyDraft.trim().isNotEmpty(),
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = AccentBlue),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("gateway_save_key_button")
+                                        ) {
+                                            Text(stringResource(R.string.gateway_pool_add_confirm), fontWeight = FontWeight.SemiBold)
+                                        }
                                     }
                                 }
-                            },
-                            enabled = state.hasKey && !isTesting,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("gateway_test_button"),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(vertical = 11.dp)
-                        ) {
-                            if (isTesting) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Spacer(Modifier.width(8.dp))
-                                Text(stringResource(R.string.gateway_testing))
-                            } else {
-                                Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.gateway_btn_test), fontWeight = FontWeight.Medium)
                             }
                         }
 
+                        // Test Report Banner
                         AnimatedVisibility(
                             visible = testReport != null,
                             enter = fadeIn(tween(200)) + expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
@@ -438,7 +550,7 @@ fun RelayGatewayScreen(
                     }
                 }
 
-                // 3. Routing Mode Card (3 smooth pills)
+                // 3. Routing Mode Card
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
@@ -487,6 +599,9 @@ fun RelayGatewayScreen(
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             app.relayGatewayManager.setMode(mode)
+                                            if (mode != GatewayRoutingMode.OFF) {
+                                                InstaLoggerForegroundService.resetAllBackoffs()
+                                            }
                                         }
                                         .padding(vertical = 11.dp)
                                         .testTag(tag),
@@ -522,108 +637,7 @@ fun RelayGatewayScreen(
                     }
                 }
 
-                // 4. Quota & Pacing Plan Card
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.gateway_plan_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = stringResource(R.string.gateway_plan_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            GatewayQuotaPlan.entries.forEach { plan ->
-                                val selected = state.plan == plan
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        app.relayGatewayManager.setPlan(plan)
-                                    },
-                                    label = {
-                                        Text(
-                                            text = plan.label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = AccentBlue.copy(alpha = 0.16f),
-                                        selectedLabelColor = AccentBlue
-                                    ),
-                                    modifier = Modifier.testTag("gateway_plan_${plan.key}")
-                                )
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-
-                        Text(
-                            text = stringResource(R.string.gateway_daily_cap_title),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = stringResource(R.string.gateway_daily_cap_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(
-                                0 to stringResource(R.string.gateway_daily_cap_unlimited),
-                                25 to "25 / d",
-                                50 to "50 / d",
-                                100 to "100 / d",
-                                250 to "250 / d",
-                                500 to "500 / d"
-                            ).forEach { (cap, label) ->
-                                val selected = state.dailyLimit == cap
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        app.relayGatewayManager.setDailyLimit(cap)
-                                    },
-                                    label = {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = AccentBlue.copy(alpha = 0.16f),
-                                        selectedLabelColor = AccentBlue
-                                    )
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // 4.5. Granular API Scope Card (always visible so users control EXACTLY what may spend API credits)
+                // 4. Granular API Scope Card
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
@@ -695,7 +709,7 @@ fun RelayGatewayScreen(
                     }
                 }
 
-                // 5. Collapsed-by-default Advanced Controls Drawer (keeps main screen calm & uncluttered)
+                // 5. Collapsed-by-default Advanced Controls Drawer (Daily Cap, Endpoint URL, Reset All)
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
@@ -760,6 +774,47 @@ fun RelayGatewayScreen(
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
                                 Text(
+                                    text = stringResource(R.string.gateway_daily_cap_title),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = stringResource(R.string.gateway_daily_cap_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(
+                                        0 to stringResource(R.string.gateway_daily_cap_unlimited),
+                                        25 to "25/d",
+                                        50 to "50/d",
+                                        100 to "100/d",
+                                        250 to "250/d",
+                                        500 to "500/d"
+                                    ).forEach { (cap, label) ->
+                                        FilterChip(
+                                            selected = state.dailyLimit == cap,
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                app.relayGatewayManager.setDailyLimit(cap)
+                                            },
+                                            label = { Text(label, fontSize = 12.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = AccentBlue.copy(alpha = 0.16f),
+                                                selectedLabelColor = AccentBlue
+                                            )
+                                        )
+                                    }
+                                }
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                                Text(
                                     text = stringResource(R.string.gateway_endpoint_title),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold
@@ -793,9 +848,7 @@ fun RelayGatewayScreen(
                                                         snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_url_saved))
                                                     }
                                                 },
-                                                onFailure = { err ->
-                                                    endpointError = err.message
-                                                }
+                                                onFailure = { err -> endpointError = err.message }
                                             )
                                         },
                                         shape = RoundedCornerShape(10.dp),
@@ -817,6 +870,7 @@ fun RelayGatewayScreen(
                                 OutlinedButton(
                                     onClick = {
                                         app.relayGatewayManager.resetMonthlyUsage()
+                                        InstaLoggerForegroundService.resetAllBackoffs()
                                         scope.launch {
                                             snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_usage_reset))
                                         }
@@ -839,6 +893,205 @@ fun RelayGatewayScreen(
     }
 }
 
+@Composable
+private fun GatewayKeySlotRow(
+    slot: GatewayKeySlot,
+    isTesting: Boolean,
+    onTest: () -> Unit,
+    onTogglePause: () -> Unit,
+    onResetUsage: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val numFmt = remember { NumberFormat.getIntegerInstance(Locale.getDefault()) }
+    val inCooldown = slot.isInCooldown()
+    val (statusLabelRes, statusColor) = when {
+        slot.status == GatewayKeyStatus.INVALID_KEY -> R.string.gateway_key_status_invalid to StatusRed
+        slot.isQuotaReached -> R.string.gateway_key_status_exhausted to StatusRed
+        slot.status == GatewayKeyStatus.PAUSED -> R.string.gateway_key_status_paused to StatusAmber
+        inCooldown -> R.string.gateway_key_status_cooldown to StatusAmber
+        else -> R.string.gateway_key_status_active to StatusGreen
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            0.85.dp,
+            if (statusColor == StatusRed) StatusRed.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(13.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(statusColor)
+                    )
+                    Text(
+                        text = slot.label,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = slot.maskedKey,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = statusColor.copy(alpha = 0.13f)
+                ) {
+                    Text(
+                        text = stringResource(statusLabelRes),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = statusColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            // Per-key usage progress bar
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "${numFmt.format(slot.monthlyUsed)} / ${numFmt.format(slot.monthlyLimit)} (${slot.plan.shortLabel})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (slot.lastLatencyMs > 0L) {
+                        Text(
+                            text = "${slot.lastLatencyMs} ms",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                LinearProgressIndicator(
+                    progress = { slot.usageFraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                    color = when {
+                        slot.isQuotaReached -> StatusRed
+                        slot.usageFraction >= 0.8f -> StatusAmber
+                        else -> AccentBlue
+                    },
+                    trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                )
+            }
+
+            if (!slot.lastError.isNullOrBlank() && statusColor != StatusGreen) {
+                Text(
+                    text = slot.lastError,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = statusColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            // Accessible Action Row (48dp minimum touch targets)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = onTest,
+                        enabled = !isTesting,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        if (isTesting) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(15.dp))
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.gateway_key_action_test), fontSize = 12.sp)
+                    }
+
+                    OutlinedButton(
+                        onClick = onTogglePause,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        val isPaused = slot.status == GatewayKeyStatus.PAUSED
+                        Icon(
+                            imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = stringResource(if (isPaused) R.string.gateway_key_action_resume else R.string.gateway_key_action_pause),
+                            fontSize = 12.sp
+                        )
+                    }
+
+                    if (slot.monthlyUsed > 0 || slot.isQuotaReached || slot.status == GatewayKeyStatus.INVALID_KEY) {
+                        OutlinedButton(
+                            onClick = onResetUsage,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.gateway_key_action_reset), fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = stringResource(R.string.gateway_btn_clear),
+                        tint = StatusRed,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
 private data class GatewayStatusVisual(
     val labelRes: Int,
     val color: Color,
@@ -849,8 +1102,11 @@ private fun resolveGatewayStatusVisual(state: RelayGatewayState): GatewayStatusV
     return when {
         !state.hasKey -> GatewayStatusVisual(R.string.gateway_status_not_configured, Color(0xFF7B808A), false)
         state.mode == GatewayRoutingMode.OFF -> GatewayStatusVisual(R.string.gateway_status_off, Color(0xFF7B808A), false)
-        state.isQuotaExceeded -> GatewayStatusVisual(R.string.gateway_status_quota_full, StatusAmber, false)
-        state.lastStatus == "auth_error" -> GatewayStatusVisual(R.string.gateway_status_auth_error, StatusRed, false)
+        state.activeKeyCount == 0 && state.exhaustedKeyCount > 0 ->
+            GatewayStatusVisual(R.string.gateway_status_quota_full, StatusRed, false)
+        state.activeKeyCount == 0 && state.invalidKeyCount > 0 ->
+            GatewayStatusVisual(R.string.gateway_status_auth_error, StatusRed, false)
+        state.isDailyQuotaExceeded -> GatewayStatusVisual(R.string.gateway_status_quota_full, StatusAmber, false)
         state.lastStatus == "rate_limited" -> GatewayStatusVisual(R.string.gateway_status_rate_limited, StatusAmber, true)
         state.lastStatus == "error" || state.lastStatus == "network_error" ->
             GatewayStatusVisual(R.string.gateway_status_error, StatusAmber, true)
@@ -1001,14 +1257,6 @@ private fun GatewayHeroCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-
-                Text(
-                    text = stringResource(R.string.gateway_hero_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
     }

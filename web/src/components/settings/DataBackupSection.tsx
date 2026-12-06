@@ -301,7 +301,7 @@ export const DataBackupSection: React.FC<DataBackupSectionProps> = ({
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 16);
     if (format === 'csv') {
       const header =
-        '\uFEFFusername,full_name,instagram_id,is_private,status,turbo_mode,check_interval_seconds,followers_count,following_count,media_count,created_at\n';
+        '\uFEFFusername,full_name,instagram_id,is_private,status,turbo_mode,check_interval_seconds,session_policy,api_gateway_policy,followers_count,following_count,media_count,created_at\n';
       const rows = targets
         .map((tgt) =>
           [
@@ -312,6 +312,8 @@ export const DataBackupSection: React.FC<DataBackupSectionProps> = ({
             sanitizeCsvCell(tgt.status, false),
             String(tgt.turbo_mode),
             String(tgt.check_interval_seconds),
+            sanitizeCsvCell(tgt.session_policy || 'auto', false),
+            sanitizeCsvCell(tgt.api_gateway_policy || 'global', false),
             String(tgt.followers_count),
             String(tgt.following_count),
             String(tgt.media_count),
@@ -333,6 +335,8 @@ export const DataBackupSection: React.FC<DataBackupSectionProps> = ({
       status: tgt.status,
       turbo_mode: tgt.turbo_mode,
       check_interval_seconds: tgt.check_interval_seconds,
+      session_policy: tgt.session_policy || 'auto',
+      api_gateway_policy: tgt.api_gateway_policy || 'global',
       followers_count: tgt.followers_count,
       following_count: tgt.following_count,
       media_count: tgt.media_count,

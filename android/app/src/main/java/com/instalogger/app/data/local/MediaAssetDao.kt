@@ -14,7 +14,7 @@ interface MediaAssetDao {
     @Query("SELECT * FROM media_assets WHERE postId = :postId ORDER BY position ASC")
     suspend fun getAssetsForPost(postId: String): List<MediaAssetEntity>
 
-    @Query("SELECT * FROM media_assets WHERE username = :username AND sha256Hash = :hash AND localVaultPath IS NOT NULL LIMIT 1")
+    @Query("SELECT * FROM media_assets WHERE LOWER(username) = LOWER(:username) AND sha256Hash = :hash AND localVaultPath IS NOT NULL LIMIT 1")
     suspend fun findByHash(username: String, hash: String): MediaAssetEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -23,7 +23,7 @@ interface MediaAssetDao {
     @Query("DELETE FROM media_assets WHERE postId = :postId")
     suspend fun deleteAssetsForPost(postId: String)
 
-    @Query("DELETE FROM media_assets WHERE username = :username")
+    @Query("DELETE FROM media_assets WHERE LOWER(username) = LOWER(:username)")
     suspend fun deleteAssetsForUser(username: String)
 
     @Query("DELETE FROM media_assets")

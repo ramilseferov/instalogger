@@ -174,6 +174,7 @@ fn append_to_jsonl_sink(entry: &DevLogEntry) {
 /// Redacts session cookies, Bearer tokens, API keys, and signed CDN query parameters so secrets never leak to UI logs.
 pub fn redact_secrets(raw: &str) -> String {
     let mut out = raw.to_string();
+    let mut lower = out.to_ascii_lowercase();
     for key in [
         "sessionid=",
         "csrftoken=",
@@ -183,16 +184,23 @@ pub fn redact_secrets(raw: &str) -> String {
         "oe=",
         "token=",
         "authorization=",
-        "Authorization:",
+        "authorization:",
+        "x-csrftoken:",
+        "cookie:",
         "password=",
         "relay_api_key=",
         "api_key=",
-        "Bearer ",
         "bearer ",
     ] {
         let mut search_from = 0usize;
-        while let Some(pos) = out[search_from..].find(key) {
-            let start = search_from + pos + key.len();
+        while search_from < lower.len() {
+            let Some(pos) = lower[search_from..].find(key) else {
+                break;
+            };
+            let mut start = search_from + pos + key.len();
+            while start < out.len() && out.as_bytes()[start] == b' ' {
+                start += 1;
+            }
             let end = out[start..]
                 .find(|c: char| {
                     c == ';' || c == '&' || c == ' ' || c == '"' || c == '\'' || c == '\n' || c == '\r'
@@ -201,9 +209,10 @@ pub fn redact_secrets(raw: &str) -> String {
                 .unwrap_or(out.len());
             if end > start {
                 out.replace_range(start..end, "[REDACTED]");
+                lower.replace_range(start..end, "[redacted]");
                 search_from = start + "[REDACTED]".len();
             } else {
-                search_from = start;
+                search_from = start.max(search_from + pos + key.len());
             }
         }
     }
@@ -231,20 +240,56 @@ pub fn push_dev_log(level: &str, tag: &str, message: &str) {
     };
 
     let entry_opt = if let Ok(mut guard) = buffer().lock() {
-        let id = guard.next_id;
-        guard.next_id += 1;
-        while guard.entries.len() >= effective_limit {
-            guard.entries.pop_front();
+        let norm_lvl = normalize_level_code(level).to_string();
+        let now_dt = Utc::now();
+        let now_iso = now_dt.to_rfc3339();
+        let window_start = guard.entries.len().saturating_sub(24);
+        let mut collapsed = false;
+        for idx in (window_start..guard.entries.len()).rev() {
+            let existing = &guard.entries[idx];
+            let base_msg = existing
+                .message
+                .rsplit_once(" (×")
+                .map(|(head, _)| head)
+                .unwrap_or(existing.message.as_str());
+            if existing.level == norm_lvl && existing.tag == clean_tag && base_msg == clean_msg {
+                let within_window = chrono::DateTime::parse_from_rfc3339(&existing.timestamp)
+                    .map(|dt| (now_dt - dt.with_timezone(&Utc)).num_seconds().abs() <= 90)
+                    .unwrap_or(false);
+                if within_window {
+                    let prev_count = existing
+                        .message
+                        .rsplit_once(" (×")
+                        .and_then(|(_, tail)| tail.strip_suffix(')'))
+                        .and_then(|n| n.parse::<u64>().ok())
+                        .unwrap_or(1);
+                    if let Some(slot) = guard.entries.get_mut(idx) {
+                        slot.timestamp = now_iso.clone();
+                        slot.message = format!("{} (×{})", clean_msg, prev_count + 1);
+                    }
+                    collapsed = true;
+                    break;
+                }
+            }
         }
-        let entry = DevLogEntry {
-            id,
-            timestamp: Utc::now().to_rfc3339(),
-            level: normalize_level_code(level).to_string(),
-            tag: clean_tag,
-            message: clean_msg,
-        };
-        guard.entries.push_back(entry.clone());
-        Some(entry)
+        if collapsed {
+            None
+        } else {
+            let id = guard.next_id;
+            guard.next_id += 1;
+            while guard.entries.len() >= effective_limit {
+                guard.entries.pop_front();
+            }
+            let entry = DevLogEntry {
+                id,
+                timestamp: now_iso,
+                level: norm_lvl,
+                tag: clean_tag,
+                message: clean_msg,
+            };
+            guard.entries.push_back(entry.clone());
+            Some(entry)
+        }
     } else {
         None
     };

@@ -3,8 +3,10 @@ package com.instalogger.app.util
 import android.content.Context
 import com.instalogger.app.data.local.AppDatabase
 import com.instalogger.app.data.local.RepostEntity
+import com.instalogger.app.data.local.TargetSessionPolicy
 import com.instalogger.app.engine.InstagramEngine
 import com.instalogger.app.engine.SessionManager
+import com.instalogger.app.engine.media.MediaUrlGuard
 import com.instalogger.app.settings.AppSettingsManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -186,7 +188,7 @@ class RepostCacheManager(
         }
 
         // TIER 3: On-Demand Fetch (ONLY executed when user taps the repost)
-        val cookie = sessionManager.getCookieString()
+        val cookie = resolveCookieForTarget(repost.targetUsername)
         val details = runCatching {
             instagramEngine.fetchPostMediaDetails(
                 shortcode = repost.originalShortcode,
@@ -344,7 +346,7 @@ class RepostCacheManager(
 
         if (repost.likeCount > 0 && repost.commentCount > 0) return@withContext
 
-        val cookie = sessionManager.getCookieString()
+        val cookie = resolveCookieForTarget(repost.targetUsername)
         val details = runCatching {
             instagramEngine.fetchPostMediaDetails(
                 shortcode = repost.originalShortcode,
@@ -552,8 +554,21 @@ class RepostCacheManager(
         }
     }
 
+    private suspend fun resolveCookieForTarget(targetUsername: String): String {
+        val target = runCatching { database.targetDao().getTarget(targetUsername) }.getOrNull()
+        val policy = TargetSessionPolicy.fromKey(target?.sessionPolicy)
+        return if (policy == TargetSessionPolicy.NO_SESSION) "" else sessionManager.getCookieString()
+    }
+
     private fun downloadUrlToFile(url: String, destFile: File, cookie: String?): Boolean {
         return try {
+            val extraHost = instagramEngine.getExtraAllowedMediaHost()
+            if (!MediaUrlGuard.isAllowedMediaUrl(url, extraAllowedHost = extraHost)) {
+                return false
+            }
+            val parsedHost = runCatching { java.net.URI(url.trim()).host?.lowercase() }.getOrNull().orEmpty()
+            val isInstagramHost = parsedHost == "instagram.com" || parsedHost.endsWith(".instagram.com")
+
             val reqBuilder = Request.Builder()
                 .url(url)
                 .header(
@@ -561,7 +576,7 @@ class RepostCacheManager(
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
                 )
                 .header("Referer", "https://www.instagram.com/")
-            if (!cookie.isNullOrBlank() && url.contains("instagram.com")) {
+            if (!cookie.isNullOrBlank() && isInstagramHost) {
                 reqBuilder.header("Cookie", cookie)
             }
 

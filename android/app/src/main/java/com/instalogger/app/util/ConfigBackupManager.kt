@@ -57,7 +57,16 @@ object ConfigBackupManager {
         val followersCount: Long = 0L,
         val followingCount: Long = 0L,
         val mediaCount: Long = 0L,
-        val poolOverride: ImportedPoolOverride? = null
+        val poolOverride: ImportedPoolOverride? = null,
+        val sessionPolicy: String? = null,
+        val apiGatewayPolicy: String? = null,
+        val syncStories: Boolean? = null,
+        val syncHighlights: Boolean? = null,
+        val syncPosts: Boolean? = null,
+        val syncReposts: Boolean? = null,
+        val syncAudience: Boolean? = null,
+        val storiesCheckIntervalMinutes: Int? = null,
+        val postsCheckIntervalMinutes: Int? = null
     )
 
     data class ImportPreview(
@@ -157,6 +166,15 @@ object ConfigBackupManager {
                 timeZone = TimeZone.getTimeZone("UTC")
             }.format(Date(target.createdAt)))
             put("pool_override", poolObj)
+            put("session_policy", target.sessionPolicy)
+            put("api_gateway_policy", target.apiGatewayPolicy)
+            put("sync_stories", target.syncStories)
+            put("sync_highlights", target.syncHighlights)
+            put("sync_posts", target.syncPosts)
+            put("sync_reposts", target.syncReposts)
+            put("sync_audience", target.syncAudience)
+            put("stories_check_interval_minutes", target.storiesCheckIntervalMinutes)
+            put("posts_check_interval_minutes", target.postsCheckIntervalMinutes)
         }
     }
 
@@ -254,6 +272,8 @@ object ConfigBackupManager {
             put("reposts_cache_retention_days", sm.repostsCacheRetentionDays.value)
             put("reposts_notify_new", sm.repostsNotifyNew.value)
             put("reposts_notify_vanished", sm.repostsNotifyVanished.value)
+            put("reposts_bg_index_enabled", sm.repostsBackgroundIndexEnabled.value)
+            put("reposts_bg_interval_min", sm.repostsBackgroundIntervalMin.value)
         }
 
         val categoriesObj = JSONObject()
@@ -589,7 +609,16 @@ object ConfigBackupManager {
                             poolCustomPercent = pool?.customPercent ?: existing.poolCustomPercent,
                             poolCustomDigestMinutes = pool?.customDigestMinutes ?: existing.poolCustomDigestMinutes,
                             poolCustomCooldownMinutes = pool?.customCooldownMinutes ?: existing.poolCustomCooldownMinutes,
-                            poolApplyToFollowing = pool?.applyToFollowing ?: existing.poolApplyToFollowing
+                            poolApplyToFollowing = pool?.applyToFollowing ?: existing.poolApplyToFollowing,
+                            sessionPolicy = item.sessionPolicy ?: existing.sessionPolicy,
+                            apiGatewayPolicy = item.apiGatewayPolicy ?: existing.apiGatewayPolicy,
+                            syncStories = item.syncStories ?: existing.syncStories,
+                            syncHighlights = item.syncHighlights ?: existing.syncHighlights,
+                            syncPosts = item.syncPosts ?: existing.syncPosts,
+                            syncReposts = item.syncReposts ?: existing.syncReposts,
+                            syncAudience = item.syncAudience ?: existing.syncAudience,
+                            storiesCheckIntervalMinutes = item.storiesCheckIntervalMinutes ?: existing.storiesCheckIntervalMinutes,
+                            postsCheckIntervalMinutes = item.postsCheckIntervalMinutes ?: existing.postsCheckIntervalMinutes
                         )
                     )
                     updated++
@@ -613,7 +642,16 @@ object ConfigBackupManager {
                             poolCustomPercent = pool?.customPercent ?: 0.5,
                             poolCustomDigestMinutes = pool?.customDigestMinutes ?: -1,
                             poolCustomCooldownMinutes = pool?.customCooldownMinutes ?: -1,
-                            poolApplyToFollowing = pool?.applyToFollowing ?: -1
+                            poolApplyToFollowing = pool?.applyToFollowing ?: -1,
+                            sessionPolicy = item.sessionPolicy ?: "AUTO",
+                            apiGatewayPolicy = item.apiGatewayPolicy ?: "GLOBAL",
+                            syncStories = item.syncStories ?: true,
+                            syncHighlights = item.syncHighlights ?: true,
+                            syncPosts = item.syncPosts ?: true,
+                            syncReposts = item.syncReposts ?: true,
+                            syncAudience = item.syncAudience ?: true,
+                            storiesCheckIntervalMinutes = item.storiesCheckIntervalMinutes ?: 15,
+                            postsCheckIntervalMinutes = item.postsCheckIntervalMinutes ?: 30
                         )
                     )
                     added++
@@ -759,6 +797,14 @@ object ConfigBackupManager {
             }
             if (s.has("reposts_notify_vanished")) {
                 sm.setRepostsNotifyVanished(s.optBoolean("reposts_notify_vanished", true))
+                settingsApplied++
+            }
+            if (s.has("reposts_bg_index_enabled")) {
+                sm.setRepostsBackgroundIndexEnabled(s.optBoolean("reposts_bg_index_enabled", true))
+                settingsApplied++
+            }
+            if (s.has("reposts_bg_interval_min")) {
+                sm.setRepostsBackgroundIntervalMin(s.optInt("reposts_bg_interval_min", 15))
                 settingsApplied++
             }
         }
@@ -968,6 +1014,10 @@ object ConfigBackupManager {
             else -> false
         }
         val igId = obj.optString("instagram_id").ifBlank { obj.optString("id") }.takeIf { it.isNotBlank() }
+        val sessionPolicy = obj.optString("session_policy", "").trim().uppercase(Locale.ROOT)
+            .takeIf { it in setOf("AUTO", "USE_SESSION", "NO_SESSION") }
+        val apiGatewayPolicy = obj.optString("api_gateway_policy", "").trim().uppercase(Locale.ROOT)
+            .takeIf { it in setOf("GLOBAL", "FALLBACK", "PRIORITY", "OFF") }
         return ImportedTarget(
             username = username,
             instagramId = igId,
@@ -979,7 +1029,20 @@ object ConfigBackupManager {
             followersCount = obj.optLong("followers_count", 0L).coerceAtLeast(0L),
             followingCount = obj.optLong("following_count", 0L).coerceAtLeast(0L),
             mediaCount = obj.optLong("media_count", 0L).coerceAtLeast(0L),
-            poolOverride = poolOverride
+            poolOverride = poolOverride,
+            sessionPolicy = sessionPolicy,
+            apiGatewayPolicy = apiGatewayPolicy,
+            syncStories = if (obj.has("sync_stories")) obj.optBoolean("sync_stories", true) else null,
+            syncHighlights = if (obj.has("sync_highlights")) obj.optBoolean("sync_highlights", true) else null,
+            syncPosts = if (obj.has("sync_posts")) obj.optBoolean("sync_posts", true) else null,
+            syncReposts = if (obj.has("sync_reposts")) obj.optBoolean("sync_reposts", true) else null,
+            syncAudience = if (obj.has("sync_audience")) obj.optBoolean("sync_audience", true) else null,
+            storiesCheckIntervalMinutes = if (obj.has("stories_check_interval_minutes")) {
+                obj.optInt("stories_check_interval_minutes", 15).coerceIn(5, 1440)
+            } else null,
+            postsCheckIntervalMinutes = if (obj.has("posts_check_interval_minutes")) {
+                obj.optInt("posts_check_interval_minutes", 30).coerceIn(5, 1440)
+            } else null
         )
     }
 

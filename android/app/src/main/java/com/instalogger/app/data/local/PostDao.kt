@@ -8,19 +8,19 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface PostDao {
-    @Query("SELECT * FROM posts WHERE username = :username ORDER BY postedAt DESC")
+    @Query("SELECT * FROM posts WHERE LOWER(username) = LOWER(:username) ORDER BY postedAt DESC")
     fun getPostsForUser(username: String): Flow<List<PostEntity>>
 
-    @Query("SELECT * FROM posts WHERE username = :username ORDER BY postedAt DESC")
+    @Query("SELECT * FROM posts WHERE LOWER(username) = LOWER(:username) ORDER BY postedAt DESC")
     suspend fun getPostsListForUser(username: String): List<PostEntity>
 
     @Query("SELECT * FROM posts WHERE id = :postId LIMIT 1")
     suspend fun getPostById(postId: String): PostEntity?
 
-    @Query("SELECT COUNT(*) FROM posts WHERE username = :username")
+    @Query("SELECT COUNT(*) FROM posts WHERE LOWER(username) = LOWER(:username)")
     suspend fun getPostsCountForUser(username: String): Int
 
-    @Query("SELECT COUNT(*) FROM posts WHERE username = :username AND isVanished = 0")
+    @Query("SELECT COUNT(*) FROM posts WHERE LOWER(username) = LOWER(:username) AND isVanished = 0")
     suspend fun getActivePostsCountForUser(username: String): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -29,7 +29,7 @@ interface PostDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPosts(posts: List<PostEntity>)
 
-    @Query("SELECT * FROM posts WHERE username = :username AND isVanished = 0 ORDER BY postedAt DESC")
+    @Query("SELECT * FROM posts WHERE LOWER(username) = LOWER(:username) AND isVanished = 0 ORDER BY postedAt DESC")
     suspend fun getActivePostsListForUser(username: String): List<PostEntity>
 
     @Query("SELECT * FROM posts WHERE downloadStatus = 'paused' ORDER BY postedAt DESC")
@@ -44,7 +44,7 @@ interface PostDao {
     @Query("DELETE FROM posts WHERE id = :postId")
     suspend fun deletePostById(postId: String)
 
-    @Query("DELETE FROM posts WHERE username = :username")
+    @Query("DELETE FROM posts WHERE LOWER(username) = LOWER(:username)")
     suspend fun deletePostsForUser(username: String)
 
     @Query("DELETE FROM posts")

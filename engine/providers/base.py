@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import os
 import re
 import urllib.parse
@@ -90,15 +91,45 @@ def sanitize_log(raw: Optional[str]) -> str:
     return _SENSITIVE_QUERY_RE.sub(lambda m: f"{m.group(1)}[REDACTED]", step1)
 
 
-def is_allowed_media_url(url: Optional[str]) -> bool:
+def _is_forbidden_host(host: str) -> bool:
+    clean = (host or "").strip().lower().strip("[]")
+    if not clean or "." not in clean:
+        return True
+    if clean == "localhost" or clean.endswith((".localhost", ".local", ".internal")):
+        return True
+    try:
+        ip = ipaddress.ip_address(clean)
+        return (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        )
+    except ValueError:
+        return False
+
+
+def is_allowed_media_url(url: Optional[str], extra_host: Optional[str] = None) -> bool:
     if not url or not url.strip():
         return False
     try:
         parsed = urllib.parse.urlparse(url.strip())
         if parsed.scheme.lower() != "https":
             return False
-        host = (parsed.hostname or "").lower()
-        return any(host == suffix or host.endswith(f".{suffix}") for suffix in ALLOWED_HOST_SUFFIXES)
+        if parsed.username or parsed.password:
+            return False
+        host = (parsed.hostname or "").strip().lower().strip("[]")
+        if _is_forbidden_host(host):
+            return False
+        if any(host == suffix or host.endswith(f".{suffix}") for suffix in ALLOWED_HOST_SUFFIXES):
+            return True
+        if extra_host:
+            eh = extra_host.strip().lower().strip("[]")
+            if eh and not _is_forbidden_host(eh) and (host == eh or host.endswith(f".{eh}")):
+                return True
+        return False
     except Exception:
         return False
 

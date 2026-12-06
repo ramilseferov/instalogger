@@ -53,6 +53,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -957,9 +959,15 @@ private fun DownloadQueueCard(
         is PostDownloadState.Idle -> ""
     }
 
-    val thumbModel: Any = remember(item.thumbnailUrl) {
-        val f = File(item.thumbnailUrl)
-        if (item.thumbnailUrl.isNotBlank() && f.exists()) f else item.thumbnailUrl
+    val thumbModel by produceState<Any>(initialValue = item.thumbnailUrl, item.thumbnailUrl) {
+        value = withContext(Dispatchers.IO) {
+            if (item.thumbnailUrl.isNotBlank() && !item.thumbnailUrl.startsWith("http")) {
+                val f = File(item.thumbnailUrl)
+                if (f.exists()) f else item.thumbnailUrl
+            } else {
+                item.thumbnailUrl
+            }
+        }
     }
 
     Surface(

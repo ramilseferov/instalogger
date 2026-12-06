@@ -40,6 +40,8 @@ import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.ShapeTokens
 import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.util.LanguageManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -331,9 +333,18 @@ fun CommentArchiveLauncherSheet(
                                 onCheckedChange = null,
                                 modifier = Modifier.size(20.dp)
                             )
-                            val thumb = post.localThumbPath?.takeIf { it.isNotBlank() && File(it).exists() }
-                                ?: post.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
-                                ?: post.displayUrl
+                            val thumbModel by produceState<Any?>(
+                                initialValue = post.displayUrl.takeIf { it.isNotBlank() },
+                                key1 = post.localThumbPath,
+                                key2 = post.localPath,
+                                key3 = post.displayUrl
+                            ) {
+                                value = withContext(Dispatchers.IO) {
+                                    val thumbFile = post.localThumbPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                                    val localFile = post.localPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                                    thumbFile ?: localFile ?: post.displayUrl.takeIf { it.isNotBlank() }
+                                }
+                            }
                             Box(
                                 modifier = Modifier
                                     .size(34.dp)
@@ -341,9 +352,9 @@ fun CommentArchiveLauncherSheet(
                                     .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (!thumb.isNullOrBlank()) {
+                                if (thumbModel != null) {
                                     AsyncImage(
-                                        model = if (thumb.startsWith("http")) thumb else File(thumb),
+                                        model = thumbModel,
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()

@@ -29,9 +29,18 @@ class SessionManager(context: Context) {
             clearSession()
             return
         }
+        val encrypted = encryptWithRetry(trimmed)
+        if (encrypted == null) {
+            com.instalogger.app.util.AppLogger.w(
+                "SessionManager",
+                "Refusing to persist unencrypted session cookie because Android Keystore encryption failed"
+            )
+            cachedCookieValue = trimmed
+            hasCachedCookie = true
+            return
+        }
         cachedCookieValue = trimmed
         hasCachedCookie = true
-        val encrypted = encrypt(trimmed)
         prefs.edit().putString(KEY_COOKIE, encrypted).apply()
     }
 
@@ -45,11 +54,11 @@ class SessionManager(context: Context) {
             return ""
         }
 
-        // Check if legacy unencrypted plaintext format
+        // Migrate legacy unencrypted plaintext format to Keystore-encrypted storage
         if (!stored.startsWith(ENCRYPTED_PREFIX)) {
             cachedCookieValue = stored
             hasCachedCookie = true
-            if (stored.contains("sessionid=")) {
+            if (isValidCookieString(stored)) {
                 saveCookieString(stored)
             }
             return stored
@@ -62,8 +71,7 @@ class SessionManager(context: Context) {
     }
 
     fun hasSession(): Boolean {
-        val c = getCookieString()
-        return c.isNotBlank() && c.contains("sessionid=")
+        return isValidCookieString(getCookieString())
     }
 
     fun clearSession() {
@@ -72,11 +80,19 @@ class SessionManager(context: Context) {
         prefs.edit().remove(KEY_COOKIE).apply()
     }
 
-    private fun getOrCreateKey(): SecretKey {
-        cachedSecretKey?.let { return it }
+    private fun getOrCreateKey(forceRecreate: Boolean = false): SecretKey {
+        if (!forceRecreate) {
+            cachedSecretKey?.let { return it }
+        }
         return synchronized(this) {
-            cachedSecretKey?.let { return@synchronized it }
+            if (!forceRecreate) {
+                cachedSecretKey?.let { return@synchronized it }
+            }
             val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (forceRecreate && keyStore.containsAlias(KEY_ALIAS)) {
+                runCatching { keyStore.deleteEntry(KEY_ALIAS) }
+                cachedSecretKey = null
+            }
             if (!keyStore.containsAlias(KEY_ALIAS)) {
                 val keyGenerator = KeyGenerator.getInstance(
                     KeyProperties.KEY_ALGORITHM_AES,
@@ -100,17 +116,22 @@ class SessionManager(context: Context) {
         }
     }
 
-    private fun encrypt(plaintext: String): String {
+    private fun encryptWithRetry(plaintext: String): String? {
+        encryptOnce(plaintext, forceRecreate = false)?.let { return it }
+        return encryptOnce(plaintext, forceRecreate = true)
+    }
+
+    private fun encryptOnce(plaintext: String, forceRecreate: Boolean): String? {
         return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey(forceRecreate))
             val iv = cipher.iv
             val cipherText = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
             val ivBase64 = Base64.encodeToString(iv, Base64.NO_WRAP)
             val ctBase64 = Base64.encodeToString(cipherText, Base64.NO_WRAP)
             "$ENCRYPTED_PREFIX$ivBase64:$ctBase64"
-        } catch (e: Exception) {
-            plaintext
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -126,7 +147,7 @@ class SessionManager(context: Context) {
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), spec)
             val plainBytes = cipher.doFinal(cipherText)
             String(plainBytes, Charsets.UTF_8)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             ""
         }
     }
@@ -137,5 +158,28 @@ class SessionManager(context: Context) {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "instalogger_session_aes"
         private const val ENCRYPTED_PREFIX = "enc:v1:"
+
+        fun extractSessionId(cookie: String?): String? {
+            if (cookie.isNullOrBlank()) return null
+            val parts = cookie.split(';')
+            for (rawPart in parts) {
+                val part = rawPart.trim()
+                val idx = part.indexOf('=')
+                if (idx <= 0) continue
+                val name = part.substring(0, idx).trim()
+                if (name.equals("sessionid", ignoreCase = true)) {
+                    val value = part.substring(idx + 1).trim().trim('"')
+                    return value.takeIf { it.isNotEmpty() }
+                }
+            }
+            return null
+        }
+
+        fun isValidCookieString(cookie: String?): Boolean {
+            val sid = extractSessionId(cookie) ?: return false
+            if (sid.equals("deleted", ignoreCase = true)) return false
+            if (sid.equals("null", ignoreCase = true)) return false
+            return sid.length >= 8
+        }
     }
 }
