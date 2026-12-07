@@ -232,16 +232,22 @@ class InstaLoggerForegroundService : Service() {
                     }
 
                     if (liveTargets.isNotEmpty()) {
-                        val targetSem = Semaphore(speed.targetWorkers.coerceIn(1, 6))
+                        val isPureAnonymous = !app.sessionManager.hasSession() &&
+                            !app.relayGatewayManager.isOperational(com.instalogger.app.engine.gateway.GatewayFeature.PROFILES)
+                        // In pure sessionless direct mode, serialize checks with natural spacing
+                        // so 4+ targets never fire a synchronized burst that triggers Instagram is_from_rle.
+                        val effectiveWorkers = if (isPureAnonymous) 1 else speed.targetWorkers.coerceIn(1, 6)
+                        val targetSem = Semaphore(effectiveWorkers)
                         coroutineScope {
                             liveTargets.map { target ->
                                 async {
                                     targetSem.withPermit {
+                                        val checkNow = System.currentTimeMillis()
                                         val intervalMs = target.effectiveCheckIntervalSeconds() * 1000L
                                         val lastCheck = target.lastCheckedAt ?: 0L
                                         val backoffUntil = failureBackoffUntilMs[target.username] ?: 0L
 
-                                        if (now - lastCheck >= intervalMs && now >= backoffUntil) {
+                                        if (checkNow - lastCheck >= intervalMs && checkNow >= backoffUntil) {
                                             try {
                                                 val res = profileInspector.inspectTarget(target.username)
                                                 if (res.isSuccess) {
@@ -251,11 +257,11 @@ class InstaLoggerForegroundService : Service() {
                                                     val failCount = (consecutiveFailures[target.username] ?: 0) + 1
                                                     consecutiveFailures[target.username] = failCount
                                                     val isNotFound = res.exceptionOrNull() is com.instalogger.app.engine.ProfileNotFoundException
-                                                    val delayMs = if (isNotFound) {
-                                                        30L * 60L * 1000L // 30m backoff for non-existent/deleted account
-                                                    } else {
-                                                        (30_000L shl (failCount - 1).coerceAtMost(4)).coerceAtMost(300_000L)
-                                                    }
+                                                    val delayMs = computeBackoffDelayMs(
+                                                        failCount = failCount,
+                                                        isNotFound = isNotFound,
+                                                        isPureAnonymous = isPureAnonymous
+                                                    )
                                                     failureBackoffUntilMs[target.username] = System.currentTimeMillis() + delayMs
                                                     AppLogger.w(
                                                         "ForegroundService",
@@ -265,14 +271,21 @@ class InstaLoggerForegroundService : Service() {
                                             } catch (e: Exception) {
                                                 val failCount = (consecutiveFailures[target.username] ?: 0) + 1
                                                 consecutiveFailures[target.username] = failCount
-                                                val delayMs = (30_000L shl (failCount - 1).coerceAtMost(4)).coerceAtMost(300_000L)
+                                                val delayMs = computeBackoffDelayMs(
+                                                    failCount = failCount,
+                                                    isNotFound = false,
+                                                    isPureAnonymous = isPureAnonymous
+                                                )
                                                 failureBackoffUntilMs[target.username] = System.currentTimeMillis() + delayMs
                                                 AppLogger.w("ForegroundService", "inspectTarget(@${target.username}) error (backoff ${delayMs / 1000}s): ${e.message}")
                                             }
-                                        } else if (autoArchive && now >= backoffUntil) {
+                                            if (isPureAnonymous) {
+                                                delay(1_800L + kotlin.random.Random.nextLong(1_200L))
+                                            }
+                                        } else if (autoArchive && checkNow >= backoffUntil) {
                                             val lastBackfill = lastBackfillAttemptMs[target.username] ?: 0L
-                                            if (now - lastBackfill >= BACKFILL_COOLDOWN_MS) {
-                                                lastBackfillAttemptMs[target.username] = now
+                                            if (checkNow - lastBackfill >= BACKFILL_COOLDOWN_MS) {
+                                                lastBackfillAttemptMs[target.username] = checkNow
                                                 try {
                                                     profileInspector.backfillUnarchivedContent(target)
                                                 } catch (e: Exception) {
@@ -282,10 +295,10 @@ class InstaLoggerForegroundService : Service() {
                                         }
 
                                         // Background Comment Trackers evaluation (throttled every 5m, only if enabled rules exist)
-                                        if (now >= backoffUntil) {
+                                        if (checkNow >= backoffUntil) {
                                             val lastTrackerRun = lastCommentTrackerCheckMs[target.username] ?: 0L
-                                            if (now - lastTrackerRun >= COMMENT_TRACKER_COOLDOWN_MS) {
-                                                lastCommentTrackerCheckMs[target.username] = now
+                                            if (checkNow - lastTrackerRun >= COMMENT_TRACKER_COOLDOWN_MS) {
+                                                lastCommentTrackerCheckMs[target.username] = checkNow
                                                 try {
                                                     profileInspector.runScheduledCommentTrackers(target.username)
                                                 } catch (e: Exception) {
@@ -668,6 +681,7 @@ class InstaLoggerForegroundService : Service() {
         }
 
         fun resetTargetBackoff(username: String) {
+            com.instalogger.app.engine.InstagramEngine.clearAnonymousCooldowns()
             val svc = instance ?: return
             val clean = username.trim().trimStart('@')
             if (clean.isBlank()) return
@@ -683,10 +697,29 @@ class InstaLoggerForegroundService : Service() {
         }
 
         fun resetAllBackoffs() {
+            com.instalogger.app.engine.InstagramEngine.clearAnonymousCooldowns()
             val svc = instance ?: return
             svc.consecutiveFailures.clear()
             svc.failureBackoffUntilMs.clear()
             svc.lastBackfillAttemptMs.clear()
+        }
+
+        internal fun computeBackoffDelayMs(
+            failCount: Int,
+            isNotFound: Boolean,
+            isPureAnonymous: Boolean,
+            jitterFraction: Double = kotlin.random.Random.nextDouble(-0.20, 0.20)
+        ): Long {
+            if (isNotFound) return 30L * 60L * 1000L
+            val n = failCount.coerceAtLeast(1)
+            val baseMs = if (isPureAnonymous) {
+                // 60s -> 120s -> 240s -> 480s -> 900s (15m max) so IP RLE buckets actually expire
+                (60_000L shl (n - 1).coerceAtMost(4)).coerceAtMost(900_000L)
+            } else {
+                (30_000L shl (n - 1).coerceAtMost(4)).coerceAtMost(300_000L)
+            }
+            val factor = (1.0 + jitterFraction.coerceIn(-0.25, 0.25))
+            return kotlin.math.round(baseMs * factor).toLong().coerceAtLeast(15_000L)
         }
 
         fun cancelAlertNotification(

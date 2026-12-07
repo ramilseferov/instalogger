@@ -71,4 +71,66 @@ class ProfileValidationTest {
             )
         )
     }
+
+    @Test
+    fun ssrProfileOrder_prioritizesLastWorkingProfileWithoutDuplicates() {
+        org.junit.Assert.assertEquals(listOf(0, 1, 2), InstagramEngine.ssrProfileOrder(0, 3))
+        org.junit.Assert.assertEquals(listOf(1, 0, 2), InstagramEngine.ssrProfileOrder(1, 3))
+        org.junit.Assert.assertEquals(listOf(2, 0, 1), InstagramEngine.ssrProfileOrder(2, 3))
+        org.junit.Assert.assertEquals(listOf(0, 1, 2), InstagramEngine.ssrProfileOrder(-5, 3))
+        org.junit.Assert.assertEquals(listOf(2, 0, 1), InstagramEngine.ssrProfileOrder(99, 3))
+    }
+
+    @Test
+    fun decodeHtmlEntities_decodesNumericHexAndNamedEntitiesCleanly() {
+        org.junit.Assert.assertEquals(
+            "Azər Test (@sample.user) • Instagram",
+            InstagramEngine.decodeHtmlEntities("Az&#x259;r Test (&#064;sample.user) &#x2022; Instagram")
+        )
+        org.junit.Assert.assertEquals(
+            "A & B \"quoted\"",
+            InstagramEngine.decodeHtmlEntities("A &amp; B &quot;quoted&quot;")
+        )
+    }
+
+    @Test
+    fun computeBackoffDelayMs_scalesAnonymousBackoffWithJitterAndCapsAt15Minutes() {
+        val nf = com.instalogger.app.service.InstaLoggerForegroundService.computeBackoffDelayMs(
+            failCount = 1,
+            isNotFound = true,
+            isPureAnonymous = true,
+            jitterFraction = 0.0
+        )
+        org.junit.Assert.assertEquals(1_800_000L, nf)
+
+        val anon1 = com.instalogger.app.service.InstaLoggerForegroundService.computeBackoffDelayMs(
+            failCount = 1,
+            isNotFound = false,
+            isPureAnonymous = true,
+            jitterFraction = 0.0
+        )
+        val anon5 = com.instalogger.app.service.InstaLoggerForegroundService.computeBackoffDelayMs(
+            failCount = 5,
+            isNotFound = false,
+            isPureAnonymous = true,
+            jitterFraction = 0.0
+        )
+        val anonJittered = com.instalogger.app.service.InstaLoggerForegroundService.computeBackoffDelayMs(
+            failCount = 5,
+            isNotFound = false,
+            isPureAnonymous = true,
+            jitterFraction = 0.15
+        )
+        org.junit.Assert.assertEquals(60_000L, anon1)
+        org.junit.Assert.assertEquals(900_000L, anon5)
+        org.junit.Assert.assertEquals(1_035_000L, anonJittered)
+
+        val auth5 = com.instalogger.app.service.InstaLoggerForegroundService.computeBackoffDelayMs(
+            failCount = 5,
+            isNotFound = false,
+            isPureAnonymous = false,
+            jitterFraction = 0.0
+        )
+        org.junit.Assert.assertEquals(300_000L, auth5)
+    }
 }

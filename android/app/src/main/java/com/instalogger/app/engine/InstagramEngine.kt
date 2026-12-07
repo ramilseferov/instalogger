@@ -441,18 +441,18 @@ class InstagramEngine(
             }
         }
 
-        // 1. First attempt: ZERO-LOGIN Anonymous Desktop SSR HTML
+        // 1. First attempt: ZERO-LOGIN Multi-Profile Anonymous SSR HTML (Mobile Safari -> OpenGraph -> Desktop Chrome)
         var bestSnapshot: InstagramProfileSnapshot? = null
         val skipAnonSsr = hasSession && nowMs < anonymousSsrRleUntilMs
         if (!skipAnonSsr) {
             try {
-                val (htmlSnapshot, htmlFailReason) = fetchViaHtmlWithReason(cleanUsername)
+                val (htmlSnapshot, htmlTag) = fetchViaHtmlWithReason(cleanUsername)
                 if (htmlSnapshot != null && isPlausibleProfileSnapshot(htmlSnapshot)) {
                     anonymousSsrRleUntilMs = 0L
                     bestSnapshot = htmlSnapshot
                     AppLogger.i(
                         TAG,
-                        "fetchProfile(@$cleanUsername) T1-ZeroLoginSSR OK: pk=${htmlSnapshot.instagramId} private=${htmlSnapshot.isPrivate} followers=${htmlSnapshot.followersCount} following=${htmlSnapshot.followingCount} posts=${htmlSnapshot.mediaCount} story=${htmlSnapshot.latestStoryAt > 0L} pic=${!htmlSnapshot.profilePicUrl.isNullOrBlank()}"
+                        "fetchProfile(@$cleanUsername) T1-ZeroLoginSSR($htmlTag) OK: pk=${htmlSnapshot.instagramId} private=${htmlSnapshot.isPrivate} followers=${htmlSnapshot.followersCount} following=${htmlSnapshot.followingCount} posts=${htmlSnapshot.mediaCount} story=${htmlSnapshot.latestStoryAt > 0L} pic=${!htmlSnapshot.profilePicUrl.isNullOrBlank()}"
                     )
                     if (!htmlSnapshot.instagramId.isNullOrBlank() &&
                         (htmlSnapshot.followersCount > 0L || htmlSnapshot.followingCount > 0L || htmlSnapshot.fullName.isNotBlank() || !htmlSnapshot.profilePicUrl.isNullOrBlank())
@@ -461,7 +461,7 @@ class InstagramEngine(
                     }
                     diag.add("T1_ssr:partial")
                 } else {
-                    diag.add("T1_ssr:$htmlFailReason")
+                    diag.add("T1_ssr:$htmlTag")
                 }
             } catch (nf: ProfileNotFoundException) {
                 AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T1-ZeroLoginSSR confirmed NOT_FOUND: ${nf.message}")
@@ -507,19 +507,24 @@ class InstagramEngine(
         }
 
         // 4. Fallback: Web Profile Info API (guest + auth) & GraphQL Hash
-        try {
-            val guestApiSnapshot = fetchViaWebApi(cleanUsername, cookieString = null)
-            if (guestApiSnapshot != null && isPlausibleProfileSnapshot(guestApiSnapshot)) {
-                AppLogger.i(TAG, "fetchProfile(@$cleanUsername) T4-GuestWebApi OK: pk=${guestApiSnapshot.instagramId} private=${guestApiSnapshot.isPrivate} followers=${guestApiSnapshot.followersCount}")
-                return Result.success(guestApiSnapshot)
+        if (System.currentTimeMillis() < guestWebApiBlockedUntilMs) {
+            diag.add("T4_guestApi:cooldown")
+        } else {
+            try {
+                val guestApiSnapshot = fetchViaWebApi(cleanUsername, cookieString = null)
+                if (guestApiSnapshot != null && isPlausibleProfileSnapshot(guestApiSnapshot)) {
+                    guestWebApiBlockedUntilMs = 0L
+                    AppLogger.i(TAG, "fetchProfile(@$cleanUsername) T4-GuestWebApi OK: pk=${guestApiSnapshot.instagramId} private=${guestApiSnapshot.isPrivate} followers=${guestApiSnapshot.followersCount}")
+                    return Result.success(guestApiSnapshot)
+                }
+                diag.add("T4_guestApi:null")
+            } catch (nf: ProfileNotFoundException) {
+                AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T4-GuestWebApi confirmed NOT_FOUND: ${nf.message}")
+                return Result.failure(buildNotFoundError(cleanUsername))
+            } catch (e: Exception) {
+                diag.add("T4_guestApi:err(${e.javaClass.simpleName})")
+                AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T4-GuestWebApi error: ${e.message}")
             }
-            diag.add("T4_guestApi:null")
-        } catch (nf: ProfileNotFoundException) {
-            AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T4-GuestWebApi confirmed NOT_FOUND: ${nf.message}")
-            return Result.failure(buildNotFoundError(cleanUsername))
-        } catch (e: Exception) {
-            diag.add("T4_guestApi:err(${e.javaClass.simpleName})")
-            AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T4-GuestWebApi error: ${e.message}")
         }
 
         if (hasSession) {
@@ -539,16 +544,21 @@ class InstagramEngine(
             }
         }
 
-        try {
-            val hashSnapshot = fetchViaGraphQLHash(cleanUsername, cookieString)
-            if (hashSnapshot != null && isPlausibleProfileSnapshot(hashSnapshot)) {
-                AppLogger.i(TAG, "fetchProfile(@$cleanUsername) T5-GraphQL OK: pk=${hashSnapshot.instagramId}")
-                return Result.success(hashSnapshot)
+        if (!hasSession && System.currentTimeMillis() < guestGqlHashBlockedUntilMs) {
+            diag.add("T5_gql:cooldown")
+        } else {
+            try {
+                val hashSnapshot = fetchViaGraphQLHash(cleanUsername, cookieString)
+                if (hashSnapshot != null && isPlausibleProfileSnapshot(hashSnapshot)) {
+                    guestGqlHashBlockedUntilMs = 0L
+                    AppLogger.i(TAG, "fetchProfile(@$cleanUsername) T5-GraphQL OK: pk=${hashSnapshot.instagramId}")
+                    return Result.success(hashSnapshot)
+                }
+                diag.add("T5_gql:null")
+            } catch (e: Exception) {
+                diag.add("T5_gql:err(${e.javaClass.simpleName})")
+                AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T5-GraphQL error: ${e.message}")
             }
-            diag.add("T5_gql:null")
-        } catch (e: Exception) {
-            diag.add("T5_gql:err(${e.javaClass.simpleName})")
-            AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T5-GraphQL error: ${e.message}")
         }
 
         if (bestSnapshot != null && isPlausibleProfileSnapshot(bestSnapshot)) {
@@ -735,203 +745,247 @@ class InstagramEngine(
 
     private fun fetchViaHtmlWithReason(username: String): Pair<InstagramProfileSnapshot?, String> {
         val url = "https://www.instagram.com/$username/"
-        val requestBuilder = Request.Builder()
-            .url(url)
-            .header("User-Agent", DESKTOP_CHROME_UA)
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .header("Accept-Language", "en-US,en;q=0.9")
-            .header("Sec-Fetch-Dest", "document")
-            .header("Sec-Fetch-Mode", "navigate")
-            .header("Sec-Fetch-Site", "none")
+        val attemptOrder = ssrProfileOrder(preferredSsrProfileIndex)
+        var lastReason = "empty"
+        var allLoginWall = true
 
-        // Strictly zero-login: NEVER attach logged-in user cookies to HTML profile scraping
-        client.newCall(requestBuilder.build()).execute().use { response ->
-            if (response.code == 404) {
-                AppLogger.w(TAG, "fetchViaHtml(@$username) HTTP 404 -> profile not found")
-                throw ProfileNotFoundException(username, "Instagram returned HTTP 404 for @$username")
-            }
-            if (response.code != 200) {
-                val loc = response.header("Location") ?: "-"
-                val isLoginWall = response.code == 302 && (loc.contains("is_from_rle") || loc.contains("/accounts/login"))
-                if (isLoginWall) {
-                    anonymousSsrRleUntilMs = System.currentTimeMillis() + 30L * 60L * 1000L
-                }
-                AppLogger.w(TAG, "fetchViaHtml(@$username) HTTP ${response.code} location=$loc")
-                return null to if (isLoginWall) "login_wall" else "http_${response.code}"
-            }
-            val html = response.body?.string() ?: return null to "empty"
-            if (isHtmlNotFoundPage(html)) {
-                AppLogger.w(TAG, "fetchViaHtml(@$username) HTTP 200 not-found marker -> profile not found")
-                throw ProfileNotFoundException(username, "Instagram page not available for @$username")
-            }
-
-            // Prefer exact structured SSR user JSON matched strictly by target username
-            val structured = parseProfileFromSsrHtml(html, username)
-
-            var followers = structured?.followersCount ?: 0L
-            var following = structured?.followingCount ?: 0L
-            var posts = structured?.mediaCount ?: 0L
-            var id: String? = structured?.instagramId
-            var fullName = structured?.fullName.orEmpty()
-            var bio = structured?.biography.orEmpty()
-            var isPrivate = structured?.isPrivate ?: false
-            var picUrl: String? = structured?.profilePicUrl
-            var latestStoryAt = structured?.latestStoryAt ?: 0L
-
-            if (structured == null) {
-                // 1. Extract follower_count
-                val followerMatcher = Pattern.compile("\"follower_count\":\\s*(\\d+)").matcher(html)
-                if (followerMatcher.find()) {
-                    followers = followerMatcher.group(1)?.toLongOrNull() ?: 0L
-                }
-
-                // 2. Extract following_count
-                val followingMatcher = Pattern.compile("\"following_count\":\\s*(\\d+)").matcher(html)
-                if (followingMatcher.find()) {
-                    following = followingMatcher.group(1)?.toLongOrNull() ?: 0L
-                }
-
-                // 3. Extract pk / ID (multi-pattern fallback)
-                val pkPatterns = listOf(
-                    Pattern.compile("\"pk\":\\s*\"?(\\d+)\"?"),
-                    Pattern.compile("\"profile_id\":\\s*\"?(\\d+)\"?"),
-                    Pattern.compile("<meta\\s+property=\"instapp:owner_user_id\"\\s+content=\"(\\d+)\""),
-                    Pattern.compile("<meta\\s+property=\"al:ios:url\"\\s+content=\"instagram://user\\?id=(\\d+)\""),
-                    Pattern.compile("instagram://user\\?id=(\\d+)"),
-                    Pattern.compile("\"owner\":\\s*\\{\\s*\"id\":\\s*\"?(\\d+)\"?")
-                )
-                for (p in pkPatterns) {
-                    val m = p.matcher(html)
-                    if (m.find()) {
-                        id = m.group(1)
-                        if (!id.isNullOrBlank()) break
-                    }
-                }
-
-                // 4. Extract is_private
-                val privateMatcher = Pattern.compile("\"is_private\":\\s*(true|false)").matcher(html)
-                if (privateMatcher.find()) {
-                    isPrivate = privateMatcher.group(1).equals("true", ignoreCase = true)
-                }
-
-                // 5. Extract full_name
-                val nameMatcher = Pattern.compile("\"full_name\":\\s*\"([^\"]*)\"").matcher(html)
-                if (nameMatcher.find()) {
-                    fullName = unescapeJson(nameMatcher.group(1) ?: "")
-                }
-
-                // 6. Extract biography
-                val bioMatcher = Pattern.compile("\"biography\":\\s*\"([^\"]*)\"").matcher(html)
-                if (bioMatcher.find()) {
-                    bio = unescapeJson(bioMatcher.group(1) ?: "")
-                }
-
-                // 7. Extract profile_pic_url
-                val picMatcher = Pattern.compile("\"profile_pic_url_hd\":\"([^\"]+)\"|\"profile_pic_url\":\"([^\"]+)\"").matcher(html)
-                if (picMatcher.find()) {
-                    val rawUrl = picMatcher.group(1) ?: picMatcher.group(2)
-                    if (rawUrl != null) {
-                        picUrl = unescapeJson(rawUrl)
-                    }
+        for ((attemptIdx, profileIdx) in attemptOrder.withIndex()) {
+            val profile = SSR_PROFILES[profileIdx]
+            if (attemptIdx > 0) {
+                // Break any stale rate-limited HTTP/2 socket before trying an alternate SSR profile
+                runCatching { client.connectionPool.evictAll() }
+                try {
+                    Thread.sleep(350L)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
                 }
             }
 
-            // 8. Extract media / post count if still missing
-            if (posts == 0L) {
-                val mediaPatterns = listOf(
-                    Pattern.compile("\"edge_owner_to_timeline_media\":\\s*\\{\\s*\"count\":\\s*(\\d+)"),
-                    Pattern.compile("\"media_count\":\\s*(\\d+)"),
-                    Pattern.compile("\"posts_count\":\\s*(\\d+)"),
-                    Pattern.compile("\"edge_felix_video_timeline\":\\s*\\{\\s*\"count\":\\s*(\\d+)")
-                )
-                for (p in mediaPatterns) {
-                    val m = p.matcher(html)
-                    if (m.find()) {
-                        val countVal = m.group(1)?.toLongOrNull() ?: 0L
-                        if (countVal > 0L) {
-                            posts = countVal
-                            break
-                        }
-                    }
-                }
+            val requestBuilder = Request.Builder()
+                .url(url)
+                .header("User-Agent", profile.userAgent)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+
+            if (profile.sendSecFetch) {
+                requestBuilder
+                    .header("Sec-Fetch-Dest", "document")
+                    .header("Sec-Fetch-Mode", "navigate")
+                    .header("Sec-Fetch-Site", "none")
+            }
+            if (attemptIdx > 0) {
+                requestBuilder.header("Connection", "close")
             }
 
-            // 9. Fallback og:description if posts or followers are missing
-            if (posts == 0L || (followers == 0L && following == 0L)) {
-                val descPatterns = listOf(
-                    Pattern.compile("<meta\\s+(?:name|property)=\"(?:description|og:description)\"\\s+content=\"([^\"]+)\"", Pattern.CASE_INSENSITIVE),
-                    Pattern.compile("\"description\":\\s*\"([^\"]+)\"")
-                )
-                for (dp in descPatterns) {
-                    val descMatcher = dp.matcher(html)
-                    if (descMatcher.find()) {
-                        val desc = descMatcher.group(1) ?: ""
-                        val countPattern = Pattern.compile("([\\d,.]+[KkMmBb]?)\\s+(?:Followers|Takipçi|Подписчик|İzləyici)[^,;]*[,;]\\s*([\\d,.]+[KkMmBb]?)\\s+(?:Following|Takip|Подписк|İzlənilən)[^,;]*[,;]\\s*([\\d,.]+[KkMmBb]?)\\s+(?:Posts|Gönderi|Публикац|Paylaşım)", Pattern.CASE_INSENSITIVE)
-                        val countMatcher = countPattern.matcher(desc)
-                        if (countMatcher.find()) {
-                            if (followers == 0L) followers = parseFormattedNumber(countMatcher.group(1) ?: "0")
-                            if (following == 0L) following = parseFormattedNumber(countMatcher.group(2) ?: "0")
-                            if (posts == 0L) posts = parseFormattedNumber(countMatcher.group(3) ?: "0")
-                            break
-                        } else {
-                            val genericPattern = Pattern.compile("([\\d,.]+[KkMmBb]?)\\s+[^,;]+[,;]\\s*([\\d,.]+[KkMmBb]?)\\s+[^,;]+[,;]\\s*([\\d,.]+[KkMmBb]?)\\s+", Pattern.CASE_INSENSITIVE)
-                            val gm = genericPattern.matcher(desc)
-                            if (gm.find()) {
-                                if (followers == 0L) followers = parseFormattedNumber(gm.group(1) ?: "0")
-                                if (following == 0L) following = parseFormattedNumber(gm.group(2) ?: "0")
-                                if (posts == 0L) posts = parseFormattedNumber(gm.group(3) ?: "0")
-                                break
-                            }
-                        }
-                    }
+            // Strictly zero-login: NEVER attach logged-in user cookies to HTML profile scraping
+            val outcome: Pair<InstagramProfileSnapshot?, String> = client.newCall(requestBuilder.build()).execute().use { response ->
+                if (response.code == 404) {
+                    AppLogger.w(TAG, "fetchViaHtml(@$username, ${profile.name}) HTTP 404 -> profile not found")
+                    throw ProfileNotFoundException(username, "Instagram returned HTTP 404 for @$username")
                 }
+                if (response.code != 200) {
+                    val loc = response.header("Location") ?: "-"
+                    val isLoginWall = response.code == 302 && (loc.contains("is_from_rle") || loc.contains("/accounts/login"))
+                    if (!isLoginWall) allLoginWall = false
+                    AppLogger.w(TAG, "fetchViaHtml(@$username, ${profile.name}) HTTP ${response.code} location=$loc")
+                    return@use null to if (isLoginWall) "login_wall" else "http_${response.code}"
+                }
+                val html = response.body?.string()
+                if (html.isNullOrBlank()) {
+                    allLoginWall = false
+                    return@use null to "empty"
+                }
+                if (isHtmlNotFoundPage(html)) {
+                    AppLogger.w(TAG, "fetchViaHtml(@$username, ${profile.name}) HTTP 200 not-found marker -> profile not found")
+                    throw ProfileNotFoundException(username, "Instagram page not available for @$username")
+                }
+
+                val parsed = parseSsrProfileHtmlFull(html, username)
+                if (parsed == null) {
+                    allLoginWall = false
+                    AppLogger.d(TAG, "fetchViaHtml(@$username, ${profile.name}) HTTP 200 contained no user metadata (len=${html.length}); discarding empty shell")
+                    return@use null to "empty_shell"
+                }
+                parsed to profile.name
             }
 
-            if (fullName.isBlank()) {
-                val titleMatcher = Pattern.compile("<meta\\s+property=\"og:title\"\\s+content=\"([^\"]+)\"").matcher(html)
-                if (titleMatcher.find()) {
-                    val title = titleMatcher.group(1) ?: ""
-                    val candidate = title.substringBefore("(").trim()
-                    if (candidate.isNotBlank() &&
-                        !candidate.equals("Instagram", ignoreCase = true) &&
-                        !candidate.contains("Page Not Found", ignoreCase = true) &&
-                        !candidate.contains("Login", ignoreCase = true)
-                    ) {
-                        fullName = candidate
-                    }
-                }
+            if (outcome.first != null) {
+                preferredSsrProfileIndex = profileIdx
+                return outcome
             }
-
-            // 10. Extract active 24h story signal if structured payload omitted it
-            if (latestStoryAt == 0L && structured == null) {
-                val storyMatcher = Pattern.compile("\"latest_reel_media\"\\s*:\\s*(\\d+)").matcher(html)
-                if (storyMatcher.find()) {
-                    val sec = storyMatcher.group(1)?.toLongOrNull() ?: 0L
-                    if (sec > 0L) {
-                        latestStoryAt = sec * 1000L
-                    }
-                }
-            }
-
-            val candidate = InstagramProfileSnapshot(
-                username = username,
-                instagramId = id,
-                fullName = fullName,
-                biography = bio,
-                isPrivate = isPrivate,
-                followersCount = followers,
-                followingCount = following,
-                mediaCount = posts,
-                profilePicUrl = picUrl,
-                latestStoryAt = latestStoryAt
-            )
-            // NEVER return an empty shell HTML response as a fake open 0/0 profile
-            if (!isPlausibleProfileSnapshot(candidate)) {
-                AppLogger.d(TAG, "fetchViaHtml(@$username) HTTP 200 contained no user metadata (len=${html.length}); discarding empty shell")
-                return null to "empty_shell"
-            }
-            return candidate to "ok"
+            lastReason = outcome.second
         }
+
+        if (allLoginWall || lastReason == "login_wall") {
+            anonymousSsrRleUntilMs = System.currentTimeMillis() + 15L * 60L * 1000L
+        }
+        return null to lastReason
+    }
+
+    private fun parseSsrProfileHtmlFull(html: String, username: String): InstagramProfileSnapshot? {
+        // Prefer exact structured SSR user JSON matched strictly by target username
+        val structured = parseProfileFromSsrHtml(html, username)
+
+        var followers = structured?.followersCount ?: 0L
+        var following = structured?.followingCount ?: 0L
+        var posts = structured?.mediaCount ?: 0L
+        var id: String? = structured?.instagramId
+        var fullName = structured?.fullName.orEmpty()
+        var bio = structured?.biography.orEmpty()
+        var isPrivate = structured?.isPrivate ?: false
+        var picUrl: String? = structured?.profilePicUrl
+        var latestStoryAt = structured?.latestStoryAt ?: 0L
+
+        if (structured == null) {
+            // 1. Extract follower_count
+            val followerMatcher = Pattern.compile("\"follower_count\":\\s*(\\d+)").matcher(html)
+            if (followerMatcher.find()) {
+                followers = followerMatcher.group(1)?.toLongOrNull() ?: 0L
+            }
+
+            // 2. Extract following_count
+            val followingMatcher = Pattern.compile("\"following_count\":\\s*(\\d+)").matcher(html)
+            if (followingMatcher.find()) {
+                following = followingMatcher.group(1)?.toLongOrNull() ?: 0L
+            }
+
+            // 3. Extract pk / ID (multi-pattern fallback)
+            val pkPatterns = listOf(
+                Pattern.compile("\"pk\":\\s*\"?(\\d+)\"?"),
+                Pattern.compile("\"profile_id\":\\s*\"?(\\d+)\"?"),
+                Pattern.compile("<meta\\s+property=\"instapp:owner_user_id\"\\s+content=\"(\\d+)\""),
+                Pattern.compile("<meta\\s+property=\"al:ios:url\"\\s+content=\"instagram://user\\?id=(\\d+)\""),
+                Pattern.compile("instagram://user\\?id=(\\d+)"),
+                Pattern.compile("\"owner\":\\s*\\{\\s*\"id\":\\s*\"?(\\d+)\"?")
+            )
+            for (p in pkPatterns) {
+                val m = p.matcher(html)
+                if (m.find()) {
+                    id = m.group(1)
+                    if (!id.isNullOrBlank()) break
+                }
+            }
+
+            // 4. Extract is_private
+            val privateMatcher = Pattern.compile("\"is_private\":\\s*(true|false)").matcher(html)
+            if (privateMatcher.find()) {
+                isPrivate = privateMatcher.group(1).equals("true", ignoreCase = true)
+            }
+
+            // 5. Extract full_name
+            val nameMatcher = Pattern.compile("\"full_name\":\\s*\"([^\"]*)\"").matcher(html)
+            if (nameMatcher.find()) {
+                fullName = unescapeJson(nameMatcher.group(1) ?: "")
+            }
+
+            // 6. Extract biography
+            val bioMatcher = Pattern.compile("\"biography\":\\s*\"([^\"]*)\"").matcher(html)
+            if (bioMatcher.find()) {
+                bio = unescapeJson(bioMatcher.group(1) ?: "")
+            }
+
+            // 7. Extract profile_pic_url
+            val picMatcher = Pattern.compile("\"profile_pic_url_hd\":\"([^\"]+)\"|\"profile_pic_url\":\"([^\"]+)\"").matcher(html)
+            if (picMatcher.find()) {
+                val rawUrl = picMatcher.group(1) ?: picMatcher.group(2)
+                if (rawUrl != null) {
+                    picUrl = unescapeJson(rawUrl)
+                }
+            }
+        }
+
+        // 8. Extract media / post count if still missing
+        if (posts == 0L) {
+            val mediaPatterns = listOf(
+                Pattern.compile("\"edge_owner_to_timeline_media\":\\s*\\{\\s*\"count\":\\s*(\\d+)"),
+                Pattern.compile("\"media_count\":\\s*(\\d+)"),
+                Pattern.compile("\"posts_count\":\\s*(\\d+)"),
+                Pattern.compile("\"edge_felix_video_timeline\":\\s*\\{\\s*\"count\":\\s*(\\d+)")
+            )
+            for (p in mediaPatterns) {
+                val m = p.matcher(html)
+                if (m.find()) {
+                    val countVal = m.group(1)?.toLongOrNull() ?: 0L
+                    if (countVal > 0L) {
+                        posts = countVal
+                        break
+                    }
+                }
+            }
+        }
+
+        // 9. Fallback og:description if posts or followers are missing
+        if (posts == 0L || (followers == 0L && following == 0L)) {
+            val descPatterns = listOf(
+                Pattern.compile("<meta\\s+(?:name|property)=\"(?:description|og:description)\"\\s+content=\"([^\"]+)\"", Pattern.CASE_INSENSITIVE),
+                Pattern.compile("\"description\":\\s*\"([^\"]+)\"")
+            )
+            for (dp in descPatterns) {
+                val descMatcher = dp.matcher(html)
+                if (descMatcher.find()) {
+                    val desc = decodeHtmlEntities(descMatcher.group(1) ?: "")
+                    val countPattern = Pattern.compile("([\\d,.]+[KkMmBb]?)\\s+(?:Followers|Takipçi|Подписчик|İzləyici)[^,;]*[,;]\\s*([\\d,.]+[KkMmBb]?)\\s+(?:Following|Takip|Подписк|İzlənilən)[^,;]*[,;]\\s*([\\d,.]+[KkMmBb]?)\\s+(?:Posts|Gönderi|Публикац|Paylaşım)", Pattern.CASE_INSENSITIVE)
+                    val countMatcher = countPattern.matcher(desc)
+                    if (countMatcher.find()) {
+                        if (followers == 0L) followers = parseFormattedNumber(countMatcher.group(1) ?: "0")
+                        if (following == 0L) following = parseFormattedNumber(countMatcher.group(2) ?: "0")
+                        if (posts == 0L) posts = parseFormattedNumber(countMatcher.group(3) ?: "0")
+                        break
+                    } else {
+                        val genericPattern = Pattern.compile("([\\d,.]+[KkMmBb]?)\\s+[^,;]+[,;]\\s*([\\d,.]+[KkMmBb]?)\\s+[^,;]+[,;]\\s*([\\d,.]+[KkMmBb]?)\\s+", Pattern.CASE_INSENSITIVE)
+                        val gm = genericPattern.matcher(desc)
+                        if (gm.find()) {
+                            if (followers == 0L) followers = parseFormattedNumber(gm.group(1) ?: "0")
+                            if (following == 0L) following = parseFormattedNumber(gm.group(2) ?: "0")
+                            if (posts == 0L) posts = parseFormattedNumber(gm.group(3) ?: "0")
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        if (fullName.isBlank()) {
+            val titleMatcher = Pattern.compile("<meta\\s+property=\"og:title\"\\s+content=\"([^\"]+)\"").matcher(html)
+            if (titleMatcher.find()) {
+                val title = decodeHtmlEntities(titleMatcher.group(1) ?: "")
+                val candidate = title.substringBefore("(").trim()
+                if (candidate.isNotBlank() &&
+                    !candidate.equals("Instagram", ignoreCase = true) &&
+                    !candidate.contains("Page Not Found", ignoreCase = true) &&
+                    !candidate.contains("Login", ignoreCase = true)
+                ) {
+                    fullName = candidate.cleanDisplayText()
+                }
+            }
+        }
+
+        // 10. Extract active 24h story signal if structured payload omitted it
+        if (latestStoryAt == 0L && structured == null) {
+            val storyMatcher = Pattern.compile("\"latest_reel_media\"\\s*:\\s*(\\d+)").matcher(html)
+            if (storyMatcher.find()) {
+                val sec = storyMatcher.group(1)?.toLongOrNull() ?: 0L
+                if (sec > 0L) {
+                    latestStoryAt = sec * 1000L
+                }
+            }
+        }
+
+        val candidate = InstagramProfileSnapshot(
+            username = username,
+            instagramId = id,
+            fullName = fullName,
+            biography = bio,
+            isPrivate = isPrivate,
+            followersCount = followers,
+            followingCount = following,
+            mediaCount = posts,
+            profilePicUrl = picUrl,
+            latestStoryAt = latestStoryAt
+        )
+        // NEVER return an empty shell HTML response as a fake open 0/0 profile
+        return if (isPlausibleProfileSnapshot(candidate)) candidate else null
     }
 
     private fun fetchViaWebApi(username: String, cookieString: String?): InstagramProfileSnapshot? {
@@ -960,6 +1014,9 @@ class InstagramEngine(
             if (!response.isSuccessful) {
                 if (isAuth && response.code == 404 && (body.contains("user_not_found", ignoreCase = true) || body.contains("User not found", ignoreCase = true))) {
                     throw ProfileNotFoundException(username, "Auth web_profile_info HTTP 404 user_not_found")
+                }
+                if (!isAuth && response.code in listOf(401, 403, 404, 429)) {
+                    guestWebApiBlockedUntilMs = System.currentTimeMillis() + 15L * 60L * 1000L
                 }
                 AppLogger.d(TAG, "fetchViaWebApi(@$username, auth=$isAuth) HTTP ${response.code}")
                 return null
@@ -1028,9 +1085,18 @@ class InstagramEngine(
 
         return try {
             clientWithRedirects.newCall(requestBuilder.build()).execute().use { response ->
-                if (!response.isSuccessful) return null
+                val isGuest = cookieString.isNullOrBlank()
+                if (!response.isSuccessful) {
+                    if (isGuest && response.code in listOf(400, 401, 403, 404, 429)) {
+                        guestGqlHashBlockedUntilMs = System.currentTimeMillis() + 30L * 60L * 1000L
+                    }
+                    return null
+                }
                 val body = response.body?.string()?.trimStart() ?: return null
-                if (!body.startsWith("{")) return null
+                if (!body.startsWith("{")) {
+                    if (isGuest) guestGqlHashBlockedUntilMs = System.currentTimeMillis() + 30L * 60L * 1000L
+                    return null
+                }
                 val root = gson.fromJson(body, JsonObject::class.java) ?: return null
                 val data = root.getAsJsonObject("data") ?: return null
                 val user = data.getAsJsonObject("user") ?: return null
@@ -5838,10 +5904,58 @@ class InstagramEngine(
         private const val ASBD_ID = "129477"
         private const val GUEST_COOKIE_TTL_MS = 20 * 60 * 1000L
         private const val DESKTOP_CHROME_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        private const val MOBILE_SAFARI_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
+        private const val META_OG_UA = "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"
         private const val WEBVIEW_MOBILE_UA = "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.200 Mobile Safari/537.36"
         private const val IG_ANDROID_APP_UA = "Instagram 350.0.0.0.0 Android (34/14; 420dpi; 1080x2400; Google; Pixel 8; shiba; zuma; en_US; 634000000)"
         private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         private val USERNAME_REGEX = Regex("^[a-zA-Z0-9._]{1,30}$")
+
+        private data class SsrRequestProfile(
+            val name: String,
+            val userAgent: String,
+            val sendSecFetch: Boolean
+        )
+
+        private val SSR_PROFILES = listOf(
+            SsrRequestProfile("mobile_safari", MOBILE_SAFARI_UA, sendSecFetch = false),
+            SsrRequestProfile("opengraph", META_OG_UA, sendSecFetch = false),
+            SsrRequestProfile("desktop_chrome", DESKTOP_CHROME_UA, sendSecFetch = true)
+        )
+
+        internal fun ssrProfileOrder(preferredIndex: Int, count: Int = SSR_PROFILES.size): List<Int> {
+            if (count <= 0) return emptyList()
+            val start = preferredIndex.coerceIn(0, count - 1)
+            return buildList(count) {
+                add(start)
+                for (i in 0 until count) {
+                    if (i != start) add(i)
+                }
+            }
+        }
+
+        internal fun decodeHtmlEntities(raw: String): String {
+            if (!raw.contains('&')) return raw
+            var out = raw
+                .replace("&amp;", "&")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&#039;", "'")
+                .replace("&apos;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&bull;", "•")
+                .replace("&nbsp;", " ")
+            out = Regex("&#x([0-9a-fA-F]{1,6});").replace(out) { m ->
+                val cp = m.groupValues[1].toIntOrNull(16)
+                if (cp != null && Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else m.value
+            }
+            out = Regex("&#(\\d{1,7});").replace(out) { m ->
+                val cp = m.groupValues[1].toIntOrNull()
+                if (cp != null && Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else m.value
+            }
+            return out
+        }
 
         fun isValidInstagramUsername(raw: String?): Boolean {
             val clean = raw?.trim()?.trimStart('@').orEmpty()
@@ -5903,9 +6017,15 @@ class InstagramEngine(
 
         // Process-wide shared cooldowns so every engine instance / background worker honors rate limits
         @Volatile
+        private var preferredSsrProfileIndex: Int = 0
+        @Volatile
         private var reelsMediaApiCooldownUntilMs: Long = 0L
         @Volatile
         private var anonymousSsrRleUntilMs: Long = 0L
+        @Volatile
+        private var guestWebApiBlockedUntilMs: Long = 0L
+        @Volatile
+        private var guestGqlHashBlockedUntilMs: Long = 0L
         @Volatile
         private var mobileApiBlockedUntilMs: Long = 0L
         @Volatile
@@ -5914,5 +6034,11 @@ class InstagramEngine(
         private var friendshipsRateLimitUntilMs: Long = 0L
         @Volatile
         private var highlightsTrayRestCooldownUntilMs: Long = 0L
+
+        fun clearAnonymousCooldowns() {
+            anonymousSsrRleUntilMs = 0L
+            guestWebApiBlockedUntilMs = 0L
+            guestGqlHashBlockedUntilMs = 0L
+        }
     }
 }
