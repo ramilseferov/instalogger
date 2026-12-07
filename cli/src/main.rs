@@ -157,10 +157,12 @@ mod tests {
 
         let full = theme::render_cli_banner(&caps_uni, 80, &["INSTALOGGER".into()]);
         assert!(full.contains("INSTALOGGER"));
-        assert!(full.contains('◉'));
+        assert!(full.contains('▀'));
+        assert!(full.contains("38;2;"));
+        assert!(full.contains("48;2;"));
 
         let plain = theme::render_cli_banner(&caps_ascii, 80, &["INSTALOGGER".into()]);
-        assert!(plain.contains("(*)"));
+        assert!(plain.contains("(@)"));
         assert!(!plain.contains("\x1b["));
     }
 

@@ -65,10 +65,11 @@ fn render_micro_guard(f: &mut Frame, area: Rect, app: &App) {
 }
 
 fn render_offline_screen(f: &mut Frame, area: Rect, app: &App) {
-    let rect = centered_rect(82, 14, area);
-    let logo_size = if rect.width >= 60 {
+    let wide_card = area.width >= 60;
+    let rect = centered_rect(if wide_card { 84 } else { 94 }, if wide_card { 18 } else { 16 }, area);
+    let logo_size = if rect.width >= 56 {
         LogoSize::Full
-    } else if rect.width >= 40 {
+    } else if rect.width >= 42 {
         LogoSize::Compact
     } else {
         LogoSize::Mini
@@ -77,15 +78,11 @@ fn render_offline_screen(f: &mut Frame, area: Rect, app: &App) {
         format!("INSTALOGGER  v{}", app.service_version),
         tr(app.lang, Key::AppTagline).to_string(),
         format!("○ {} · {}", tr(app.lang, Key::StatusOffline), app.api.base_url()),
+        String::new(),
+        tr(app.lang, Key::OfflineTitle).to_string(),
     ];
     let mut lines = logo_tui_lines(&app.palette, logo_size, &meta);
     lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        tr(app.lang, Key::OfflineTitle),
-        Style::default()
-            .fg(app.palette.warning)
-            .add_modifier(Modifier::BOLD),
-    )));
     lines.push(Line::from(Span::styled(
         if app.starting_daemon {
             "Starting background service..."
@@ -107,18 +104,22 @@ fn render_offline_screen(f: &mut Frame, area: Rect, app: &App) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(app.palette.style_border(true)),
+                .border_style(app.palette.style_border(true))
+                .padding(ratatui::widgets::Padding::new(2, 2, 1, 1)),
         )
         .wrap(Wrap { trim: false });
     f.render_widget(p, rect);
 }
 
 fn render_lock_screen(f: &mut Frame, area: Rect, app: &App) {
-    let rect = centered_rect(76, 15, area);
-    let logo_size = if rect.width >= 60 {
+    let wide_card = area.width >= 60;
+    let rect = centered_rect(if wide_card { 84 } else { 94 }, if wide_card { 19 } else { 17 }, area);
+    let logo_size = if rect.width >= 56 {
         LogoSize::Full
-    } else {
+    } else if rect.width >= 42 {
         LogoSize::Compact
+    } else {
+        LogoSize::Mini
     };
     let meta = vec![
         "INSTALOGGER".to_string(),
@@ -171,7 +172,8 @@ fn render_lock_screen(f: &mut Frame, area: Rect, app: &App) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(app.palette.style_border(true)),
+                .border_style(app.palette.style_border(true))
+                .padding(ratatui::widgets::Padding::new(2, 2, 1, 1)),
         )
         .wrap(Wrap { trim: false });
     f.render_widget(p, rect);
