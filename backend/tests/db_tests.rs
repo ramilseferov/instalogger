@@ -21,6 +21,8 @@ fn test_db_init_and_target_lifecycle() {
         status: "active".to_string(),
         turbo_mode: false,
         check_interval_seconds: 300,
+        session_policy: "auto".to_string(),
+        api_gateway_policy: "global".to_string(),
         last_checked_at: None,
         last_status_change_at: None,
         created_at: chrono::Utc::now(),

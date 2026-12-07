@@ -309,30 +309,10 @@ pub async fn export_target_archive_zip(
         }
     };
 
-    let safe_id = crate::vault::sanitize_id(&target.id);
-    let src_dir = crate::vault::target_dir(&target.id).to_string_lossy().to_string();
-    let tmp_zip = format!("/data/data/com.termux/files/usr/tmp/instalogger_{}.zip", safe_id);
-    let fallback_tmp = format!("data/export_{}.zip", safe_id);
-    let zip_path = if FsPath::new("/data/data/com.termux/files/usr/tmp").exists() {
-        tmp_zip
-    } else {
-        fallback_tmp
-    };
-
-    let py_script = "import os, sys, zipfile\nsrc, dst = sys.argv[1], sys.argv[2]\nwith zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zf:\n  if os.path.isdir(src):\n    for root, _, files in os.walk(src):\n      for f in files:\n        if f == '.nomedia': continue\n        fp = os.path.join(root, f)\n        zf.write(fp, os.path.relpath(fp, src))\n";
-    let status = tokio::process::Command::new("python3")
-        .arg("-c")
-        .arg(py_script)
-        .arg(&src_dir)
-        .arg(&zip_path)
-        .status()
-        .await;
-
-    let bytes = match status {
-        Ok(s) if s.success() => std::fs::read(&zip_path).unwrap_or_default(),
-        _ => Vec::new(),
-    };
-    let _ = std::fs::remove_file(&zip_path);
+    let src_dir = crate::vault::target_dir(&target.id);
+    let bytes = tokio::task::spawn_blocking(move || build_archive_zip_bytes(&src_dir))
+        .await
+        .unwrap_or_default();
 
     let safe_user: String = target
         .username
@@ -350,6 +330,47 @@ pub async fn export_target_archive_zip(
         ],
         bytes,
     )
+}
+
+fn add_dir_to_zip(
+    root: &FsPath,
+    dir: &FsPath,
+    zip: &mut zip::ZipWriter<std::io::Cursor<Vec<u8>>>,
+    options: zip::write::SimpleFileOptions,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name == ".nomedia" {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            add_dir_to_zip(root, &path, zip, options);
+        } else if path.is_file() {
+            if let Ok(rel) = path.strip_prefix(root) {
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                if zip.start_file(rel_str, options).is_ok() {
+                    if let Ok(mut f) = std::fs::File::open(&path) {
+                        let _ = std::io::copy(&mut f, zip);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn build_archive_zip_bytes(src_dir: &FsPath) -> Vec<u8> {
+    let cursor = std::io::Cursor::new(Vec::<u8>::new());
+    let mut zip = zip::ZipWriter::new(cursor);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    if src_dir.is_dir() {
+        add_dir_to_zip(src_dir, src_dir, &mut zip, options);
+    }
+    zip.finish().map(|c| c.into_inner()).unwrap_or_default()
 }
 
 pub async fn list_provider_health(State(state): State<Arc<AppState>>) -> impl IntoResponse {

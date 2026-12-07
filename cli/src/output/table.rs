@@ -1,0 +1,222 @@
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use crate::output::OutputCtx;
+use crate::theme::ansi_wrap;
+use ratatui::style::{Modifier, Style};
+
+#[derive(Debug, Clone)]
+pub struct Column {
+    pub title: String,
+    pub min_width: usize,
+    pub priority: u8, // 1 = always keep, 2 = medium+, 3 = wide only
+    pub align_right: bool,
+}
+
+impl Column {
+    pub fn new(title: &str, min_width: usize, priority: u8) -> Self {
+        Self {
+            title: title.to_string(),
+            min_width,
+            priority,
+            align_right: false,
+        }
+    }
+
+    pub fn right(mut self) -> Self {
+        self.align_right = true;
+        self
+    }
+}
+
+pub fn truncate_display(text: &str, max_cols: usize) -> String {
+    if max_cols == 0 {
+        return String::new();
+    }
+    if UnicodeWidthStr::width(text) <= max_cols {
+        return text.to_string();
+    }
+    if max_cols <= 1 {
+        return "…".to_string();
+    }
+    let mut out = String::new();
+    let mut used = 0usize;
+    let limit = max_cols - 1;
+    for ch in text.chars() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + w > limit {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    out.push('…');
+    out
+}
+
+pub fn pad_display(text: &str, width: usize, align_right: bool) -> String {
+    let clean = truncate_display(text, width);
+    let w = UnicodeWidthStr::width(clean.as_str());
+    let pad = width.saturating_sub(w);
+    if align_right {
+        format!("{}{}", " ".repeat(pad), clean)
+    } else {
+        format!("{}{}", clean, " ".repeat(pad))
+    }
+}
+
+/// Renders either an adaptive table (`width >= 65`) or clean mobile-friendly stacked cards (`width < 65`).
+pub fn render_responsive(ctx: &OutputCtx, columns: &[Column], rows: &[Vec<String>]) -> String {
+    if rows.is_empty() {
+        return String::new();
+    }
+    let width = ctx.width as usize;
+    if width < 65 {
+        return render_cards(ctx, columns, rows);
+    }
+
+    let max_prio = if width >= 100 { 3 } else { 2 };
+    let mut active_indices: Vec<usize> = columns
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.priority <= max_prio)
+        .map(|(i, _)| i)
+        .collect();
+    if active_indices.is_empty() {
+        active_indices = (0..columns.len()).collect();
+    }
+
+    // Measure natural widths
+    let mut widths: Vec<usize> = active_indices
+        .iter()
+        .map(|&idx| {
+            let mut w = UnicodeWidthStr::width(columns[idx].title.as_str()).max(columns[idx].min_width);
+            for row in rows {
+                if let Some(cell) = row.get(idx) {
+                    w = w.max(UnicodeWidthStr::width(cell.as_str()));
+                }
+            }
+            w.min(36)
+        })
+        .collect();
+
+    // Fit strictly within terminal width
+    let sep_total = widths.len().saturating_sub(1) * 2;
+    let budget = width.saturating_sub(sep_total + 2);
+    let mut sum: usize = widths.iter().sum();
+    while sum > budget && widths.len() > 1 {
+        // Shrink widest flexible column first
+        if let Some((i, max_w)) = widths.iter().enumerate().max_by_key(|(_, &w)| w) {
+            let min_w = columns[active_indices[i]].min_width.min(8);
+            if *max_w > min_w {
+                widths[i] -= 1;
+                sum -= 1;
+                continue;
+            }
+        }
+        // Drop rightmost lowest-priority column if still overflowing
+        active_indices.pop();
+        widths.pop();
+        sum = widths.iter().sum();
+    }
+
+    let p = ctx.palette();
+    let mut out = String::new();
+    let mut header_cells = Vec::new();
+    for (pos, &col_idx) in active_indices.iter().enumerate() {
+        let cell = pad_display(&columns[col_idx].title, widths[pos], columns[col_idx].align_right);
+        header_cells.push(cell);
+    }
+    let header_line = format!("  {}", header_cells.join("  "));
+    if ctx.caps.ansi_enabled() {
+        out.push_str(&ansi_wrap(
+            &header_line,
+            Style::default().fg(p.text_muted).add_modifier(Modifier::BOLD),
+        ));
+    } else {
+        out.push_str(&header_line);
+    }
+    out.push('\n');
+
+    let rule_char = if p.unicode { "─" } else { "-" };
+    let rule_len = (widths.iter().sum::<usize>() + widths.len().saturating_sub(1) * 2)
+        .min(width.saturating_sub(2));
+    let rule = format!("  {}", rule_char.repeat(rule_len));
+    if ctx.caps.ansi_enabled() {
+        out.push_str(&ansi_wrap(&rule, p.style_muted()));
+    } else {
+        out.push_str(&rule);
+    }
+    out.push('\n');
+
+    for row in rows {
+        let mut cells = Vec::new();
+        for (pos, &col_idx) in active_indices.iter().enumerate() {
+            let raw = row.get(col_idx).map(|s| s.as_str()).unwrap_or("");
+            cells.push(pad_display(raw, widths[pos], columns[col_idx].align_right));
+        }
+        out.push_str("  ");
+        out.push_str(&cells.join("  "));
+        out.push('\n');
+    }
+    out
+}
+
+fn render_cards(ctx: &OutputCtx, columns: &[Column], rows: &[Vec<String>]) -> String {
+    let p = ctx.palette();
+    let max_w = (ctx.width as usize).saturating_sub(4).max(20);
+    let sep = if p.unicode { "─" } else { "-" };
+    let mut out = String::new();
+    for (idx, row) in rows.iter().enumerate() {
+        if idx > 0 {
+            let line = format!("  {}", sep.repeat(max_w.min(44)));
+            if ctx.caps.ansi_enabled() {
+                out.push_str(&ansi_wrap(&line, p.style_muted()));
+            } else {
+                out.push_str(&line);
+            }
+            out.push('\n');
+        }
+        if let Some(primary) = row.first() {
+            let title = truncate_display(primary, max_w);
+            if ctx.caps.ansi_enabled() {
+                out.push_str(&format!(
+                    "  {}\n",
+                    ansi_wrap(&title, Style::default().fg(p.text_primary).add_modifier(Modifier::BOLD))
+                ));
+            } else {
+                out.push_str(&format!("  {}\n", title));
+            }
+        }
+        let mut meta_parts = Vec::new();
+        for (col_idx, col) in columns.iter().enumerate().skip(1) {
+            if let Some(val) = row.get(col_idx) {
+                if !val.trim().is_empty() && val.trim() != "-" {
+                    meta_parts.push(format!("{}: {}", col.title, val));
+                }
+            }
+        }
+        // Pack meta pairs onto lines respecting narrow width
+        let mut current = String::new();
+        for part in meta_parts {
+            let candidate = if current.is_empty() {
+                part.clone()
+            } else {
+                format!("{} · {}", current, part)
+            };
+            if UnicodeWidthStr::width(candidate.as_str()) > max_w && !current.is_empty() {
+                out.push_str("    ");
+                out.push_str(&truncate_display(&current, max_w));
+                out.push('\n');
+                current = part;
+            } else {
+                current = candidate;
+            }
+        }
+        if !current.is_empty() {
+            out.push_str("    ");
+            out.push_str(&truncate_display(&current, max_w));
+            out.push('\n');
+        }
+    }
+    out
+}

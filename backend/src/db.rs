@@ -1528,7 +1528,22 @@ impl Database {
              VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
             params![target_id, username, event_type, title, body, now],
         )?;
-        Ok(conn.last_insert_rowid())
+        let id = conn.last_insert_rowid();
+        drop(conn);
+        crate::api::dev_logs::broadcast_event(serde_json::json!({
+            "type": "notification",
+            "notification": {
+                "id": id,
+                "target_id": target_id,
+                "username": username,
+                "event_type": event_type,
+                "title": title,
+                "body": body,
+                "is_read": false,
+                "timestamp": now
+            }
+        }));
+        Ok(id)
     }
 
     pub fn list_notifications(&self, limit: i64) -> Result<Vec<NotificationRecord>> {

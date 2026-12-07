@@ -1,0 +1,276 @@
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::Frame;
+
+use crate::config::Lang;
+use crate::i18n::{tr, Key};
+use crate::output::table::truncate_display;
+use crate::theme::Palette;
+use crate::tui::app::{Modal, PaletteEntry, Toast, ToastKind};
+use crate::tui::layout::centered_rect;
+
+/// Renders a crisp horizontal bar (determinate or animated pulse when active & indeterminate).
+pub fn progress_spans(
+    palette: &Palette,
+    progress: u8,
+    width: usize,
+    active_indeterminate: bool,
+    tick: u64,
+) -> Vec<Span<'static>> {
+    let w = width.clamp(6, 36);
+    if active_indeterminate {
+        let pos = (tick as usize) % w;
+        let mut spans = Vec::with_capacity(w);
+        for i in 0..w {
+            let dist = pos.abs_diff(i);
+            let (ch, color) = if dist <= 1 {
+                (if palette.unicode { "█" } else { "#" }, palette.accent)
+            } else if dist == 2 {
+                (if palette.unicode { "▓" } else { "=" }, palette.accent)
+            } else {
+                (if palette.unicode { "░" } else { "-" }, palette.border)
+            };
+            spans.push(Span::styled(ch.to_string(), Style::default().fg(color)));
+        }
+        return spans;
+    }
+    let ratio = (progress.min(100) as f64) / 100.0;
+    let filled = (ratio * w as f64).round() as usize;
+    let empty = w.saturating_sub(filled);
+    let fill_ch = if palette.unicode { "█" } else { "#" };
+    let empty_ch = if palette.unicode { "░" } else { "-" };
+    let fill_color = if progress >= 100 {
+        palette.success
+    } else {
+        palette.accent
+    };
+    vec![
+        Span::styled(fill_ch.repeat(filled), Style::default().fg(fill_color)),
+        Span::styled(empty_ch.repeat(empty), Style::default().fg(palette.border)),
+    ]
+}
+
+/// Renders a segmented disk usage proportion bar.
+pub fn segmented_bar_spans(
+    palette: &Palette,
+    segments: &[(u64, ratatui::style::Color)],
+    total: u64,
+    width: usize,
+) -> Vec<Span<'static>> {
+    let w = width.clamp(8, 60);
+    let block = if palette.unicode { "█" } else { "#" };
+    let empty_ch = if palette.unicode { "░" } else { "-" };
+    if total == 0 {
+        return vec![Span::styled(
+            empty_ch.repeat(w),
+            Style::default().fg(palette.border),
+        )];
+    }
+    let mut used = 0usize;
+    let mut spans = Vec::new();
+    for &(bytes, color) in segments {
+        if bytes == 0 || used >= w {
+            continue;
+        }
+        let mut cells = ((bytes as f64 / total as f64) * w as f64).round() as usize;
+        if cells == 0 {
+            cells = 1;
+        }
+        cells = cells.min(w - used);
+        used += cells;
+        spans.push(Span::styled(block.repeat(cells), Style::default().fg(color)));
+    }
+    if used < w {
+        spans.push(Span::styled(
+            empty_ch.repeat(w - used),
+            Style::default().fg(palette.border),
+        ));
+    }
+    spans
+}
+
+pub fn render_modal(
+    f: &mut Frame,
+    area: Rect,
+    palette: &Palette,
+    lang: Lang,
+    modal: &Modal,
+    palette_matches: &[PaletteEntry],
+) {
+    match modal {
+        Modal::Input {
+            title,
+            hint,
+            value,
+            masked,
+            ..
+        } => {
+            let rect = centered_rect(72, 8, area);
+            f.render_widget(Clear, rect);
+            let display_val = if *masked {
+                "•".repeat(value.chars().count())
+            } else {
+                value.clone()
+            };
+            let cursor = if palette.unicode { "▌" } else { "_" };
+            let lines = vec![
+                Line::from(Span::styled(hint.clone(), palette.style_muted())),
+                Line::from(""),
+                Line::from(vec![
+                    Span::styled("> ", palette.style_accent()),
+                    Span::styled(display_val, Style::default().fg(palette.text_primary)),
+                    Span::styled(cursor, palette.style_accent()),
+                ]),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "[Enter] Save   [Esc] Cancel",
+                    palette.style_muted(),
+                )),
+            ];
+            let p = Paragraph::new(lines)
+                .style(Style::default().bg(palette.bg_surface))
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_style(palette.style_border(true))
+                        .style(Style::default().bg(palette.bg_surface))
+                        .title(format!(" {} ", title)),
+                )
+                .wrap(Wrap { trim: false });
+            f.render_widget(p, rect);
+        }
+        Modal::Confirm {
+            title, message, ..
+        } => {
+            let rect = centered_rect(68, 7, area);
+            f.render_widget(Clear, rect);
+            let lines = vec![
+                Line::from(Span::styled(
+                    message.clone(),
+                    Style::default().fg(palette.text_primary),
+                )),
+                Line::from(""),
+                Line::from(Span::styled(
+                    tr(lang, Key::ConfirmYesNo),
+                    Style::default()
+                        .fg(palette.warning)
+                        .add_modifier(Modifier::BOLD),
+                )),
+            ];
+            let p = Paragraph::new(lines)
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(palette.warning))
+                        .title(format!(" {} ", title)),
+                )
+                .wrap(Wrap { trim: false });
+            f.render_widget(p, rect);
+        }
+        Modal::CommandPalette { query, selected } => {
+            let h = (palette_matches.len().min(9) as u16) + 5;
+            let rect = centered_rect(76, h.max(7), area);
+            f.render_widget(Clear, rect);
+            let mut lines = Vec::new();
+            let q_disp = if query.is_empty() {
+                Span::styled(tr(lang, Key::CmdPalettePlaceholder), palette.style_muted())
+            } else {
+                Span::styled(query.clone(), Style::default().fg(palette.text_primary))
+            };
+            lines.push(Line::from(vec![
+                Span::styled(": ", palette.style_accent()),
+                q_disp,
+            ]));
+            let rule_w = rect.width.saturating_sub(2) as usize;
+            let rule = if palette.unicode { "─" } else { "-" };
+            lines.push(Line::from(Span::styled(
+                rule.repeat(rule_w),
+                palette.style_muted(),
+            )));
+            for (idx, entry) in palette_matches.iter().take(9).enumerate() {
+                let is_sel = idx == *selected;
+                let style = if is_sel {
+                    palette.style_selected()
+                } else {
+                    Style::default().fg(palette.text_primary)
+                };
+                let label = truncate_display(
+                    &format!("{}  {}", entry.label, entry.detail),
+                    rule_w.saturating_sub(2),
+                );
+                lines.push(Line::from(Span::styled(format!(" {}", label), style)));
+            }
+            if palette_matches.is_empty() {
+                lines.push(Line::from(Span::styled(" No matching action", palette.style_muted())));
+            }
+            let p = Paragraph::new(lines).block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(palette.style_border(true))
+                    .title(format!(" {} ", tr(lang, Key::CmdPaletteTitle))),
+            );
+            f.render_widget(p, rect);
+        }
+        Modal::Help => {
+            let rect = centered_rect(78, 17, area);
+            f.render_widget(Clear, rect);
+            let shortcuts = [
+                ("1 - 9 / Tab", "Switch workspaces (Profiles, Downloads, Alerts, ...)"),
+                ("j / k / ↑ / ↓", "Move selection · g/G top/bottom · Enter open/edit"),
+                ("Ctrl+K  or  :", "Open Quick Jump Command Palette"),
+                ("/", "Filter / search current list"),
+                ("i", "Toggle right contextual inspector (Wide terminals)"),
+                ("L", "Lock dashboard immediately (when PIN is active)"),
+                ("R", "Refresh current view from background service"),
+                ("Downloads", "[p] Pause/Resume · [P] All · [r] Retry · [x] Cancel · [c] Clear"),
+                ("Profiles", "[a] Add · [c] Check · [s] Sync · [p] Pause · [t] Turbo · [d] Remove"),
+                ("Gateway", "[a] Add Key · [Space] Pause · [t] Test · [m] Mode · [d] Remove"),
+                ("q  /  Esc", "Close dialog / Back / Quit"),
+            ];
+            let mut lines = Vec::new();
+            for (k, desc) in shortcuts {
+                lines.push(Line::from(vec![
+                    Span::styled(format!(" {:<14} ", k), palette.style_accent()),
+                    Span::styled(desc, Style::default().fg(palette.text_primary)),
+                ]));
+            }
+            let p = Paragraph::new(lines)
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_style(palette.style_border(true))
+                        .title(format!(" {} ", tr(lang, Key::HelpTitle))),
+                )
+                .wrap(Wrap { trim: false });
+            f.render_widget(p, rect);
+        }
+    }
+}
+
+pub fn render_toast(f: &mut Frame, area: Rect, palette: &Palette, toast: &Toast) {
+    let color = match toast.kind {
+        ToastKind::Ok => palette.success,
+        ToastKind::Warn => palette.warning,
+        ToastKind::Err => palette.danger,
+        ToastKind::Info => palette.accent,
+    };
+    let max_w = area.width.saturating_sub(4).min(54).max(20);
+    let text = truncate_display(&toast.message, max_w.saturating_sub(4) as usize);
+    let w = (text.chars().count() as u16 + 4).clamp(16, max_w);
+    let x = area.x + area.width.saturating_sub(w + 1);
+    let y = area.y + area.height.saturating_sub(4).max(1);
+    let rect = Rect::new(x, y, w, 3.min(area.height));
+    f.render_widget(Clear, rect);
+    let p = Paragraph::new(Line::from(Span::styled(
+        format!(" {}", text),
+        Style::default().fg(color).add_modifier(Modifier::BOLD),
+    )))
+    .block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(color)),
+    );
+    f.render_widget(p, rect);
+}

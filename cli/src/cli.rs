@@ -1,0 +1,771 @@
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap_complete::Shell;
+use std::path::PathBuf;
+
+use crate::theme::ColorPref;
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum ColorArg {
+    Auto,
+    Always,
+    Never,
+}
+
+impl From<ColorArg> for ColorPref {
+    fn from(value: ColorArg) -> Self {
+        match value {
+            ColorArg::Auto => ColorPref::Auto,
+            ColorArg::Always => ColorPref::Always,
+            ColorArg::Never => ColorPref::Never,
+        }
+    }
+}
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "instalogger",
+    version,
+    about = "InstaLogger — Native Terminal Studio & CLI",
+    propagate_version = true
+)]
+pub struct Cli {
+    /// Background service URL (default: http://127.0.0.1:3000)
+    #[arg(long, global = true)]
+    pub host: Option<String>,
+
+    /// Output strict JSON for scripting
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// Minimal output
+    #[arg(short, long, global = true)]
+    pub quiet: bool,
+
+    /// Disable terminal colors
+    #[arg(long, global = true)]
+    pub no_color: bool,
+
+    /// Color output mode
+    #[arg(long, value_enum, default_value = "auto", global = true)]
+    pub color: ColorArg,
+
+    /// Force pure ASCII symbols (no Unicode box drawing)
+    #[arg(long, global = true)]
+    pub ascii: bool,
+
+    /// Interface language (az, en, ru, tr)
+    #[arg(long, global = true)]
+    pub lang: Option<String>,
+
+    /// Never prompt interactively (exit code 3 if PIN required)
+    #[arg(long, global = true)]
+    pub non_interactive: bool,
+
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Launch interactive TUI studio
+    Tui,
+    /// Start background service
+    Start {
+        #[arg(long)]
+        foreground: bool,
+    },
+    /// Stop background service gracefully
+    Stop,
+    /// Restart background service
+    Restart,
+    /// Show service health, vault, PIN lock, and queue overview
+    Status,
+    /// Check environment, tools, archive vault, and service connectivity
+    Doctor,
+    /// Check GitHub updates or pull & rebuild workspace
+    Update {
+        /// Only check for updates without pulling or rebuilding
+        #[arg(long)]
+        check: bool,
+    },
+    /// Build native release binaries into ~/.instalogger/bin
+    Build {
+        #[arg(long)]
+        backend: bool,
+        #[arg(long)]
+        cli: bool,
+        #[arg(long)]
+        web: bool,
+    },
+    /// Symlink `instalogger` into PATH ($PREFIX/bin or ~/.local/bin)
+    Install,
+    /// Print shell completion script
+    Completions { shell: Shell },
+    /// Stream real-time WebSocket events
+    Events {
+        #[arg(long)]
+        filter: Option<String>,
+    },
+
+    /// Dashboard PIN lock & session token management
+    Auth {
+        #[command(subcommand)]
+        action: AuthCmd,
+    },
+    /// Instagram account session cookie management
+    Session {
+        #[command(subcommand)]
+        action: SessionCmd,
+    },
+    /// Manage monitored Instagram profiles
+    #[command(aliases = ["t", "profiles"])]
+    Targets {
+        #[command(subcommand)]
+        action: TargetsCmd,
+    },
+    /// Inspect and control media download queue
+    #[command(alias = "dl")]
+    Downloads {
+        #[command(subcommand)]
+        action: DownloadsCmd,
+    },
+    /// Notifications inbox and rule trees
+    #[command(alias = "alerts")]
+    Notifications {
+        #[command(subcommand)]
+        action: NotificationsCmd,
+    },
+    /// Followers, following, and change audits
+    #[command(alias = "fl")]
+    Followers {
+        #[command(subcommand)]
+        action: FollowersCmd,
+    },
+    /// Post comments, exports, and batch archiving
+    #[command(alias = "cm")]
+    Comments {
+        #[command(subcommand)]
+        action: CommentsCmd,
+    },
+    /// Commenter watch-list trackers
+    #[command(alias = "tr")]
+    Trackers {
+        #[command(subcommand)]
+        action: TrackersCmd,
+    },
+    /// Profile reposts and smart cache
+    #[command(alias = "rp")]
+    Reposts {
+        #[command(subcommand)]
+        action: RepostsCmd,
+    },
+    /// Cloud API Gateway multi-key pool and routing
+    #[command(alias = "gw")]
+    Gateway {
+        #[command(subcommand)]
+        action: GatewayCmd,
+    },
+    /// Storage usage, ZIP archive export, cleanup, and engine health
+    #[command(alias = "st")]
+    Storage {
+        #[command(subcommand)]
+        action: StorageCmd,
+    },
+    /// Export and restore backups (JSON / CSV)
+    Backup {
+        #[command(subcommand)]
+        action: BackupCmd,
+    },
+    /// Daemon settings and local CLI preferences
+    Settings {
+        #[command(subcommand)]
+        action: SettingsCmd,
+    },
+    /// Inspect, follow, configure, export, or clear diagnostic logs
+    #[command(alias = "dev-logs")]
+    Logs {
+        #[command(subcommand)]
+        action: LogsCmd,
+    },
+
+    // ─── Legacy Muscle-Memory Shortcuts (hidden from cluttering main help) ───
+    #[command(hide = true)]
+    Add {
+        username: String,
+        #[arg(long)]
+        turbo: bool,
+    },
+    #[command(hide = true)]
+    Remove {
+        target: String,
+        #[arg(short, long)]
+        yes: bool,
+    },
+    #[command(hide = true)]
+    Check {
+        target: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+    #[command(hide = true)]
+    Sync {
+        target: String,
+        #[arg(long)]
+        watch: bool,
+    },
+    #[command(hide = true)]
+    Providers {
+        #[arg(long)]
+        reset: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AuthCmd {
+    /// Show PIN lock and vault status
+    Status,
+    /// Unlock dashboard interactively and cache session token (0600)
+    Unlock,
+    /// Lock dashboard and revoke cached session token
+    Lock,
+    /// Set up or change dashboard PIN
+    Setup {
+        #[arg(long)]
+        timeout: Option<i64>,
+        #[arg(long)]
+        lock_now: bool,
+    },
+    /// Disable PIN lock (requires current PIN)
+    Disable,
+    /// Update auto-lock timeout in minutes (1..1440)
+    Timeout { minutes: i64 },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SessionCmd {
+    /// Show Instagram session connection status
+    Status,
+    /// Link or update Instagram session cookie (interactive hidden prompt by default)
+    Set {
+        #[arg(long)]
+        from_file: Option<PathBuf>,
+        #[arg(long)]
+        stdin: bool,
+    },
+    /// Export saved session cookie (masked unless --raw or --out)
+    Export {
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        raw: bool,
+    },
+    /// Clear / unlink saved Instagram session cookie
+    Clear {
+        #[arg(short, long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TargetsCmd {
+    /// List monitored profiles
+    #[command(alias = "list")]
+    Ls {
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        turbo: bool,
+        #[arg(long)]
+        search: Option<String>,
+    },
+    /// Add a new profile to monitor
+    Add {
+        username: String,
+        #[arg(long)]
+        turbo: bool,
+    },
+    /// Inspect detailed profile card, policies, and recent timeline
+    Show { target: String },
+    /// Remove a monitored profile
+    #[command(alias = "remove")]
+    Rm {
+        target: String,
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Trigger immediate profile check
+    Check {
+        target: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+    /// Trigger full media archive sync
+    Sync {
+        target: String,
+        /// Follow live download progress bars until active queue finishes
+        #[arg(long)]
+        watch: bool,
+    },
+    /// Pause monitoring for a profile
+    Pause { target: String },
+    /// Resume monitoring for a profile
+    Resume { target: String },
+    /// Enable or disable Turbo mode for a profile
+    Turbo { target: String, state: OnOff },
+    /// Set check interval in seconds (30..86400)
+    Interval { target: String, seconds: i64 },
+    /// Configure per-profile session & Cloud API routing policies
+    Policy {
+        target: String,
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        api: Option<String>,
+    },
+    /// View or configure per-profile follower pooling
+    Pool {
+        target: String,
+        #[arg(long)]
+        mode: Option<String>,
+        #[arg(long)]
+        threshold: Option<i64>,
+        #[arg(long)]
+        percent: Option<f64>,
+        #[arg(long)]
+        digest: Option<i64>,
+        #[arg(long)]
+        cooldown: Option<i64>,
+    },
+    /// Flush/reset follower pool state for a profile
+    PoolFlush { target: String },
+    /// Show follower growth history and sparkline chart
+    History {
+        target: String,
+        #[arg(long, default_value = "30d")]
+        range: String,
+    },
+    /// Show chronological change timeline for a profile
+    Logs {
+        target: String,
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+    },
+    /// List or delete archived avatars
+    Avatars {
+        target: String,
+        #[arg(long)]
+        rm: Option<String>,
+    },
+    /// List archived media, inspect carousel assets, or delete a media item
+    Media {
+        target: String,
+        #[arg(long = "type")]
+        media_type: Option<String>,
+        #[arg(long)]
+        assets: Option<String>,
+        #[arg(long)]
+        rm: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum OnOff {
+    On,
+    Off,
+}
+
+impl OnOff {
+    pub fn as_bool(self) -> bool {
+        matches!(self, Self::On)
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DownloadsCmd {
+    /// List downloads with formatted progress bars and summary
+    #[command(alias = "list")]
+    Ls {
+        #[arg(long, default_value = "all")]
+        status: String,
+    },
+    /// Watch live download progress bars in real time
+    Watch,
+    /// Pause a single download or --all
+    Pause {
+        id: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+    /// Resume a single download or --all
+    Resume {
+        id: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+    /// Cancel a download item
+    Cancel { id: String },
+    /// Retry a failed download item
+    Retry { id: String },
+    /// Clear completed items from the queue
+    Clear,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum NotificationsCmd {
+    /// List notifications
+    #[command(alias = "list")]
+    Ls {
+        #[arg(long)]
+        unread: bool,
+        #[arg(long = "type")]
+        event_type: Option<String>,
+        #[arg(long, default_value_t = 40)]
+        limit: usize,
+    },
+    /// Mark one notification or --all as read
+    Read {
+        id: Option<i64>,
+        #[arg(long)]
+        all: bool,
+    },
+    /// Delete a single notification
+    Rm { id: i64 },
+    /// Clear all notifications
+    Clear {
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Manage global and per-profile notification rules & quiet hours
+    Rules {
+        #[command(subcommand)]
+        action: RulesCmd,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RulesCmd {
+    /// List global and per-profile notification rules
+    #[command(alias = "list")]
+    Ls,
+    /// Create or update notification rule for `global` or a profile
+    Set(RuleSetArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct RuleSetArgs {
+    /// "global" or profile @username / ID
+    pub scope: String,
+    #[arg(long)]
+    pub enabled: Option<bool>,
+    #[arg(long)]
+    pub privacy: Option<bool>,
+    #[arg(long)]
+    pub bio: Option<bool>,
+    #[arg(long)]
+    pub avatar: Option<bool>,
+    #[arg(long)]
+    pub posts: Option<bool>,
+    #[arg(long)]
+    pub vanished: Option<bool>,
+    #[arg(long)]
+    pub stories: Option<bool>,
+    #[arg(long)]
+    pub followers: Option<bool>,
+    #[arg(long)]
+    pub following: Option<bool>,
+    #[arg(long)]
+    pub quiet_start: Option<String>,
+    #[arg(long)]
+    pub quiet_end: Option<String>,
+    #[arg(long)]
+    pub clear_quiet: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FollowersCmd {
+    /// List followers, following, or gained/lost audits
+    #[command(alias = "list")]
+    Ls {
+        target: String,
+        #[arg(long, default_value = "followers")]
+        kind: String,
+        #[arg(long)]
+        search: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Sync follower & following snapshots now
+    Sync { target: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CommentsCmd {
+    /// List archived comments for a post shortcode
+    #[command(alias = "list")]
+    Ls {
+        target: String,
+        shortcode: String,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Sync comments for a post shortcode
+    Sync {
+        target: String,
+        shortcode: String,
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Export archived comments (json, csv, txt, md)
+    Export {
+        target: String,
+        shortcode: String,
+        #[arg(long, default_value = "json")]
+        format: String,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
+    /// Batch archive comments across a profile's posts
+    ArchiveAll {
+        target: String,
+        #[arg(long)]
+        max_posts: Option<usize>,
+        #[arg(long)]
+        limit_per_post: Option<usize>,
+        #[arg(long)]
+        watch: bool,
+    },
+    /// Show batch comment archive progress
+    ArchiveStatus { target: String },
+    /// Cancel running batch comment archive
+    ArchiveCancel { target: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TrackersCmd {
+    /// List tracked commenters
+    #[command(alias = "list")]
+    Ls,
+    /// Add a commenter tracker
+    Add {
+        username: String,
+        #[arg(long)]
+        target: Option<String>,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Enable or disable a tracker
+    Toggle { id: i64, state: OnOff },
+    /// Remove a tracker
+    Rm { id: i64 },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RepostsCmd {
+    /// List indexed reposts for a profile
+    #[command(alias = "list")]
+    Ls { target: String },
+    /// Sync profile reposts now
+    Sync { target: String },
+    /// Resolve/cache a repost item on demand
+    Open { target: String, repost_id: String },
+    /// View or clear smart repost cache
+    Cache {
+        #[arg(long)]
+        clear: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GatewayCmd {
+    /// Show Cloud API Gateway overview, quota, features, and key pool
+    Status,
+    /// Set routing mode (off, fallback, priority)
+    Mode { mode: String },
+    /// Set default plan (free, pro, ultra, mega)
+    Plan { plan: String },
+    /// Set custom HTTPS gateway endpoint (or "default")
+    Endpoint { url: String },
+    /// Toggle feature scopes (stories, comments, profiles, posts, audience)
+    Features {
+        #[arg(long)]
+        stories: Option<bool>,
+        #[arg(long)]
+        comments: Option<bool>,
+        #[arg(long)]
+        profiles: Option<bool>,
+        #[arg(long)]
+        posts: Option<bool>,
+        #[arg(long)]
+        audience: Option<bool>,
+    },
+    /// Manage multi-key API pool (up to 10 keys)
+    Keys {
+        #[command(subcommand)]
+        action: GatewayKeysCmd,
+    },
+    /// Test live Cloud API Gateway connectivity
+    Test {
+        #[arg(long)]
+        probe: Option<String>,
+        #[arg(long)]
+        key: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GatewayKeysCmd {
+    /// List API keys in pool (masked)
+    #[command(alias = "list")]
+    Ls,
+    /// Add a new API key (masked prompt, --from-file, or --stdin)
+    Add {
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long)]
+        plan: Option<String>,
+        #[arg(long)]
+        from_file: Option<PathBuf>,
+        #[arg(long)]
+        stdin: bool,
+    },
+    /// Remove an API key by ID
+    Rm { key_id: String },
+    /// Pause or resume an API key slot
+    Pause { key_id: String },
+    /// Reset monthly usage & cooldown for one key or --all
+    Reset {
+        key_id: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+    /// Update plan for a specific key slot
+    Plan { key_id: String, plan: String },
+    /// Remove all API keys from the pool
+    Clear {
+        #[arg(short, long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum StorageCmd {
+    /// Show disk proportion bar, vault status, and per-profile breakdown
+    Status,
+    /// Export a profile's complete archive as a ZIP file
+    Export {
+        target: String,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
+    /// Run granular storage cleanup
+    Cleanup {
+        /// logs | orphans | comment_media_cache | target_media | target_posts | target_reels | target_stories | target_highlights | target_avatars | target_comments | target_reposts | target_followers
+        scope: String,
+        #[arg(long)]
+        target: Option<String>,
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Inspect or reset download engine health & cooldowns
+    Engines {
+        #[arg(long)]
+        reset: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BackupCmd {
+    /// Export backup (JSON full, JSON targets, or CSV)
+    Export {
+        #[arg(long, default_value = "json")]
+        format: String,
+        #[arg(long, default_value = "full")]
+        scope: String,
+        #[arg(long)]
+        include_secrets: bool,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
+    /// Restore backup from JSON or CSV file
+    Import {
+        file: PathBuf,
+        #[arg(long, default_value = "merge")]
+        conflict: String,
+        #[arg(long)]
+        no_targets: bool,
+        #[arg(long)]
+        no_settings: bool,
+        #[arg(long)]
+        no_rules: bool,
+        #[arg(long)]
+        include_secrets: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SettingsCmd {
+    /// Show categorized daemon & CLI settings
+    Show,
+    /// Update a daemon setting (omit value for masked token entry)
+    Set { key: String, value: Option<String> },
+    /// Configure local CLI preferences (host, lang, theme, ascii, export-dir)
+    Cli {
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long)]
+        lang: Option<String>,
+        #[arg(long)]
+        theme: Option<String>,
+        #[arg(long)]
+        ascii: Option<bool>,
+        #[arg(long)]
+        export_dir: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LogsCmd {
+    /// Show filtered diagnostic logs
+    Show {
+        #[arg(long)]
+        level: Option<String>,
+        #[arg(long)]
+        tag: Option<String>,
+        #[arg(long)]
+        search: Option<String>,
+        #[arg(long, default_value_t = 60)]
+        limit: usize,
+    },
+    /// Follow live diagnostic logs in real time
+    Follow {
+        #[arg(long)]
+        level: Option<String>,
+        #[arg(long)]
+        tag: Option<String>,
+    },
+    /// Configure log ring buffer size & minimum capture level
+    Config {
+        #[arg(long)]
+        max_entries: Option<usize>,
+        #[arg(long)]
+        min_level: Option<String>,
+    },
+    /// Export filtered diagnostic logs (txt or jsonl)
+    Export {
+        #[arg(long, default_value = "txt")]
+        format: String,
+        #[arg(long)]
+        level: Option<String>,
+        #[arg(long)]
+        tag: Option<String>,
+        #[arg(long)]
+        search: Option<String>,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
+    /// Clear all logs
+    Clear {
+        #[arg(short, long)]
+        yes: bool,
+    },
+}

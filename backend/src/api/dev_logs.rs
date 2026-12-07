@@ -27,6 +27,26 @@ static MAX_ENTRIES: AtomicUsize = AtomicUsize::new(DEFAULT_MAX_DEV_LOGS);
 // 0 = D (DEBUG), 1 = I (INFO), 2 = W (WARN), 3 = E (ERROR)
 static MIN_LEVEL: AtomicU8 = AtomicU8::new(0);
 static FILE_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static WS_EVENT_BUS: OnceLock<Mutex<Option<tokio::sync::broadcast::Sender<String>>>> = OnceLock::new();
+
+pub fn register_event_bus(tx: tokio::sync::broadcast::Sender<String>) {
+    let slot = WS_EVENT_BUS.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(tx);
+    }
+}
+
+pub fn broadcast_event(payload: serde_json::Value) {
+    if let Some(slot) = WS_EVENT_BUS.get() {
+        if let Ok(guard) = slot.lock() {
+            if let Some(ref tx) = *guard {
+                if tx.receiver_count() > 0 {
+                    let _ = tx.send(payload.to_string());
+                }
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DevLogEntry {
@@ -296,6 +316,10 @@ pub fn push_dev_log(level: &str, tag: &str, message: &str) {
 
     if let Some(entry) = entry_opt {
         append_to_jsonl_sink(&entry);
+        broadcast_event(json!({
+            "type": "dev_log",
+            "entry": entry
+        }));
     }
 }
 

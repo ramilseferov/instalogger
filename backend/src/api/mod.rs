@@ -39,12 +39,13 @@ pub async fn health_check() -> impl IntoResponse {
         Json(json!({
             "status": "ok",
             "app": "instalogger",
-            "version": "1.0.0"
+            "version": env!("CARGO_PKG_VERSION")
         })),
     )
 }
 
 pub fn create_router(db: Database, scheduler: Arc<Scheduler>) -> Router {
+    dev_logs::register_event_bus(scheduler.events_tx.clone());
     let state = Arc::new(AppState { db, scheduler, sessions: Default::default() });
 
     let api_routes = Router::new()

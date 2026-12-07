@@ -1,0 +1,9 @@
+[workspace]
+members = ["backend", "cli"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+version = "1.0.54"
+authors = ["InstaLogger"]
+license = "MIT"
