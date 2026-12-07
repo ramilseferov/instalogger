@@ -495,8 +495,9 @@ class ProfileInspector(
             pendingPostCountDropMap.remove(cleanUser)
         }
 
-        // 4. Check biography change (including bio cleared when profile metrics are trustworthy)
-        val bioChanged = existing != null &&
+        // 4. Check biography change (including bio cleared when profile metrics are trustworthy and source provides bio)
+        val bioChanged = snapshot.biographyAvailable &&
+            existing != null &&
             existing.biography != snapshot.biography &&
             (snapshot.biography.isNotBlank() || (existing.biography.isNotBlank() && hasTrustworthyProfileMetrics))
         if (bioChanged && existing != null) {
@@ -865,7 +866,7 @@ class ProfileInspector(
             username = cleanUser,
             instagramId = snapshot.instagramId ?: freshInDb?.instagramId ?: existing?.instagramId,
             fullName = if (snapshot.fullName.isNotBlank()) snapshot.fullName else (freshInDb?.fullName ?: existing?.fullName ?: ""),
-            biography = if (snapshot.biography.isNotBlank() || hasTrustworthyProfileMetrics) snapshot.biography else (freshInDb?.biography ?: existing?.biography ?: ""),
+            biography = if (snapshot.biographyAvailable && (snapshot.biography.isNotBlank() || hasTrustworthyProfileMetrics)) snapshot.biography else (freshInDb?.biography ?: existing?.biography ?: ""),
             isPrivate = snapshot.isPrivate,
             followersCount = storedFollowersCount,
             followingCount = storedFollowingCount,
@@ -935,8 +936,11 @@ class ProfileInspector(
         }
 
         // Check and archive followers & following lists in background (respects per-profile syncAudience & API policy)
+        // Instagram strictly requires a linked session or Cloud API AUDIENCE to list followers/following.
         val targetId = snapshot.instagramId ?: existing?.instagramId
-        if (!targetId.isNullOrBlank() && !isUnfollowedPrivate && updatedTarget.syncAudience) {
+        val canFetchAudience = !cookie.isNullOrBlank() ||
+            instagramEngine.isGatewayOperational(com.instalogger.app.engine.gateway.GatewayFeature.AUDIENCE, updatedTarget.apiGatewayPolicy)
+        if (!targetId.isNullOrBlank() && !isUnfollowedPrivate && updatedTarget.syncAudience && canFetchAudience) {
             if (!cookie.isNullOrBlank() || wasPrivateToPublic || !snapshot.isPrivate) {
                 val countsChanged = existing == null ||
                     storedFollowersCount != existing.followersCount ||
@@ -2434,22 +2438,32 @@ class ProfileInspector(
                     try {
                         if (allowStories && targetRecord != null && !unfollowedPrivateBlocked) {
                             val nowStoryMs = System.currentTimeMillis()
-                            val lastStoryAt = lastActiveStoriesCheckMs[cleanUser] ?: 0L
-                            val shouldCheckStories = storyGrew ||
-                                forceFullPagination ||
-                                wasPrivateToPublic ||
-                                lastStoryAt == 0L ||
-                                (nowStoryMs - lastStoryAt >= storyIntervalMs)
-                            if (shouldCheckStories) {
-                                val storiesResult = syncAndArchiveActiveStoriesInternal(
-                                    target = targetRecord.copy(instagramId = effectiveTargetId ?: targetRecord.instagramId),
-                                    cookie = effectiveCookie,
-                                    notifyChanges = !wasPrivateToPublic,
-                                    forceFresh = wasPrivateToPublic || forceFullPagination || storyGrew
-                                )
-                                // Only advance cooldown if authoritative or stories were returned; transient failures retry next poll!
-                                if (storiesResult.second || storiesResult.first.isNotEmpty()) {
-                                    lastActiveStoriesCheckMs[cleanUser] = nowStoryMs
+                            val canFetchActiveStories = !effectiveCookie.isNullOrBlank() ||
+                                instagramEngine.isGatewayOperational(com.instalogger.app.engine.gateway.GatewayFeature.STORIES, profileGwPolicy)
+                            if (!canFetchActiveStories) {
+                                lastActiveStoriesCheckMs[cleanUser] = nowStoryMs
+                                AppLogger.d("ProfileInspector", "Active stories sync skipped for @$cleanUser (sessionless & Cloud API stories off)")
+                            } else {
+                                val lastStoryAt = lastActiveStoriesCheckMs[cleanUser] ?: 0L
+                                val shouldCheckStories = storyGrew ||
+                                    forceFullPagination ||
+                                    wasPrivateToPublic ||
+                                    lastStoryAt == 0L ||
+                                    (nowStoryMs - lastStoryAt >= storyIntervalMs)
+                                if (shouldCheckStories) {
+                                    val storiesResult = syncAndArchiveActiveStoriesInternal(
+                                        target = targetRecord.copy(instagramId = effectiveTargetId ?: targetRecord.instagramId),
+                                        cookie = effectiveCookie,
+                                        notifyChanges = !wasPrivateToPublic,
+                                        forceFresh = wasPrivateToPublic || forceFullPagination || storyGrew
+                                    )
+                                    // Advance full cooldown on authoritative/non-empty result; enforce 5m retry floor on transient failures so WebView never spins every 60s
+                                    if (storiesResult.second || storiesResult.first.isNotEmpty()) {
+                                        lastActiveStoriesCheckMs[cleanUser] = nowStoryMs
+                                    } else {
+                                        val retryFloorMs = 5L * 60_000L
+                                        lastActiveStoriesCheckMs[cleanUser] = (nowStoryMs - storyIntervalMs + retryFloorMs).coerceAtMost(nowStoryMs)
+                                    }
                                 }
                             }
                         }
@@ -2487,11 +2501,13 @@ class ProfileInspector(
                                 forceFresh = wasPrivateToPublic || forceFullPagination
                             )
                             val highlights = trayResult.highlights
-                            // Only start cooldown timer if result was authoritative or non-empty (so transient failures right after Private->Public retry promptly)
+                            // Advance full cooldown on authoritative/non-empty result; enforce 5m retry floor on transient failures
                             if (trayResult.authoritative || highlights.isNotEmpty()) {
                                 lastHighlightTrayCheckMs[cleanUser] = nowMs
                             } else {
-                                AppLogger.w("ProfileInspector", "Highlights tray non-authoritative/empty for @$cleanUser (wasP2P=$wasPrivateToPublic); will allow retry on next cycle")
+                                val retryFloorMs = 5L * 60_000L
+                                lastHighlightTrayCheckMs[cleanUser] = (nowMs - storyIntervalMs + retryFloorMs).coerceAtMost(nowMs)
+                                AppLogger.w("ProfileInspector", "Highlights tray non-authoritative/empty for @$cleanUser (wasP2P=$wasPrivateToPublic); cooling down 5m before retry")
                             }
                             if (trayResult.authoritative && hadHighlightBaseline) {
                                 val liveHlIds = highlights.map { it.id }.toHashSet()
@@ -2652,7 +2668,9 @@ class ProfileInspector(
                             existingHighlights.filter { !it.isVanished }
                         }
 
-                        if (highlightEntities.isNotEmpty()) {
+                        val canFetchHighlightItems = !effectiveCookie.isNullOrBlank() ||
+                            instagramEngine.isGatewayOperational(com.instalogger.app.engine.gateway.GatewayFeature.HIGHLIGHTS, profileGwPolicy)
+                        if (highlightEntities.isNotEmpty() && (canFetchHighlightItems || forceFullPagination)) {
                             // Phase B: Diff & queue stories inside each highlight tray (respecting manual pause)
                             val highlightsNeedingArchive = highlightEntities.filter { hlEntity ->
                                 val cachedMedia = highlightDao.getMediaListForHighlight(hlEntity.id)

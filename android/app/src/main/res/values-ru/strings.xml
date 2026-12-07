@@ -734,6 +734,7 @@
     <string name="splash_stage_session">Синхронизация сессии и служб...</string>
     <string name="splash_stage_ready">Готово</string>
     <string name="error_profile_fetch_failed">Не удалось получить данные профиля. Проверьте подключение к интернету или лимиты Instagram.</string>
+    <string name="error_profile_anonymous_rate_limited">Instagram временно ограничил анонимные запросы с этой сети (требуется вход). Подождите, смените Wi-Fi/мобильную сеть, подключите сессию или включите Cloud API.</string>
     <string name="backup_sheet_title">Резервная копия, Экспорт и Импорт</string>
     <string name="backup_sheet_subtitle">Цели (JSON/CSV) и все настройки приложения</string>
     <string name="backup_tab_export">Экспорт</string>

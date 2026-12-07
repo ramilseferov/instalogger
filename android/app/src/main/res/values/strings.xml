@@ -734,6 +734,7 @@
     <string name="splash_stage_session">Syncing session &amp; services...</string>
     <string name="splash_stage_ready">Ready</string>
     <string name="error_profile_fetch_failed">Could not fetch profile data. Check your internet connection or Instagram rate limit.</string>
+    <string name="error_profile_anonymous_rate_limited">Instagram temporarily limited anonymous requests from this network (login wall). Wait for cooldown, switch Wi-Fi/mobile data, link a session, or enable Cloud API.</string>
     <string name="backup_sheet_title">Backup, Export &amp; Import</string>
     <string name="backup_sheet_subtitle">Targets (JSON/CSV) &amp; full app configuration</string>
     <string name="backup_tab_export">Export</string>

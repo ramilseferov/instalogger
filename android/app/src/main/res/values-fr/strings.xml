@@ -734,6 +734,7 @@
     <string name="splash_stage_session">Sync de la session &amp; services…</string>
     <string name="splash_stage_ready">Prêt</string>
     <string name="error_profile_fetch_failed">Impossible de charger le profil. Vérifiez votre connexion ou la limite Instagram.</string>
+    <string name="error_profile_anonymous_rate_limited">Instagram limite temporairement les requêtes anonymes depuis ce réseau (connexion requise). Patientez, changez Wi-Fi/données mobiles, liez une session ou activez Cloud API.</string>
     <string name="backup_sheet_title">Sauvegarde, Export &amp; Import</string>
     <string name="backup_sheet_subtitle">Cibles (JSON/CSV) &amp; configuration complète</string>
     <string name="backup_tab_export">Exporter</string>

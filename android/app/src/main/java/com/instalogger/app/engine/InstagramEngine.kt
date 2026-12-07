@@ -33,6 +33,11 @@ class ProfileNotFoundException(
     message: String
 ) : Exception(message)
 
+class AnonymousRateLimitException(
+    val username: String,
+    message: String
+) : Exception(message)
+
 data class InstagramProfileSnapshot(
     val username: String,
     val instagramId: String? = null,
@@ -46,7 +51,8 @@ data class InstagramProfileSnapshot(
     val profilePicUrl: String? = null,
     val avatarHash: String? = null,
     val profileHash: String? = null,
-    val latestStoryAt: Long = 0L
+    val latestStoryAt: Long = 0L,
+    val biographyAvailable: Boolean = true
 )
 
 data class InstagramUserSummary(
@@ -150,6 +156,12 @@ class InstagramEngine(
     private val guestCookieLock = Any()
 
     fun getExtraAllowedMediaHost(): String? = relayGatewayClient?.getConfiguredHost()
+
+    fun isGatewayOperational(feature: GatewayFeature, profileGatewayPolicy: String? = null): Boolean {
+        val gw = relayGatewayClient ?: return false
+        if (gw.manager.isExplicitlyDisabled(profileGatewayPolicy)) return false
+        return gw.manager.isOperational(feature, profileGatewayPolicy)
+    }
     @Volatile
     private var cachedGuestCookies: String? = null
     @Volatile
@@ -388,8 +400,10 @@ class InstagramEngine(
     }
 
     fun clearProfileCaches(username: String) {
-        headlessScraper?.clearCachedHighlights(username)
-        relayGatewayClient?.invalidateCacheForUser(username)
+        val clean = username.trim().trimStart('@').lowercase(Locale.ROOT)
+        headlessScraper?.clearCachedHighlights(clean)
+        relayGatewayClient?.invalidateCacheForUser(clean)
+        embedPostsCache.remove(clean)
     }
 
     private fun buildNotFoundError(username: String): ProfileNotFoundException {
@@ -403,6 +417,18 @@ class InstagramEngine(
             }.getOrNull()
         } ?: "@$username profile not found on Instagram."
         return ProfileNotFoundException(username, msg)
+    }
+
+    private fun buildAnonymousRateLimitError(username: String): AnonymousRateLimitException {
+        val msg = context?.let {
+            runCatching {
+                com.instalogger.app.util.LanguageManager.getString(
+                    it,
+                    com.instalogger.app.R.string.error_profile_anonymous_rate_limited
+                )
+            }.getOrNull()
+        } ?: "Instagram temporarily limited anonymous requests from this network (login wall). Wait for cooldown, switch Wi-Fi/mobile data, link a session, or enable Cloud API."
+        return AnonymousRateLimitException(username, msg)
     }
 
     fun fetchProfile(
@@ -443,12 +469,15 @@ class InstagramEngine(
 
         // 1. First attempt: ZERO-LOGIN Multi-Profile Anonymous SSR HTML (Mobile Safari -> OpenGraph -> Desktop Chrome)
         var bestSnapshot: InstagramProfileSnapshot? = null
-        val skipAnonSsr = hasSession && nowMs < anonymousSsrRleUntilMs
+        val skipAnonSsr = nowMs < anonymousSsrRleUntilMs
         if (!skipAnonSsr) {
             try {
-                val (htmlSnapshot, htmlTag) = fetchViaHtmlWithReason(cleanUsername)
+                val (htmlSnapshot, htmlTag) = fetchViaHtmlWithReason(
+                    username = cleanUsername,
+                    singleCanaryOnRle = anonymousSsrRleStrikes > 0
+                )
                 if (htmlSnapshot != null && isPlausibleProfileSnapshot(htmlSnapshot)) {
-                    anonymousSsrRleUntilMs = 0L
+                    clearAnonymousRleSuccess()
                     bestSnapshot = htmlSnapshot
                     AppLogger.i(
                         TAG,
@@ -471,7 +500,28 @@ class InstagramEngine(
                 AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T1-ZeroLoginSSR error: ${e.message}")
             }
         } else {
-            diag.add("T1_ssr:rle_cooldown")
+            val remSec = getAnonymousRleRemainingMs(nowMs) / 1000L
+            diag.add("T1_ssr:rle_cooldown(${remSec}s)")
+        }
+
+        // 1b. Zero-Login Public Embed fallback (/<username>/embed/) — works for public accounts even while IP SSR is in is_from_rle
+        var embedAttempted = false
+        if (!hasSession) {
+            embedAttempted = true
+            try {
+                val (embedSnap, embedPosts) = fetchViaProfileEmbed(cleanUsername)
+                if (embedSnap != null && isPlausibleProfileSnapshot(embedSnap)) {
+                    AppLogger.i(
+                        TAG,
+                        "fetchProfile(@$cleanUsername) T1b-ProfileEmbed OK: pk=${embedSnap.instagramId} private=${embedSnap.isPrivate} followers=${embedSnap.followersCount} posts=${embedSnap.mediaCount} embedPosts=${embedPosts.size} pic=${!embedSnap.profilePicUrl.isNullOrBlank()}"
+                    )
+                    return Result.success(embedSnap)
+                }
+                diag.add("T1b_embed:unavailable")
+            } catch (e: Exception) {
+                diag.add("T1b_embed:err(${e.javaClass.simpleName})")
+                AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T1b-ProfileEmbed error: ${e.message}")
+            }
         }
 
         if (hasSession && nowMs >= mobileApiBlockedUntilMs) {
@@ -565,6 +615,23 @@ class InstagramEngine(
             return Result.success(bestSnapshot)
         }
 
+        // Public embed fallback if authenticated tiers failed (e.g. expired session on a public profile)
+        if (!embedAttempted) {
+            try {
+                val (embedSnap, embedPosts) = fetchViaProfileEmbed(cleanUsername)
+                if (embedSnap != null && isPlausibleProfileSnapshot(embedSnap)) {
+                    AppLogger.i(
+                        TAG,
+                        "fetchProfile(@$cleanUsername) T1b-ProfileEmbed-Fallback OK: pk=${embedSnap.instagramId} followers=${embedSnap.followersCount} posts=${embedSnap.mediaCount} embedPosts=${embedPosts.size}"
+                    )
+                    return Result.success(embedSnap)
+                }
+                diag.add("T1b_embed:unavailable")
+            } catch (e: Exception) {
+                diag.add("T1b_embed:err(${e.javaClass.simpleName})")
+            }
+        }
+
         if (!gwDisabled && !gw!!.manager.shouldTryFirst(GatewayFeature.PROFILES, hasSession, profileGatewayPolicy) &&
             gw.manager.shouldTryAsFallback(GatewayFeature.PROFILES, profileGatewayPolicy)
         ) {
@@ -586,6 +653,12 @@ class InstagramEngine(
         }
 
         AppLogger.e(TAG, "fetchProfile(@$cleanUsername) FAILED: all tiers exhausted [${diag.joinToString(" | ")}]")
+        val hitAnonLoginWall = !hasSession && gwDisabled && diag.any {
+            it == "T1_ssr:login_wall" || it.startsWith("T1_ssr:rle_cooldown")
+        }
+        if (hitAnonLoginWall) {
+            return Result.failure(buildAnonymousRateLimitError(cleanUsername))
+        }
         val msg = context?.let {
             com.instalogger.app.util.LanguageManager.getString(
                 it,
@@ -743,7 +816,10 @@ class InstagramEngine(
     private fun fetchViaHtml(username: String): InstagramProfileSnapshot? =
         fetchViaHtmlWithReason(username).first
 
-    private fun fetchViaHtmlWithReason(username: String): Pair<InstagramProfileSnapshot?, String> {
+    private fun fetchViaHtmlWithReason(
+        username: String,
+        singleCanaryOnRle: Boolean = false
+    ): Pair<InstagramProfileSnapshot?, String> {
         val url = "https://www.instagram.com/$username/"
         val attemptOrder = ssrProfileOrder(preferredSsrProfileIndex)
         var lastReason = "empty"
@@ -815,12 +891,199 @@ class InstagramEngine(
                 return outcome
             }
             lastReason = outcome.second
+
+            // When this IP already has an active RLE strike, stop after 1 canary probe instead of sending 3 back-to-back 302s
+            if (lastReason == "login_wall" && (singleCanaryOnRle || anonymousSsrRleStrikes > 0)) {
+                break
+            }
         }
 
         if (allLoginWall || lastReason == "login_wall") {
-            anonymousSsrRleUntilMs = System.currentTimeMillis() + 15L * 60L * 1000L
+            val cooldownMs = recordAnonymousRleHit()
+            AppLogger.w(
+                TAG,
+                "fetchViaHtml(@$username) IP login_wall confirmed (strike #$anonymousSsrRleStrikes); pausing anonymous SSR for ${cooldownMs / 60_000L}m"
+            )
         }
         return null to lastReason
+    }
+
+    internal fun parseProfileAndPostsFromEmbedHtml(
+        html: String,
+        targetUsername: String
+    ): Pair<InstagramProfileSnapshot?, List<InstagramPostItem>> {
+        if (html.isBlank()) return null to emptyList()
+        val cleanTarget = targetUsername.trim().trimStart('@').lowercase(Locale.ROOT)
+        if (!isValidInstagramUsername(cleanTarget)) return null to emptyList()
+
+        // Instagram /<username>/embed/ embeds structured JSON inside "contextJSON":"{...}"
+        val ctxMatcher = EMBED_CONTEXT_JSON_PATTERN.matcher(html)
+        if (!ctxMatcher.find()) return null to emptyList()
+        val rawEscaped = ctxMatcher.group(1) ?: return null to emptyList()
+
+        val decodedJson = try {
+            gson.fromJson("\"$rawEscaped\"", String::class.java)
+        } catch (_: Exception) {
+            null
+        } ?: return null to emptyList()
+
+        val root = try {
+            gson.fromJson(decodedJson, JsonObject::class.java)
+        } catch (_: Exception) {
+            null
+        } ?: return null to emptyList()
+
+        val ctx = root.getAsJsonObject("context") ?: root
+        val returnedUser = ctx.get("username")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }
+            ?.asString?.trim()?.lowercase(Locale.ROOT)
+
+        val mediaArray = ctx.getAsJsonArray("graphql_media")
+        val firstOwner = mediaArray?.firstOrNull()
+            ?.takeIf { it.isJsonObject }?.asJsonObject
+            ?.getAsJsonObject("shortcode_media")
+            ?.getAsJsonObject("owner")
+        val ownerUser = firstOwner?.get("username")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }
+            ?.asString?.trim()?.lowercase(Locale.ROOT)
+
+        val effectiveUser = returnedUser ?: ownerUser
+        if (effectiveUser.isNullOrBlank() || effectiveUser != cleanTarget) {
+            AppLogger.w(TAG, "parseProfileAndPostsFromEmbedHtml username mismatch: requested=@$cleanTarget got=@$effectiveUser")
+            return null to emptyList()
+        }
+
+        val ownerId = ctx.get("owner_id")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
+            ?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+            ?: firstOwner?.get("id")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
+                ?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+
+        val fullName = ctx.get("full_name")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }
+            ?.asString?.cleanDisplayText().orEmpty()
+        val picUrl = ctx.get("profile_pic_url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }
+            ?.asString?.trim()?.takeIf { it.startsWith("http") }
+            ?: firstOwner?.get("profile_pic_url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }
+                ?.asString?.trim()?.takeIf { it.startsWith("http") }
+        val followers = ctx.get("followers_count")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asLong
+            ?: firstOwner?.getAsJsonObject("edge_followed_by")?.get("count")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asLong
+            ?: 0L
+        val postsCount = ctx.get("posts_count")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asLong
+            ?: firstOwner?.getAsJsonObject("edge_owner_to_timeline_media")?.get("count")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asLong
+            ?: 0L
+        val isPrivate = firstOwner?.get("is_private")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asBoolean
+            ?: ctx.get("is_private")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asBoolean
+            ?: false
+
+        val snapshot = InstagramProfileSnapshot(
+            username = cleanTarget,
+            instagramId = ownerId,
+            fullName = fullName,
+            biography = "",
+            isPrivate = isPrivate,
+            followersCount = followers,
+            followingCount = 0L,
+            mediaCount = postsCount,
+            profilePicUrl = picUrl,
+            latestStoryAt = 0L,
+            biographyAvailable = false
+        )
+        if (!isPlausibleProfileSnapshot(snapshot)) return null to emptyList()
+
+        val posts = mutableListOf<InstagramPostItem>()
+        val seenCodes = hashSetOf<String>()
+        mediaArray?.forEach { elem ->
+            val sm = elem?.takeIf { it.isJsonObject }?.asJsonObject
+                ?.getAsJsonObject("shortcode_media") ?: return@forEach
+            if (isSponsoredOrForeignPostNode(sm, cleanTarget)) return@forEach
+            val shortcode = sm.get("shortcode")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim().orEmpty()
+            if (shortcode.isBlank() || !seenCodes.add(shortcode)) return@forEach
+
+            val isVideo = sm.get("is_video")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asBoolean ?: false
+            val displayUrl = sm.get("display_url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                .ifBlank {
+                    sm.getAsJsonArray("display_resources")
+                        ?.lastOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
+                        ?.get("src")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                }
+                .ifBlank { "https://www.instagram.com/p/$shortcode/media/?size=l" }
+            val videoUrl = if (isVideo) {
+                sm.get("video_url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
+            } else null
+            val slides = extractSidecarSlides(sm)
+            val resolvedType = when {
+                slides.size > 1 -> "carousel"
+                isVideo -> "video"
+                else -> "image"
+            }
+            val captionEdges = sm.getAsJsonObject("edge_media_to_caption")?.getAsJsonArray("edges")
+            val caption = captionEdges?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
+                ?.getAsJsonObject("node")?.get("text")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }
+                ?.asString?.cleanDisplayText().orEmpty()
+            val likes = sm.getAsJsonObject("edge_liked_by")?.get("count")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asInt
+                ?: sm.getAsJsonObject("edge_media_preview_like")?.get("count")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asInt
+                ?: 0
+            val comments = sm.getAsJsonObject("edge_media_to_comment")?.get("count")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asInt
+                ?: sm.get("commenter_count")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asInt
+                ?: 0
+            val takenAtSec = sm.get("taken_at_timestamp")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asLong
+                ?: (System.currentTimeMillis() / 1000L)
+
+            posts.add(
+                InstagramPostItem(
+                    id = shortcode,
+                    shortcode = shortcode,
+                    mediaType = resolvedType,
+                    displayUrl = displayUrl,
+                    videoUrl = videoUrl,
+                    caption = caption,
+                    timestamp = takenAtSec * 1000L,
+                    likeCount = likes.coerceAtLeast(0),
+                    commentCount = comments.coerceAtLeast(0),
+                    slides = slides
+                )
+            )
+        }
+
+        return snapshot to posts
+    }
+
+    private fun fetchViaProfileEmbed(username: String): Pair<InstagramProfileSnapshot?, List<InstagramPostItem>> {
+        val cleanUser = username.trim().trimStart('@').lowercase(Locale.ROOT)
+        val url = "https://www.instagram.com/$cleanUser/embed/"
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", MOBILE_SAFARI_UA)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .build()
+
+        // NEVER throw ProfileNotFoundException here: Instagram renders EmbedBrokenMedia for private accounts too!
+        return client.newCall(req).execute().use { response ->
+            if (response.code != 200) {
+                AppLogger.d(TAG, "fetchViaProfileEmbed(@$cleanUser) HTTP ${response.code}")
+                return@use null to emptyList()
+            }
+            val html = response.body?.string().orEmpty()
+            if (html.isBlank()) return@use null to emptyList()
+            val parsed = parseProfileAndPostsFromEmbedHtml(html, cleanUser)
+            if (parsed.second.isNotEmpty()) {
+                embedPostsCache[cleanUser] = System.currentTimeMillis() to parsed.second
+            }
+            parsed
+        }
+    }
+
+    private fun getCachedOrFetchEmbedPosts(username: String, limit: Int): List<InstagramPostItem> {
+        val cleanUser = username.trim().trimStart('@').lowercase(Locale.ROOT)
+        val now = System.currentTimeMillis()
+        val cached = embedPostsCache[cleanUser]
+        if (cached != null && (now - cached.first) < EMBED_POSTS_CACHE_TTL_MS && cached.second.isNotEmpty()) {
+            return cached.second.take(limit)
+        }
+        return try {
+            fetchViaProfileEmbed(cleanUser).second.take(limit)
+        } catch (e: Exception) {
+            AppLogger.w(TAG, "Profile embed posts fallback failed for @$cleanUser: ${e.message}")
+            emptyList()
+        }
     }
 
     private fun parseSsrProfileHtmlFull(html: String, username: String): InstagramProfileSnapshot? {
@@ -1715,7 +1978,7 @@ class InstagramEngine(
         // Tier 1 (Public Zero-Login First): Desktop SSR Polaris highlights + guest cookies
         var harvestedProfileLsd: String? = null
         var harvestedHighlightDocIds: List<String> = emptyList()
-        if (!isPrivate && cleanUser.isNotBlank() && !(hasSession && nowMs < anonymousSsrRleUntilMs)) {
+        if (!isPrivate && cleanUser.isNotBlank() && nowMs >= anonymousSsrRleUntilMs) {
             try {
                 val profileUrl = "https://www.instagram.com/$cleanUser/"
                 val guestCookie = getOrFetchGuestCookies()
@@ -1745,7 +2008,7 @@ class InstagramEngine(
         }
 
         // Tier 1.5 (Public/Session Polaris GraphQL Highlights Tray POST)
-        if (!userId.isNullOrBlank() && (!isPrivate || hasSession)) {
+        if (!userId.isNullOrBlank() && (hasSession || (!isPrivate && nowMs >= anonymousSsrRleUntilMs))) {
             val activeCookie = cookieString?.takeIf { it.isNotBlank() } ?: getOrFetchGuestCookies()
             val activeLsd = harvestedProfileLsd ?: cachedGuestLsd
             if (!activeCookie.isNullOrBlank() && !activeLsd.isNullOrBlank()) {
@@ -2220,6 +2483,17 @@ class InstagramEngine(
 
         AppLogger.i(TAG, "fetchHighlightStories($highlightId, @$cleanUser) start (hasSession=$hasSession, gw=$gwDecision)")
 
+        if (!hasSession && !isGatewayOperational(GatewayFeature.HIGHLIGHTS, profileGatewayPolicy)) {
+            val nowCheck = System.currentTimeMillis()
+            if (!forceFresh || nowCheck < anonymousSsrRleUntilMs || nowCheck < anonymousStoryMediaUnavailableUntilMs) {
+                AppLogger.d(
+                    TAG,
+                    "fetchHighlightStories($highlightId, @$cleanUser) skipped: highlight media requires a linked session or Cloud API (hasSession=false, gw=$gwDecision)"
+                )
+                return emptyList()
+            }
+        }
+
         if (gw != null && gw.manager.shouldTryFirst(GatewayFeature.HIGHLIGHTS, hasSession, profileGatewayPolicy)) {
             val gwRes = gw.fetchHighlightStories(reelKey, bypassCache = forceFresh)
             if (gwRes.status.hasUsableData || gwRes.status == GatewayCallStatus.EMPTY) {
@@ -2431,6 +2705,9 @@ class InstagramEngine(
             diag.add("T4_gwFallback:skip($gwDecision)")
         }
         if (list.isEmpty()) {
+            if (!hasSession && !isGatewayOperational(GatewayFeature.HIGHLIGHTS, profileGatewayPolicy)) {
+                anonymousStoryMediaUnavailableUntilMs = System.currentTimeMillis() + 30L * 60L * 1000L
+            }
             AppLogger.w(TAG, "fetchHighlightStories($highlightId, @$cleanUser) yielded 0 items [${diag.joinToString(" | ")}]")
         }
         return list
@@ -2623,6 +2900,16 @@ class InstagramEngine(
         val gw = relayGatewayClient
         val gwDecision = gw?.manager?.explainDecision(GatewayFeature.STORIES, profileGatewayPolicy) ?: "off"
         AppLogger.i(TAG, "fetchActiveUserStories(@$cleanUser, uid=$resolvedUserId) start (hasSession=$hasSession, gw=$gwDecision)")
+
+        // Instagram strictly requires an authenticated session or Cloud API to serve active 24h story media.
+        // Running anonymous REST + WebView loops against /stories/<user>/ yields 0 items and triggers IP-wide is_from_rle.
+        if (!hasSession && !isGatewayOperational(GatewayFeature.STORIES, profileGatewayPolicy)) {
+            AppLogger.i(
+                TAG,
+                "fetchActiveUserStories(@$cleanUser) skipped: active stories require a linked session or Cloud API (hasSession=false, gw=$gwDecision)"
+            )
+            return StoryFeedResult(emptyList(), authoritative = false)
+        }
 
         // Tier 0: Cloud API Gateway (ONLY when effective mode is PRIORITY)
         if (gw != null && gw.manager.shouldTryFirst(GatewayFeature.STORIES, hasSession, profileGatewayPolicy)) {
@@ -2909,8 +3196,8 @@ class InstagramEngine(
         val list = mutableListOf<InstagramPostItem>()
         var sawRateLimit = false
 
-        // Public Zero-Login First: Desktop SSR Relay JSON Extraction
-        if (!isPrivate) {
+        // Public Zero-Login First: Desktop SSR Relay JSON Extraction (skip during IP RLE cooldown)
+        if (!isPrivate && (hasRealSession || System.currentTimeMillis() >= anonymousSsrRleUntilMs)) {
             try {
                 val ssrPosts = fetchPostsViaDesktopSsr(cleanUser, cookieString = null, limit = limit)
                 if (ssrPosts.isNotEmpty()) {
@@ -2921,8 +3208,18 @@ class InstagramEngine(
             }
         }
 
+        // Public Zero-Login Embed Fallback (/<username>/embed/) — works even while IP SSR is in is_from_rle
+        if (!isPrivate && !hasRealSession) {
+            val embedPosts = getCachedOrFetchEmbedPosts(cleanUser, limit)
+            if (embedPosts.isNotEmpty()) {
+                AppLogger.i(TAG, "fetchRecentPostsDetailed(@$cleanUser) T1b-ProfileEmbed OK (${embedPosts.size} items)")
+                return PostFetchResult.Success(embedPosts)
+            }
+        }
+
         val webApiCookies = if (!isPrivate) {
-            listOfNotNull(getOrFetchGuestCookies(), cookieString?.takeIf { it.isNotBlank() }).distinct()
+            val guestCookie = if (System.currentTimeMillis() >= guestWebApiBlockedUntilMs) getOrFetchGuestCookies() else null
+            listOfNotNull(guestCookie, cookieString?.takeIf { it.isNotBlank() }).distinct()
         } else {
             listOfNotNull(cookieString?.takeIf { it.isNotBlank() })
         }
@@ -3153,7 +3450,7 @@ class InstagramEngine(
             }
         }
 
-        if (!isPrivate && !(hasRealSession && System.currentTimeMillis() < anonymousSsrRleUntilMs)) {
+        if (!isPrivate && System.currentTimeMillis() >= anonymousSsrRleUntilMs) {
             try {
                 val htmlUrl = "https://www.instagram.com/$cleanUser/"
                 val htmlReq = Request.Builder()
@@ -3183,6 +3480,15 @@ class InstagramEngine(
         }
 
         if (list.isNotEmpty()) return PostFetchResult.Success(list)
+
+        // Final public embed fallback (for authenticated runs whose session expired on a public account)
+        if (!isPrivate && hasRealSession) {
+            val embedPosts = getCachedOrFetchEmbedPosts(cleanUser, limit)
+            if (embedPosts.isNotEmpty()) {
+                AppLogger.i(TAG, "fetchRecentPostsDetailed(@$cleanUser) T1b-ProfileEmbed-Fallback OK (${embedPosts.size} items)")
+                return PostFetchResult.Success(embedPosts)
+            }
+        }
 
         // Cloud API Gateway fallback for public accounts when native/SSR tiers failed or returned empty
         if (!isPrivate && gw != null &&
@@ -4108,7 +4414,7 @@ class InstagramEngine(
         }
 
         // Stage 1: Instant Zero-Login Desktop SSR Page 1 (public profiles)
-        if (!isPrivate && !(hasRealSession && System.currentTimeMillis() < anonymousSsrRleUntilMs)) {
+        if (!isPrivate && System.currentTimeMillis() >= anonymousSsrRleUntilMs) {
             try {
                 val page1 = fetchPostsViaDesktopSsr(cleanUser, cookieString = null, limit = 24)
                 if (page1.isNotEmpty()) {
@@ -4117,6 +4423,15 @@ class InstagramEngine(
                 }
             } catch (e: Exception) {
                 AppLogger.w(TAG, "fetchAllPostsPaginated(@$cleanUser) Stage1-SSR error: ${e.message}")
+            }
+        }
+
+        // Stage 1b: Public Profile Embed posts fallback (works even during IP SSR is_from_rle cooldown)
+        if (!isPrivate && allByCode.isEmpty()) {
+            val embedPosts = getCachedOrFetchEmbedPosts(cleanUser, targetLimit.coerceAtMost(24))
+            if (embedPosts.isNotEmpty()) {
+                emitNew(embedPosts)
+                AppLogger.i(TAG, "fetchAllPostsPaginated(@$cleanUser) Stage1b-ProfileEmbed: ${embedPosts.size} posts")
             }
         }
 
@@ -6016,12 +6331,20 @@ class InstagramEngine(
         }
 
         // Process-wide shared cooldowns so every engine instance / background worker honors rate limits
+        private const val EMBED_POSTS_CACHE_TTL_MS = 5L * 60L * 1000L
+        private val EMBED_CONTEXT_JSON_PATTERN: Pattern = Pattern.compile("\"contextJSON\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+        private val embedPostsCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<InstagramPostItem>>>()
+
         @Volatile
         private var preferredSsrProfileIndex: Int = 0
         @Volatile
         private var reelsMediaApiCooldownUntilMs: Long = 0L
         @Volatile
         private var anonymousSsrRleUntilMs: Long = 0L
+        @Volatile
+        private var anonymousSsrRleStrikes: Int = 0
+        @Volatile
+        private var anonymousStoryMediaUnavailableUntilMs: Long = 0L
         @Volatile
         private var guestWebApiBlockedUntilMs: Long = 0L
         @Volatile
@@ -6035,8 +6358,48 @@ class InstagramEngine(
         @Volatile
         private var highlightsTrayRestCooldownUntilMs: Long = 0L
 
+        internal fun computeAnonymousRleCooldownMs(strikes: Int): Long {
+            val n = strikes.coerceAtLeast(1)
+            // Progressive shared IP silence window: 5m -> 10m -> 20m -> 30m (cap)
+            return (5L * 60_000L shl (n - 1).coerceAtMost(3)).coerceAtMost(30L * 60_000L)
+        }
+
+        fun getAnonymousRleRemainingMs(nowMs: Long = System.currentTimeMillis()): Long =
+            (anonymousSsrRleUntilMs - nowMs).coerceAtLeast(0L)
+
+        fun getAnonymousRleStrikes(): Int = anonymousSsrRleStrikes
+
+        internal fun recordAnonymousRleHit(nowMs: Long = System.currentTimeMillis()): Long {
+            val nextStrikes = (anonymousSsrRleStrikes + 1).coerceAtMost(6)
+            anonymousSsrRleStrikes = nextStrikes
+            val cooldownMs = computeAnonymousRleCooldownMs(nextStrikes)
+            anonymousSsrRleUntilMs = nowMs + cooldownMs
+            return cooldownMs
+        }
+
+        internal fun clearAnonymousRleSuccess() {
+            anonymousSsrRleUntilMs = 0L
+            anonymousSsrRleStrikes = 0
+        }
+
+        /**
+         * Allows a single canary anonymous SSR probe on manual refresh without discarding
+         * the IP strike counter (so if the IP is still in is_from_rle, only 1 probe fires instead of 3).
+         */
+        fun allowSingleAnonymousProbe() {
+            val wasInRle = anonymousSsrRleUntilMs > System.currentTimeMillis() || anonymousSsrRleStrikes > 0
+            anonymousSsrRleUntilMs = 0L
+            if (wasInRle && anonymousSsrRleStrikes == 0) {
+                anonymousSsrRleStrikes = 1
+            }
+            guestWebApiBlockedUntilMs = 0L
+            guestGqlHashBlockedUntilMs = 0L
+        }
+
         fun clearAnonymousCooldowns() {
             anonymousSsrRleUntilMs = 0L
+            anonymousSsrRleStrikes = 0
+            anonymousStoryMediaUnavailableUntilMs = 0L
             guestWebApiBlockedUntilMs = 0L
             guestGqlHashBlockedUntilMs = 0L
         }

@@ -337,13 +337,13 @@ fun RelayGatewayScreen(
                                             val willPause = slot.status != GatewayKeyStatus.PAUSED
                                             app.relayGatewayManager.toggleKeyPaused(slot.id, willPause)
                                             if (!willPause) {
-                                                InstaLoggerForegroundService.resetAllBackoffs()
+                                                InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
                                             }
                                         },
                                         onResetUsage = {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             app.relayGatewayManager.resetKeyUsage(slot.id)
-                                            InstaLoggerForegroundService.resetAllBackoffs()
+                                            InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
                                             scope.launch {
                                                 snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_reset))
                                             }
@@ -477,7 +477,7 @@ fun RelayGatewayScreen(
                                                         showKeyText = false
                                                         addKeyError = null
                                                         showAddKeyForm = false
-                                                        InstaLoggerForegroundService.resetAllBackoffs()
+                                                        InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
                                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                         scope.launch {
                                                             snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_added))
@@ -600,7 +600,7 @@ fun RelayGatewayScreen(
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             app.relayGatewayManager.setMode(mode)
                                             if (mode != GatewayRoutingMode.OFF) {
-                                                InstaLoggerForegroundService.resetAllBackoffs()
+                                                InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
                                             }
                                         }
                                         .padding(vertical = 11.dp)
@@ -870,7 +870,7 @@ fun RelayGatewayScreen(
                                 OutlinedButton(
                                     onClick = {
                                         app.relayGatewayManager.resetMonthlyUsage()
-                                        InstaLoggerForegroundService.resetAllBackoffs()
+                                        InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
                                         scope.launch {
                                             snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_usage_reset))
                                         }

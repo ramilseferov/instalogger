@@ -734,6 +734,7 @@
     <string name="splash_stage_session">Oturum ve servisler eşitleniyor...</string>
     <string name="splash_stage_ready">Hazır</string>
     <string name="error_profile_fetch_failed">Profil verileri alınamadı. İnternet bağlantınızı veya Instagram hız sınırını kontrol edin.</string>
+    <string name="error_profile_anonymous_rate_limited">Instagram bu ağdan anonim istekleri geçici olarak sınırladı (giriş duvarı). Biraz bekleyin, Wi-Fi/mobil veri değiştirin, oturum bağlayın veya Bulut API açın.</string>
     <string name="backup_sheet_title">Yedekle, Dışa Aktar ve İçe Aktar</string>
     <string name="backup_sheet_subtitle">Hedefler (JSON/CSV) ve tam uygulama yapılandırması</string>
     <string name="backup_tab_export">Dışa Aktar</string>

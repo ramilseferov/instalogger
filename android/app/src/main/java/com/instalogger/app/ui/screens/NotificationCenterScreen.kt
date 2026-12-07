@@ -224,11 +224,16 @@ fun NotificationCenterScreen(
             withContext(Dispatchers.IO) {
                 app.profileInspector.syncAllFromDaemon()
                 val activeTargets = app.database.targetDao().getActiveTargets()
-                val sem = Semaphore(3)
+                val isPureAnonymous = !app.sessionManager.hasSession() &&
+                    !app.relayGatewayManager.isOperational(com.instalogger.app.engine.gateway.GatewayFeature.PROFILES)
+                val sem = Semaphore(if (isPureAnonymous) 1 else 3)
                 coroutineScope {
                     activeTargets.map { t ->
                         async {
                             sem.withPermit {
+                                if (isPureAnonymous && t.isPrivate && com.instalogger.app.engine.InstagramEngine.getAnonymousRleRemainingMs() > 0L) {
+                                    return@withPermit
+                                }
                                 try {
                                     app.profileInspector.inspectTarget(t.username)
                                 } catch (_: Exception) {

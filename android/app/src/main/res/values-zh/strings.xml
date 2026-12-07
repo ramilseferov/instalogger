@@ -734,6 +734,7 @@
     <string name="splash_stage_session">正在同步会话与服务…</string>
     <string name="splash_stage_ready">就绪</string>
     <string name="error_profile_fetch_failed">无法获取资料数据，请检查网络连接或 Instagram 速率限制。</string>
+    <string name="error_profile_anonymous_rate_limited">Instagram 暂时限制了此网络的匿名请求（需要登录）。请稍候、切换 Wi-Fi/移动数据、关联会话或启用云 API。</string>
     <string name="backup_sheet_title">备份、导出与导入</string>
     <string name="backup_sheet_subtitle">目标列表 (JSON/CSV) 与完整应用配置</string>
     <string name="backup_tab_export">导出</string>

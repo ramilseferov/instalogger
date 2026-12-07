@@ -734,6 +734,7 @@
     <string name="splash_stage_session">Sincronizando sesión y servicios…</string>
     <string name="splash_stage_ready">Listo</string>
     <string name="error_profile_fetch_failed">No se pudieron obtener los datos del perfil. Revisa tu conexión o el límite de Instagram.</string>
+    <string name="error_profile_anonymous_rate_limited">Instagram limitó temporalmente las solicitudes anónimas desde esta red (muro de acceso). Espera, cambia entre Wi-Fi/datos móviles, vincula una sesión o activa Cloud API.</string>
     <string name="backup_sheet_title">Copia de seguridad, exportar e importar</string>
     <string name="backup_sheet_subtitle">Perfiles (JSON/CSV) y configuración completa</string>
     <string name="backup_tab_export">Exportar</string>

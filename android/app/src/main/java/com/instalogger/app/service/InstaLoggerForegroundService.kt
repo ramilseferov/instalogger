@@ -243,11 +243,22 @@ class InstaLoggerForegroundService : Service() {
                                 async {
                                     targetSem.withPermit {
                                         val checkNow = System.currentTimeMillis()
-                                        val intervalMs = target.effectiveCheckIntervalSeconds() * 1000L
+                                        val rleRemainingMs = if (isPureAnonymous) {
+                                            com.instalogger.app.engine.InstagramEngine.getAnonymousRleRemainingMs(checkNow)
+                                        } else 0L
+                                        val baseIntervalMs = target.effectiveCheckIntervalSeconds() * 1000L
+                                        // During IP-wide SSR RLE cooldown, private targets pause silently so the IP recovers,
+                                        // while public targets continue updating gently via /<user>/embed/ (min 3m interval).
+                                        val intervalMs = if (isPureAnonymous && rleRemainingMs > 0L && !target.isPrivate) {
+                                            maxOf(baseIntervalMs, 180_000L)
+                                        } else {
+                                            baseIntervalMs
+                                        }
                                         val lastCheck = target.lastCheckedAt ?: 0L
                                         val backoffUntil = failureBackoffUntilMs[target.username] ?: 0L
+                                        val pausedForIpRle = isPureAnonymous && rleRemainingMs > 0L && target.isPrivate
 
-                                        if (checkNow - lastCheck >= intervalMs && checkNow >= backoffUntil) {
+                                        if (!pausedForIpRle && checkNow - lastCheck >= intervalMs && checkNow >= backoffUntil) {
                                             try {
                                                 val res = profileInspector.inspectTarget(target.username)
                                                 if (res.isSuccess) {
@@ -262,10 +273,14 @@ class InstaLoggerForegroundService : Service() {
                                                         isNotFound = isNotFound,
                                                         isPureAnonymous = isPureAnonymous
                                                     )
-                                                    failureBackoffUntilMs[target.username] = System.currentTimeMillis() + delayMs
+                                                    val sharedRleMs = if (isPureAnonymous) {
+                                                        com.instalogger.app.engine.InstagramEngine.getAnonymousRleRemainingMs()
+                                                    } else 0L
+                                                    val effectiveDelayMs = maxOf(delayMs, sharedRleMs)
+                                                    failureBackoffUntilMs[target.username] = System.currentTimeMillis() + effectiveDelayMs
                                                     AppLogger.w(
                                                         "ForegroundService",
-                                                        "Backoff @${target.username} for ${delayMs / 1000}s after failure #$failCount (${if (isNotFound) "NOT_FOUND" else res.exceptionOrNull()?.message?.take(80) ?: "unknown"})"
+                                                        "Backoff @${target.username} for ${effectiveDelayMs / 1000}s after failure #$failCount (${if (isNotFound) "NOT_FOUND" else res.exceptionOrNull()?.message?.take(80) ?: "unknown"})"
                                                     )
                                                 }
                                             } catch (e: Exception) {
@@ -282,7 +297,7 @@ class InstaLoggerForegroundService : Service() {
                                             if (isPureAnonymous) {
                                                 delay(1_800L + kotlin.random.Random.nextLong(1_200L))
                                             }
-                                        } else if (autoArchive && checkNow >= backoffUntil) {
+                                        } else if (autoArchive && !pausedForIpRle && rleRemainingMs == 0L && checkNow >= backoffUntil) {
                                             val lastBackfill = lastBackfillAttemptMs[target.username] ?: 0L
                                             if (checkNow - lastBackfill >= BACKFILL_COOLDOWN_MS) {
                                                 lastBackfillAttemptMs[target.username] = checkNow
@@ -295,7 +310,7 @@ class InstaLoggerForegroundService : Service() {
                                         }
 
                                         // Background Comment Trackers evaluation (throttled every 5m, only if enabled rules exist)
-                                        if (checkNow >= backoffUntil) {
+                                        if (!pausedForIpRle && rleRemainingMs == 0L && checkNow >= backoffUntil) {
                                             val lastTrackerRun = lastCommentTrackerCheckMs[target.username] ?: 0L
                                             if (checkNow - lastTrackerRun >= COMMENT_TRACKER_COOLDOWN_MS) {
                                                 lastCommentTrackerCheckMs[target.username] = checkNow
@@ -680,8 +695,12 @@ class InstaLoggerForegroundService : Service() {
             instance?.updateForegroundNotificationLanguage()
         }
 
-        fun resetTargetBackoff(username: String) {
-            com.instalogger.app.engine.InstagramEngine.clearAnonymousCooldowns()
+        fun resetTargetBackoff(username: String, fullReset: Boolean = false) {
+            if (fullReset) {
+                com.instalogger.app.engine.InstagramEngine.clearAnonymousCooldowns()
+            } else {
+                com.instalogger.app.engine.InstagramEngine.allowSingleAnonymousProbe()
+            }
             val svc = instance ?: return
             val clean = username.trim().trimStart('@')
             if (clean.isBlank()) return
@@ -696,8 +715,12 @@ class InstaLoggerForegroundService : Service() {
             }
         }
 
-        fun resetAllBackoffs() {
-            com.instalogger.app.engine.InstagramEngine.clearAnonymousCooldowns()
+        fun resetAllBackoffs(fullReset: Boolean = false) {
+            if (fullReset) {
+                com.instalogger.app.engine.InstagramEngine.clearAnonymousCooldowns()
+            } else {
+                com.instalogger.app.engine.InstagramEngine.allowSingleAnonymousProbe()
+            }
             val svc = instance ?: return
             svc.consecutiveFailures.clear()
             svc.failureBackoffUntilMs.clear()

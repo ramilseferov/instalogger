@@ -734,6 +734,7 @@
     <string name="splash_stage_session">Sessiya və xidmətlər sinxronlaşdırılır...</string>
     <string name="splash_stage_ready">İnterfeys hazırdır</string>
     <string name="error_profile_fetch_failed">Profil məlumatları alına bilmədi. İnternet əlaqəsini və ya Instagram limitini yoxlayın.</string>
+    <string name="error_profile_anonymous_rate_limited">Instagram bu şəbəkədən anonim sorğuları müvəqqəti məhdudlaşdırıb (giriş tələbi). Bir az gözləyin, Wi-Fi/mobil data dəyişin, sessiya qoşun və ya Bulud API aktiv edin.</string>
     <string name="backup_sheet_title">Ehtiyat Nüsxə, Eksport və İmport</string>
     <string name="backup_sheet_subtitle">Hədəflər (JSON/CSV) və tam tətbiq parametrləri</string>
     <string name="backup_tab_export">Eksport</string>

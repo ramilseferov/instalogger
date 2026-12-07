@@ -113,8 +113,13 @@ fun DashboardScreen(
         withContext(Dispatchers.IO) {
             app.profileInspector.syncAllFromDaemon()
             val now = System.currentTimeMillis()
+            val isPureAnonymous = !app.sessionManager.hasSession() &&
+                !app.relayGatewayManager.isOperational(com.instalogger.app.engine.gateway.GatewayFeature.PROFILES)
             val current = app.database.targetDao().getActiveTargets().filter { !app.profileInspector.isTargetDeleted(it.username) }
             for (t in current) {
+                if (isPureAnonymous && t.isPrivate && com.instalogger.app.engine.InstagramEngine.getAnonymousRleRemainingMs() > 0L) {
+                    continue
+                }
                 val intervalMs = t.effectiveCheckIntervalSeconds() * 1000L
                 val lastAt = t.lastCheckedAt ?: 0L
                 if (now - lastAt >= intervalMs) {
@@ -138,11 +143,16 @@ fun DashboardScreen(
             withContext(Dispatchers.IO) {
                 app.profileInspector.syncAllFromDaemon()
                 val activeTargets = app.database.targetDao().getActiveTargets().filter { !app.profileInspector.isTargetDeleted(it.username) }
-                val sem = Semaphore(app.settingsManager.archiverSpeedPreset.value.targetWorkers.coerceIn(2, 4))
+                val isPureAnonymous = !app.sessionManager.hasSession() &&
+                    !app.relayGatewayManager.isOperational(com.instalogger.app.engine.gateway.GatewayFeature.PROFILES)
+                val sem = Semaphore(if (isPureAnonymous) 1 else app.settingsManager.archiverSpeedPreset.value.targetWorkers.coerceIn(2, 4))
                 val results = coroutineScope {
                     activeTargets.map { t ->
                         async {
                             sem.withPermit {
+                                if (isPureAnonymous && t.isPrivate && com.instalogger.app.engine.InstagramEngine.getAnonymousRleRemainingMs() > 0L) {
+                                    return@withPermit false
+                                }
                                 try {
                                     val result = app.profileInspector.inspectTarget(t.username)
                                     if (result.isSuccess) {
