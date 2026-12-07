@@ -1,13 +1,7 @@
 package com.instalogger.app.ui.components
 
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -359,34 +353,24 @@ fun AnimatedEventIconBadge(
     isHighlighted: Boolean = true,
     animatePulse: Boolean = false,
     size: Dp = 42.dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    animateEntry: Boolean = true
 ) {
-    var entered by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { entered = true }
+    var entered by remember { mutableStateOf(!animateEntry) }
+    LaunchedEffect(Unit) {
+        if (!entered) entered = true
+    }
 
     val entryScale by animateFloatAsState(
-        targetValue = if (entered) 1f else 0.82f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "event_badge_entry"
+        targetValue = if (entered) 1f else 0.90f,
+        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        label = "event_badge_entry_scale"
     )
-
-    val pulseScale = if (animatePulse && isHighlighted) {
-        val infinite = rememberInfiniteTransition(label = "event_badge_pulse")
-        infinite.animateFloat(
-            initialValue = 1f,
-            targetValue = 1.06f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "event_badge_pulse_scale"
-        ).value
-    } else {
-        1f
-    }
+    val entryAlpha by animateFloatAsState(
+        targetValue = if (entered) 1f else 0.45f,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "event_badge_entry_alpha"
+    )
 
     val badgeShape = RoundedCornerShape(13.dp)
     val primaryTint = if (isHighlighted) spec.accentColor else MaterialTheme.colorScheme.onSurfaceVariant
@@ -395,8 +379,9 @@ fun AnimatedEventIconBadge(
         modifier = modifier
             .size(size)
             .graphicsLayer {
-                scaleX = entryScale * pulseScale
-                scaleY = entryScale * pulseScale
+                scaleX = entryScale
+                scaleY = entryScale
+                alpha = entryAlpha
             },
         contentAlignment = Alignment.Center
     ) {
@@ -895,7 +880,8 @@ fun RichEventMediaPreviewCard(
     subtitleMeta: String?,
     detailMessage: String?,
     onMediaClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    animateEntry: Boolean = true
 ) {
     val context = LocalContext.current
     val type = eventType.lowercase(Locale.ROOT)
@@ -904,11 +890,13 @@ fun RichEventMediaPreviewCard(
         resolveEventVisualSpec(eventType = type, mediaType = mType)
     }
 
-    var entered by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { entered = true }
+    var entered by remember { mutableStateOf(!animateEntry) }
+    LaunchedEffect(Unit) {
+        if (!entered) entered = true
+    }
     val enterScale by animateFloatAsState(
         targetValue = if (entered) 1f else 0.96f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "rich_media_enter"
     )
 

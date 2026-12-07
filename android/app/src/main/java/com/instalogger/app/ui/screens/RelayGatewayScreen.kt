@@ -1100,8 +1100,8 @@ private data class GatewayStatusVisual(
 
 private fun resolveGatewayStatusVisual(state: RelayGatewayState): GatewayStatusVisual {
     return when {
-        !state.hasKey -> GatewayStatusVisual(R.string.gateway_status_not_configured, Color(0xFF7B808A), false)
         state.mode == GatewayRoutingMode.OFF -> GatewayStatusVisual(R.string.gateway_status_off, Color(0xFF7B808A), false)
+        !state.hasKey -> GatewayStatusVisual(R.string.gateway_status_not_configured, Color(0xFF7B808A), false)
         state.activeKeyCount == 0 && state.exhaustedKeyCount > 0 ->
             GatewayStatusVisual(R.string.gateway_status_quota_full, StatusRed, false)
         state.activeKeyCount == 0 && state.invalidKeyCount > 0 ->

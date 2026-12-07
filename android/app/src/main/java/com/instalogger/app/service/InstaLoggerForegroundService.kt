@@ -689,6 +689,49 @@ class InstaLoggerForegroundService : Service() {
             svc.lastBackfillAttemptMs.clear()
         }
 
+        fun cancelAlertNotification(
+            context: Context,
+            notificationId: Long,
+            refId: String? = null,
+            eventType: String? = null,
+            title: String? = null
+        ) {
+            runCatching {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val idInt = (notificationId and 0x7FFFFFFFL).toInt()
+                val cleanRef = refId?.trim()?.takeIf { it.isNotBlank() }
+                if (cleanRef != null) {
+                    val refIntId = (cleanRef.hashCode() and 0x7FFFFFFF).coerceAtLeast(100)
+                    nm.cancel("adaptive_$cleanRef", refIntId)
+                    nm.cancel("adaptive_$cleanRef", idInt)
+                }
+                nm.cancel("stealth_alert_$notificationId", idInt)
+                if (!title.isNullOrBlank()) {
+                    nm.cancel("${eventType ?: "alert"}_$title", idInt)
+                }
+                if (idInt != NOTIFICATION_ID) {
+                    nm.cancel(idInt)
+                }
+            }
+        }
+
+        fun cancelAllAlertNotifications(context: Context) {
+            runCatching {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.activeNotifications.forEach { sbn ->
+                    val isFg = sbn.id == NOTIFICATION_ID && sbn.tag == null
+                    val isOngoing = (sbn.notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
+                    if (!isFg && !isOngoing) {
+                        if (sbn.tag != null) {
+                            nm.cancel(sbn.tag, sbn.id)
+                        } else {
+                            nm.cancel(sbn.id)
+                        }
+                    }
+                }
+            }
+        }
+
         fun sendStealthTestNotification(context: Context) {
             val app = context.applicationContext as? InstaLoggerApp ?: return
             val settings = app.settingsManager

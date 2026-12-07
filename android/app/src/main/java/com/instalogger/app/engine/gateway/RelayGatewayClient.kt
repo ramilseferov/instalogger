@@ -379,6 +379,9 @@ class RelayGatewayClient(
             includeInactiveFallback = false
         )
         if (candidates.isEmpty()) {
+            if (preferredKeyId == null && state.mode == GatewayRoutingMode.OFF) {
+                return RawResponse(false, GatewayCallStatus.API_ERROR, errorMessage = "Cloud API Gateway is disabled")
+            }
             val msg = when {
                 !state.hasKey -> "No API key configured"
                 state.exhaustedKeyCount > 0 && state.activeKeyCount == 0 ->

@@ -110,9 +110,9 @@ class AdaptiveNotificationSync(
                     )
                 }
 
-                // 2. Mutate active Android system notification in-place (silent update, same tag/id)
+                // 2. Mutate active Android system notification in-place (only if not yet read)
                 val svc = InstaLoggerForegroundService.instance
-                if (svc != null && existingNotif != null) {
+                if (svc != null && existingNotif != null && !existingNotif.isRead) {
                     val localizedTitle = existingNotif.title
                     val isDownloading = stage == STAGE_DOWNLOADING
                     svc.showAdaptiveStatusNotification(

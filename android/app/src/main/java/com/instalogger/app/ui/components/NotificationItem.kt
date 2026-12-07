@@ -1,24 +1,20 @@
 package com.instalogger.app.ui.components
 
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.TrendingUp
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -27,9 +23,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -42,8 +35,6 @@ import com.instalogger.app.data.local.NotificationEntity
 import com.instalogger.app.ui.animation.bouncyClickable
 import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.ShapeTokens
-import com.instalogger.app.ui.theme.StatusAmber
-import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.ui.theme.StatusRed
 import java.text.SimpleDateFormat
 import java.util.*
@@ -55,7 +46,8 @@ fun NotificationItem(
     onDelete: () -> Unit,
     onOpenTarget: (String, Int) -> Unit = { _, _ -> },
     onOpenMedia: ((NotificationEntity) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    animateEntry: Boolean = true
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -112,25 +104,6 @@ fun NotificationItem(
         label = "notif_unread_strip"
     )
 
-    val readBtnBg by animateColorAsState(
-        targetValue = if (isUnread) AccentBlue.copy(alpha = 0.14f) else StatusGreen.copy(alpha = 0.10f),
-        animationSpec = tween(240),
-        label = "read_btn_bg"
-    )
-    val readBtnBorder by animateColorAsState(
-        targetValue = if (isUnread) AccentBlue.copy(alpha = 0.45f) else StatusGreen.copy(alpha = 0.28f),
-        animationSpec = tween(240),
-        label = "read_btn_border"
-    )
-    val readBtnScale by animateFloatAsState(
-        targetValue = if (isUnread) 1f else 0.94f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "read_btn_scale"
-    )
-
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -173,8 +146,9 @@ fun NotificationItem(
                     AnimatedEventIconBadge(
                         spec = visuals,
                         isHighlighted = isUnread,
-                        animatePulse = isUnread,
-                        size = 42.dp
+                        animatePulse = false,
+                        size = 42.dp,
+                        animateEntry = animateEntry
                     )
 
                     Column(
@@ -224,65 +198,41 @@ fun NotificationItem(
                         )
                     }
 
-                    // Fixed-width Action Slot: Animated Read Morph Button + Delete Button
+                    // Action Slot: Mark-Read Button (hides cleanly once read) + Delete Button
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val actionShape = ShapeTokens.SmallShape
 
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .graphicsLayer {
-                                    scaleX = readBtnScale
-                                    scaleY = readBtnScale
-                                }
-                                .then(
-                                    if (isUnread) {
-                                        Modifier.bouncyClickable(pressScale = 0.85f) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onMarkRead()
-                                        }
-                                    } else {
-                                        Modifier
-                                    }
-                                ),
-                            contentAlignment = Alignment.Center
+                        AnimatedVisibility(
+                            visible = isUnread,
+                            enter = fadeIn(tween(180)) + expandHorizontally(tween(200), expandFrom = Alignment.End),
+                            exit = fadeOut(tween(150)) + shrinkHorizontally(tween(200), shrinkTowards = Alignment.End)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(actionShape)
-                                    .background(readBtnBg)
-                                    .border(ShapeTokens.BorderSubtle, readBtnBorder, actionShape),
+                                    .padding(end = 4.dp)
+                                    .size(38.dp)
+                                    .bouncyClickable(pressScale = 0.88f) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onMarkRead()
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
-                                AnimatedContent(
-                                    targetState = isUnread,
-                                    transitionSpec = {
-                                        (fadeIn(tween(180)) + scaleIn(
-                                            initialScale = 0.55f,
-                                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy)
-                                        )) togetherWith (fadeOut(tween(120)) + scaleOut(targetScale = 0.65f))
-                                    },
-                                    label = "read_icon_morph"
-                                ) { unread ->
-                                    if (unread) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = stringResource(R.string.action_mark_read),
-                                            tint = AccentBlue,
-                                            modifier = Modifier.size(17.dp)
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Default.DoneAll,
-                                            contentDescription = stringResource(R.string.notif_status_read),
-                                            tint = StatusGreen,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(actionShape)
+                                        .background(AccentBlue.copy(alpha = 0.14f))
+                                        .border(ShapeTokens.BorderSubtle, AccentBlue.copy(alpha = 0.45f), actionShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = stringResource(R.string.action_mark_read),
+                                        tint = AccentBlue,
+                                        modifier = Modifier.size(17.dp)
+                                    )
                                 }
                             }
                         }
@@ -347,7 +297,8 @@ fun NotificationItem(
                                     if (isUnread) onMarkRead()
                                     onOpenMedia(notification)
                                 }
-                            } else null
+                            } else null,
+                            animateEntry = animateEntry
                         )
                     } else if (localizedMessage.isNotBlank()) {
                         VisualDiffTransitionBlock(

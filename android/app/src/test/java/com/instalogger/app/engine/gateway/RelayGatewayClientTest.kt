@@ -387,4 +387,51 @@ class RelayGatewayClientTest {
         assertEquals(1, throttledLogs.size)
         assertEquals(1, throttledLogs.first().repeatCount)
     }
+
+    @Test
+    fun explainDecisionForState_reportsOffInsteadOfNoApiKeyWhenDisabled() {
+        val offNoKeys = RelayGatewayState(
+            keys = emptyList(),
+            hasKey = false,
+            mode = GatewayRoutingMode.OFF
+        )
+        assertTrue(RelayGatewayManager.isExplicitlyDisabledForState(offNoKeys, TargetGatewayPolicy.GLOBAL.key))
+        assertEquals(GatewayRoutingMode.OFF, RelayGatewayManager.resolveEffectiveModeForState(offNoKeys, TargetGatewayPolicy.GLOBAL.key))
+        assertEquals("off", RelayGatewayManager.explainDecisionForState(offNoKeys, GatewayFeature.PROFILES, TargetGatewayPolicy.GLOBAL.key))
+        assertEquals("off(profile=OFF)", RelayGatewayManager.explainDecisionForState(offNoKeys, GatewayFeature.PROFILES, TargetGatewayPolicy.OFF.key))
+
+        // Per-profile override OFF must report off even when global is FALLBACK and no keys exist
+        val fallbackNoKeys = RelayGatewayState(
+            keys = emptyList(),
+            hasKey = false,
+            mode = GatewayRoutingMode.FALLBACK
+        )
+        assertTrue(RelayGatewayManager.isExplicitlyDisabledForState(fallbackNoKeys, TargetGatewayPolicy.OFF.key))
+        assertEquals("off(profile=OFF)", RelayGatewayManager.explainDecisionForState(fallbackNoKeys, GatewayFeature.STORIES, TargetGatewayPolicy.OFF.key))
+        // When actually enabled (FALLBACK + GLOBAL) without keys, it legitimately reports no_api_key
+        assertFalse(RelayGatewayManager.isExplicitlyDisabledForState(fallbackNoKeys, TargetGatewayPolicy.GLOBAL.key))
+        assertEquals("no_api_key", RelayGatewayManager.explainDecisionForState(fallbackNoKeys, GatewayFeature.PROFILES, TargetGatewayPolicy.GLOBAL.key))
+
+        // With an active key: global OFF still disables GLOBAL targets, while explicit PRIORITY override works
+        val activeSlot = GatewayKeySlot(
+            id = "k1",
+            label = "Key #1",
+            maskedKey = "••••1234",
+            plan = GatewayQuotaPlan.FREE,
+            monthlyUsed = 5,
+            status = GatewayKeyStatus.ACTIVE
+        )
+        val offWithKey = RelayGatewayState(
+            keys = listOf(activeSlot),
+            hasKey = true,
+            mode = GatewayRoutingMode.OFF
+        )
+        assertEquals("off", RelayGatewayManager.explainDecisionForState(offWithKey, GatewayFeature.PROFILES, TargetGatewayPolicy.GLOBAL.key))
+        assertEquals(GatewayRoutingMode.OFF, RelayGatewayManager.resolveEffectiveModeForState(offWithKey, TargetGatewayPolicy.GLOBAL.key))
+        assertEquals(GatewayRoutingMode.PRIORITY, RelayGatewayManager.resolveEffectiveModeForState(offWithKey, TargetGatewayPolicy.PRIORITY.key))
+        assertTrue(
+            RelayGatewayManager.explainDecisionForState(offWithKey, GatewayFeature.PROFILES, TargetGatewayPolicy.PRIORITY.key)
+                .startsWith("allowed(mode=priority")
+        )
+    }
 }

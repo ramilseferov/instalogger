@@ -3531,7 +3531,13 @@ class ProfileInspector(
         else database.highlightDao().getArchivedStoriesListForUser(target.username.trim().trimStart('@').lowercase())
     }
 
-    suspend fun syncStoriesAndHighlightsNow(username: String): Pair<Int, Int> = withContext(Dispatchers.IO) {
+    suspend fun syncStoriesAndHighlightsNow(username: String): Pair<Int, Int> {
+        return appBackgroundScope.async {
+            syncStoriesAndHighlightsNowInternal(username)
+        }.await()
+    }
+
+    private suspend fun syncStoriesAndHighlightsNowInternal(username: String): Pair<Int, Int> = withContext(Dispatchers.IO) {
         val cleanUser = username.trim().trimStart('@').lowercase()
         lastHighlightTrayCheckMs.remove(cleanUser)
         lastActiveStoriesCheckMs.remove(cleanUser)
@@ -3547,6 +3553,8 @@ class ProfileInspector(
                 userInitiated = true,
                 forceFresh = true
             ).first
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             AppLogger.w("ProfileInspector", "syncStoriesAndHighlightsNow(@$cleanUser) stories error: ${e.message}")
             emptyList()
@@ -3628,6 +3636,8 @@ class ProfileInspector(
                     }
                 }.awaitAll().sum().also { highlightItemsCount = it }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             AppLogger.w("ProfileInspector", "syncStoriesAndHighlightsNow(@$cleanUser) highlights error: ${e.message}")
         }

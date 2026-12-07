@@ -3,10 +3,12 @@ package com.instalogger.app.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -87,6 +89,7 @@ fun NotificationCenterScreen(
     val unreadCount by unreadCountFlow.collectAsStateWithLifecycle(initialValue = 0)
     val notifListState = rememberLazyListState()
     val chipShape = remember { RoundedCornerShape(12.dp) }
+    val animatedNotifIds = remember { HashSet<Long>() }
 
     var selectedFilter by remember { mutableStateOf(NotificationFilter.ALL) }
     var isRefreshing by remember { mutableStateOf(false) }
@@ -260,7 +263,6 @@ fun NotificationCenterScreen(
                     }
                 },
                 actions = {
-                    // Fixed 3-button slot layout: buttons NEVER disappear or teleport when unread/list changes
                     HeaderActionButton(onClick = { showSettingsSheet = true }) {
                         Icon(
                             imageVector = Icons.Default.Tune,
@@ -269,25 +271,33 @@ fun NotificationCenterScreen(
                             modifier = Modifier.size(19.dp)
                         )
                     }
-                    HeaderActionButton(
-                        enabled = unreadCount > 0,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch {
-                                withContext(Dispatchers.IO) { app.database.notificationDao().markAllAsRead() }
-                                snackbarHostState.showSnackbar(
-                                    message = context.getString(R.string.msg_all_notifs_marked_read),
-                                    duration = SnackbarDuration.Short
-                                )
-                            }
-                        }
+                    AnimatedVisibility(
+                        visible = unreadCount > 0,
+                        enter = fadeIn(tween(180)) + expandHorizontally(tween(200), expandFrom = Alignment.End),
+                        exit = fadeOut(tween(150)) + shrinkHorizontally(tween(200), shrinkTowards = Alignment.End)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.DoneAll,
-                            contentDescription = stringResource(R.string.btn_mark_all_read),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(19.dp)
-                        )
+                        HeaderActionButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        app.database.notificationDao().markAllAsRead()
+                                        com.instalogger.app.service.InstaLoggerForegroundService.cancelAllAlertNotifications(context)
+                                    }
+                                    snackbarHostState.showSnackbar(
+                                        message = context.getString(R.string.msg_all_notifs_marked_read),
+                                        duration = SnackbarDuration.Short
+                                    )
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DoneAll,
+                                contentDescription = stringResource(R.string.btn_mark_all_read),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                     }
                     HeaderActionButton(
                         enabled = notifications.isNotEmpty(),
@@ -403,12 +413,20 @@ fun NotificationCenterScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         items(filteredNotifications, key = { it.id }) { item ->
+                            val shouldAnimateEntry = remember(item.id) { animatedNotifIds.add(item.id) }
                             NotificationItem(
                                 notification = item,
                                 onMarkRead = {
                                     scope.launch {
                                         withContext(Dispatchers.IO) {
                                             app.database.notificationDao().markAsRead(item.id)
+                                            com.instalogger.app.service.InstaLoggerForegroundService.cancelAlertNotification(
+                                                context = context,
+                                                notificationId = item.id,
+                                                refId = item.refId,
+                                                eventType = item.eventType,
+                                                title = item.title
+                                            )
                                         }
                                     }
                                 },
@@ -416,6 +434,13 @@ fun NotificationCenterScreen(
                                     scope.launch {
                                         withContext(Dispatchers.IO) {
                                             app.database.notificationDao().deleteById(item.id)
+                                            com.instalogger.app.service.InstaLoggerForegroundService.cancelAlertNotification(
+                                                context = context,
+                                                notificationId = item.id,
+                                                refId = item.refId,
+                                                eventType = item.eventType,
+                                                title = item.title
+                                            )
                                         }
                                     }
                                 },
@@ -425,7 +450,8 @@ fun NotificationCenterScreen(
                                 onOpenMedia = { notif ->
                                     openMediaFromNotification(notif)
                                 },
-                                modifier = Modifier.animateItem()
+                                modifier = Modifier.animateItem(),
+                                animateEntry = shouldAnimateEntry
                             )
                         }
                     }
@@ -455,7 +481,10 @@ fun NotificationCenterScreen(
                     onClick = {
                         showClearConfirmDialog = false
                         scope.launch {
-                            withContext(Dispatchers.IO) { app.database.notificationDao().clearAll() }
+                            withContext(Dispatchers.IO) {
+                                app.database.notificationDao().clearAll()
+                                com.instalogger.app.service.InstaLoggerForegroundService.cancelAllAlertNotifications(context)
+                            }
                             snackbarHostState.showSnackbar(
                                 message = context.getString(R.string.msg_all_notifs_cleared),
                                 duration = SnackbarDuration.Short

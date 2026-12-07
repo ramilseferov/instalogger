@@ -67,6 +67,7 @@ import com.instalogger.app.ui.theme.StatusAmber
 import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.ui.theme.StatusRed
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -154,11 +155,13 @@ fun PostCommentsBottomSheet(
         lastSyncNotice = null
         scope.launch {
             val maxLimit = app.settingsManager.commentArchiveMaxPerPost.value
-            val res = app.profileInspector.syncPostComments(
-                post = post,
-                maxComments = if (maxLimit <= 0) 10_000 else maxLimit,
-                isRepostContext = isRepostContext
-            )
+            val res = app.applicationScope.async {
+                app.profileInspector.syncPostComments(
+                    post = post,
+                    maxComments = if (maxLimit <= 0) 10_000 else maxLimit,
+                    isRepostContext = isRepostContext
+                )
+            }.await()
             lastSyncNotice = when {
                 res.rateLimited -> context.getString(R.string.comments_notice_rate_limited, res.comments.size)
                 res.comments.isEmpty() && !res.errorMessage.isNullOrBlank() -> res.errorMessage

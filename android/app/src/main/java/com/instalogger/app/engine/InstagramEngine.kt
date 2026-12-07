@@ -418,13 +418,14 @@ class InstagramEngine(
         val hasSession = !cookieString.isNullOrBlank()
         val nowMs = System.currentTimeMillis()
         val gw = relayGatewayClient
-        val gwDecision = gw?.manager?.explainDecision(GatewayFeature.PROFILES, profileGatewayPolicy) ?: "no_gateway"
+        val gwDisabled = gw == null || gw.manager.isExplicitlyDisabled(profileGatewayPolicy)
+        val gwDecision = gw?.manager?.explainDecision(GatewayFeature.PROFILES, profileGatewayPolicy) ?: "off"
         val diag = mutableListOf<String>()
 
         AppLogger.i(TAG, "fetchProfile(@$cleanUsername) start (hasSession=$hasSession, gw=$gwDecision)")
 
         // 0. Cloud API Gateway priority path (ONLY when effective mode is PRIORITY)
-        if (gw != null && gw.manager.shouldTryFirst(GatewayFeature.PROFILES, hasSession, profileGatewayPolicy)) {
+        if (!gwDisabled && gw!!.manager.shouldTryFirst(GatewayFeature.PROFILES, hasSession, profileGatewayPolicy)) {
             val gwRes = gw.fetchUserInfo(cleanUsername)
             when {
                 gwRes.status == GatewayCallStatus.NOT_FOUND -> {
@@ -445,7 +446,7 @@ class InstagramEngine(
         val skipAnonSsr = hasSession && nowMs < anonymousSsrRleUntilMs
         if (!skipAnonSsr) {
             try {
-                val htmlSnapshot = fetchViaHtml(cleanUsername)
+                val (htmlSnapshot, htmlFailReason) = fetchViaHtmlWithReason(cleanUsername)
                 if (htmlSnapshot != null && isPlausibleProfileSnapshot(htmlSnapshot)) {
                     anonymousSsrRleUntilMs = 0L
                     bestSnapshot = htmlSnapshot
@@ -460,7 +461,7 @@ class InstagramEngine(
                     }
                     diag.add("T1_ssr:partial")
                 } else {
-                    diag.add("T1_ssr:empty")
+                    diag.add("T1_ssr:$htmlFailReason")
                 }
             } catch (nf: ProfileNotFoundException) {
                 AppLogger.w(TAG, "fetchProfile(@$cleanUsername) T1-ZeroLoginSSR confirmed NOT_FOUND: ${nf.message}")
@@ -554,7 +555,7 @@ class InstagramEngine(
             return Result.success(bestSnapshot)
         }
 
-        if (gw != null && !gw.manager.shouldTryFirst(GatewayFeature.PROFILES, hasSession, profileGatewayPolicy) &&
+        if (!gwDisabled && !gw!!.manager.shouldTryFirst(GatewayFeature.PROFILES, hasSession, profileGatewayPolicy) &&
             gw.manager.shouldTryAsFallback(GatewayFeature.PROFILES, profileGatewayPolicy)
         ) {
             val gwRes = gw.fetchUserInfo(cleanUsername)
@@ -570,7 +571,7 @@ class InstagramEngine(
                 }
                 else -> diag.add("T6_gwFallback:${gwRes.status.name}")
             }
-        } else {
+        } else if (!gwDisabled) {
             diag.add("T6_gwFallback:skip($gwDecision)")
         }
 
@@ -729,7 +730,10 @@ class InstagramEngine(
         )
     }
 
-    private fun fetchViaHtml(username: String): InstagramProfileSnapshot? {
+    private fun fetchViaHtml(username: String): InstagramProfileSnapshot? =
+        fetchViaHtmlWithReason(username).first
+
+    private fun fetchViaHtmlWithReason(username: String): Pair<InstagramProfileSnapshot?, String> {
         val url = "https://www.instagram.com/$username/"
         val requestBuilder = Request.Builder()
             .url(url)
@@ -748,13 +752,14 @@ class InstagramEngine(
             }
             if (response.code != 200) {
                 val loc = response.header("Location") ?: "-"
-                if (response.code == 302 && (loc.contains("is_from_rle") || loc.contains("/accounts/login"))) {
+                val isLoginWall = response.code == 302 && (loc.contains("is_from_rle") || loc.contains("/accounts/login"))
+                if (isLoginWall) {
                     anonymousSsrRleUntilMs = System.currentTimeMillis() + 30L * 60L * 1000L
                 }
                 AppLogger.w(TAG, "fetchViaHtml(@$username) HTTP ${response.code} location=$loc")
-                return null
+                return null to if (isLoginWall) "login_wall" else "http_${response.code}"
             }
-            val html = response.body?.string() ?: return null
+            val html = response.body?.string() ?: return null to "empty"
             if (isHtmlNotFoundPage(html)) {
                 AppLogger.w(TAG, "fetchViaHtml(@$username) HTTP 200 not-found marker -> profile not found")
                 throw ProfileNotFoundException(username, "Instagram page not available for @$username")
@@ -923,9 +928,9 @@ class InstagramEngine(
             // NEVER return an empty shell HTML response as a fake open 0/0 profile
             if (!isPlausibleProfileSnapshot(candidate)) {
                 AppLogger.d(TAG, "fetchViaHtml(@$username) HTTP 200 contained no user metadata (len=${html.length}); discarding empty shell")
-                return null
+                return null to "empty_shell"
             }
-            return candidate
+            return candidate to "ok"
         }
     }
 
@@ -1612,7 +1617,8 @@ class InstagramEngine(
         val hasSession = !cookieString.isNullOrBlank()
         val nowMs = System.currentTimeMillis()
         val gw = relayGatewayClient
-        val gwDecision = gw?.manager?.explainDecision(GatewayFeature.HIGHLIGHTS, profileGatewayPolicy) ?: "no_gateway"
+        val gwDisabled = gw == null || gw.manager.isExplicitlyDisabled(profileGatewayPolicy)
+        val gwDecision = gw?.manager?.explainDecision(GatewayFeature.HIGHLIGHTS, profileGatewayPolicy) ?: "off"
         val diag = mutableListOf<String>()
 
         AppLogger.i(TAG, "fetchUserHighlights(@$cleanUser, uid=$userId, private=$isPrivate, forceFresh=$forceFresh) start (hasSession=$hasSession, gw=$gwDecision)")
@@ -1870,8 +1876,8 @@ class InstagramEngine(
         }
 
         // Tier 5: Cloud API Gateway Fallback (now ALWAYS reachable even when Legacy GraphQL is in cooldown or userId is null!)
-        if (list.isEmpty() && !isPrivate && cleanUser.isNotBlank() && gw != null &&
-            !gw.manager.shouldTryFirst(GatewayFeature.HIGHLIGHTS, hasSession, profileGatewayPolicy) &&
+        if (list.isEmpty() && !isPrivate && cleanUser.isNotBlank() && !gwDisabled &&
+            !gw!!.manager.shouldTryFirst(GatewayFeature.HIGHLIGHTS, hasSession, profileGatewayPolicy) &&
             gw.manager.shouldTryAsFallback(GatewayFeature.HIGHLIGHTS, profileGatewayPolicy)
         ) {
             val gwRes = gw.fetchHighlights(cleanUser, bypassCache = forceFresh)
@@ -1880,7 +1886,7 @@ class InstagramEngine(
                 return HighlightTrayResult(gwRes.data, authoritative = gwRes.status.isAuthoritative)
             }
             diag.add("T5_gwFallback:${gwRes.status.name}")
-        } else {
+        } else if (!gwDisabled) {
             diag.add("T5_gwFallback:skip($gwDecision)")
         }
         AppLogger.w(TAG, "fetchUserHighlights(@$cleanUser) yielded 0 trays [${diag.joinToString(" | ")}]")
@@ -2142,7 +2148,8 @@ class InstagramEngine(
         val hasSession = !cookieString.isNullOrBlank()
         val cleanUser = username?.trim()?.trimStart('@')?.lowercase().orEmpty()
         val gw = relayGatewayClient
-        val gwDecision = gw?.manager?.explainDecision(GatewayFeature.HIGHLIGHTS, profileGatewayPolicy) ?: "no_gateway"
+        val gwDisabled = gw == null || gw.manager.isExplicitlyDisabled(profileGatewayPolicy)
+        val gwDecision = gw?.manager?.explainDecision(GatewayFeature.HIGHLIGHTS, profileGatewayPolicy) ?: "off"
         val diag = mutableListOf<String>()
 
         AppLogger.i(TAG, "fetchHighlightStories($highlightId, @$cleanUser) start (hasSession=$hasSession, gw=$gwDecision)")
@@ -2344,8 +2351,8 @@ class InstagramEngine(
         }
 
         // Tier 4: Cloud API Gateway Fallback (ALWAYS reachable even when Legacy GraphQL is dead/cooled down!)
-        if (list.isEmpty() && gw != null &&
-            !gw.manager.shouldTryFirst(GatewayFeature.HIGHLIGHTS, hasSession, profileGatewayPolicy) &&
+        if (list.isEmpty() && !gwDisabled &&
+            !gw!!.manager.shouldTryFirst(GatewayFeature.HIGHLIGHTS, hasSession, profileGatewayPolicy) &&
             gw.manager.shouldTryAsFallback(GatewayFeature.HIGHLIGHTS, profileGatewayPolicy)
         ) {
             val gwRes = gw.fetchHighlightStories(reelKey, bypassCache = forceFresh)
@@ -2354,7 +2361,7 @@ class InstagramEngine(
                 return gwRes.data
             }
             diag.add("T4_gwFallback:${gwRes.status.name}")
-        } else if (list.isEmpty()) {
+        } else if (list.isEmpty() && !gwDisabled) {
             diag.add("T4_gwFallback:skip($gwDecision)")
         }
         if (list.isEmpty()) {
@@ -2548,7 +2555,7 @@ class InstagramEngine(
         }
 
         val gw = relayGatewayClient
-        val gwDecision = gw?.manager?.explainDecision(GatewayFeature.STORIES, profileGatewayPolicy) ?: "no_gateway"
+        val gwDecision = gw?.manager?.explainDecision(GatewayFeature.STORIES, profileGatewayPolicy) ?: "off"
         AppLogger.i(TAG, "fetchActiveUserStories(@$cleanUser, uid=$resolvedUserId) start (hasSession=$hasSession, gw=$gwDecision)")
 
         // Tier 0: Cloud API Gateway (ONLY when effective mode is PRIORITY)
@@ -4012,7 +4019,7 @@ class InstagramEngine(
         }
 
         val gw = relayGatewayClient
-        val gwDecision = gw?.manager?.explainDecision(GatewayFeature.POSTS, profileGatewayPolicy) ?: "no_gateway"
+        val gwDecision = gw?.manager?.explainDecision(GatewayFeature.POSTS, profileGatewayPolicy) ?: "off"
         AppLogger.i(TAG, "fetchAllPostsPaginated(@$cleanUser) start: targetLimit=$targetLimit expected=$expectedTotal hasSession=$hasRealSession gw=$gwDecision")
 
         // Stage 0: Cloud API Gateway posts (ONLY when PRIORITY mode & POSTS feature enabled; avoids extra /reels credit burn unless /posts empty)
@@ -5166,6 +5173,8 @@ class InstagramEngine(
                 } else {
                     diagnostics.add("T4_webview:empty")
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 diagnostics.add("T4_webview:err_${e.javaClass.simpleName}")
                 AppLogger.w(TAG, "fetchPostComments($cleanCode) Tier4-WebView error: ${e.message}")

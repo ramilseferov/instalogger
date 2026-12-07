@@ -23,8 +23,13 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     notificationManager.cancel(notificationTag, resolvedIntId)
                     notificationManager.cancel(notificationTag, (notificationId and 0x7FFFFFFFL).toInt())
                 }
-                notificationManager.cancel(resolvedIntId)
-                notificationManager.cancel(notificationId.toInt())
+                if (resolvedIntId != InstaLoggerForegroundService.NOTIFICATION_ID) {
+                    notificationManager.cancel(resolvedIntId)
+                }
+                val fallbackIntId = notificationId.toInt()
+                if (fallbackIntId != InstaLoggerForegroundService.NOTIFICATION_ID) {
+                    notificationManager.cancel(fallbackIntId)
+                }
 
                 val app = context.applicationContext as? InstaLoggerApp
                 val repository = app?.notificationRepository

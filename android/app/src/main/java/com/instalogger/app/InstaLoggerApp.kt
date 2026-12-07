@@ -56,6 +56,7 @@ data class StartupProgressState(
 class InstaLoggerApp : Application(), ImageLoaderFactory {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val applicationScope: CoroutineScope get() = appScope
 
     private val _startupProgress = MutableStateFlow(StartupProgressState())
     val startupProgress: StateFlow<StartupProgressState> = _startupProgress.asStateFlow()

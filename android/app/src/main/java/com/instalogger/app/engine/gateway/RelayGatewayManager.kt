@@ -218,18 +218,11 @@ class RelayGatewayManager(context: Context) {
     private val _state = MutableStateFlow(loadStateLocked())
     val state: StateFlow<RelayGatewayState> = _state.asStateFlow()
 
-    fun resolveEffectiveMode(profilePolicy: String? = null): GatewayRoutingMode {
-        val current = ensureCurrentPeriod(_state.value)
-        if (!current.hasKey || !current.hasActiveKey || current.isDailyQuotaExceeded) {
-            return GatewayRoutingMode.OFF
-        }
-        return when (TargetGatewayPolicy.fromKey(profilePolicy)) {
-            TargetGatewayPolicy.OFF -> GatewayRoutingMode.OFF
-            TargetGatewayPolicy.FALLBACK -> GatewayRoutingMode.FALLBACK
-            TargetGatewayPolicy.PRIORITY -> GatewayRoutingMode.PRIORITY
-            TargetGatewayPolicy.GLOBAL -> current.mode
-        }
-    }
+    fun isExplicitlyDisabled(profilePolicy: String? = null): Boolean =
+        isExplicitlyDisabledForState(ensureCurrentPeriod(_state.value), profilePolicy)
+
+    fun resolveEffectiveMode(profilePolicy: String? = null): GatewayRoutingMode =
+        resolveEffectiveModeForState(ensureCurrentPeriod(_state.value), profilePolicy)
 
     fun isOperational(feature: GatewayFeature? = null, profilePolicy: String? = null): Boolean {
         val current = ensureCurrentPeriod(_state.value)
@@ -280,19 +273,8 @@ class RelayGatewayManager(context: Context) {
         return effectiveMode == GatewayRoutingMode.FALLBACK
     }
 
-    fun explainDecision(feature: GatewayFeature, profilePolicy: String? = null): String {
-        val current = ensureCurrentPeriod(_state.value)
-        if (!current.hasKey) return "no_api_key"
-        if (current.isDailyQuotaExceeded) return "daily_cap(${current.todayUsed}/${current.dailyLimit})"
-        if (!current.hasActiveKey) {
-            return "no_active_keys(total=${current.keys.size},exhausted=${current.exhaustedKeyCount},invalid=${current.invalidKeyCount},paused=${current.pausedKeyCount})"
-        }
-        val policy = TargetGatewayPolicy.fromKey(profilePolicy)
-        val effectiveMode = resolveEffectiveMode(profilePolicy)
-        if (effectiveMode == GatewayRoutingMode.OFF) return "mode_off(global=${current.mode.key},profile=${policy.key})"
-        if (!current.features.isEnabled(feature)) return "feature_disabled(${feature.name})"
-        return "allowed(mode=${effectiveMode.key},profile=${policy.key},keys=${current.activeKeyCount}/${current.keys.size},used=${current.todayUsed}d/${current.monthlyUsed}m)"
-    }
+    fun explainDecision(feature: GatewayFeature, profilePolicy: String? = null): String =
+        explainDecisionForState(ensureCurrentPeriod(_state.value), feature, profilePolicy)
 
     /**
      * Backward-compatible accessor returning the first active key (or first key if none active).
@@ -1018,6 +1000,56 @@ class RelayGatewayManager(context: Context) {
     companion object {
         const val DEFAULT_BASE_URL = "https://scraperapi.to/scrape/instagram-scraper"
         const val MAX_KEYS = 10
+
+        fun isExplicitlyDisabledForState(
+            state: RelayGatewayState,
+            profilePolicy: String? = null
+        ): Boolean {
+            val policy = TargetGatewayPolicy.fromKey(profilePolicy)
+            return policy == TargetGatewayPolicy.OFF ||
+                (policy == TargetGatewayPolicy.GLOBAL && state.mode == GatewayRoutingMode.OFF)
+        }
+
+        fun resolveEffectiveModeForState(
+            state: RelayGatewayState,
+            profilePolicy: String? = null
+        ): GatewayRoutingMode {
+            if (isExplicitlyDisabledForState(state, profilePolicy)) {
+                return GatewayRoutingMode.OFF
+            }
+            if (!state.hasKey || !state.hasActiveKey || state.isDailyQuotaExceeded) {
+                return GatewayRoutingMode.OFF
+            }
+            return when (TargetGatewayPolicy.fromKey(profilePolicy)) {
+                TargetGatewayPolicy.OFF -> GatewayRoutingMode.OFF
+                TargetGatewayPolicy.FALLBACK -> GatewayRoutingMode.FALLBACK
+                TargetGatewayPolicy.PRIORITY -> GatewayRoutingMode.PRIORITY
+                TargetGatewayPolicy.GLOBAL -> state.mode
+            }
+        }
+
+        fun explainDecisionForState(
+            state: RelayGatewayState,
+            feature: GatewayFeature,
+            profilePolicy: String? = null
+        ): String {
+            val policy = TargetGatewayPolicy.fromKey(profilePolicy)
+            if (policy == TargetGatewayPolicy.OFF) {
+                return "off(profile=OFF)"
+            }
+            if (policy == TargetGatewayPolicy.GLOBAL && state.mode == GatewayRoutingMode.OFF) {
+                return "off"
+            }
+            if (!state.hasKey) return "no_api_key"
+            if (state.isDailyQuotaExceeded) return "daily_cap(${state.todayUsed}/${state.dailyLimit})"
+            if (!state.hasActiveKey) {
+                return "no_active_keys(total=${state.keys.size},exhausted=${state.exhaustedKeyCount},invalid=${state.invalidKeyCount},paused=${state.pausedKeyCount})"
+            }
+            val effectiveMode = resolveEffectiveModeForState(state, profilePolicy)
+            if (effectiveMode == GatewayRoutingMode.OFF) return "off"
+            if (!state.features.isEnabled(feature)) return "feature_disabled(${feature.name})"
+            return "allowed(mode=${effectiveMode.key},profile=${policy.key},keys=${state.activeKeyCount}/${state.keys.size},used=${state.todayUsed}d/${state.monthlyUsed}m)"
+        }
 
         private const val PREFS_NAME = "instalogger_relay_gateway"
         private const val KEY_API_SECRET = "relay_key_enc"
