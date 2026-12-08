@@ -423,6 +423,13 @@ impl Scheduler {
         )
     }
 
+    pub fn clear_target_backoff(&self, target_id: &str) {
+        if let Ok(mut streaks) = self.repost_miss_streaks.lock() {
+            let prefix = format!("{}:", target_id);
+            streaks.retain(|k, _| !k.starts_with(&prefix) && k != target_id);
+        }
+    }
+
     fn is_gateway_operational_for(&self, target_policy: &str, feature: &str) -> bool {
         let norm_policy = target_policy.trim().to_ascii_lowercase();
         let global_mode = self

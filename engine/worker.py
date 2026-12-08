@@ -97,7 +97,8 @@ def compute_avatar_dhash(img_bytes: bytes) -> Optional[str]:
         from PIL import Image
         with Image.open(io.BytesIO(img_bytes)) as img:
             gray = img.convert("L").resize((9, 8), Image.Resampling.LANCZOS)
-            pixels = list(gray.getdata())
+            get_flat = getattr(gray, "get_flattened_data", None)
+            pixels = list(get_flat()) if callable(get_flat) else list(gray.getdata())
         bits = 0
         for row in range(8):
             offset = row * 9

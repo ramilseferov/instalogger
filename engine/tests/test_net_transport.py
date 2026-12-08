@@ -131,6 +131,10 @@ class TestNetTransport(unittest.TestCase):
             self.assertEqual(sess.proxies.get("https"), "socks5h://usr:pw@198.51.100.5:1080")
             self.assertIn("127.0.0.1", sess.proxies.get("no_proxy", ""))
             self.assertEqual(len(sess.hooks["response"]), 1)
+            # Re-applying shield on a reused Session must replace rather than accumulate hooks
+            net_transport.apply_shield_to_session(sess, "instagram_api")
+            net_transport.apply_shield_to_session(sess, "instagram_api")
+            self.assertEqual(len(sess.hooks["response"]), 1)
 
 
 if __name__ == "__main__":

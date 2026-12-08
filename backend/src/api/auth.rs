@@ -222,12 +222,12 @@ pub async fn require_session(
     let resp_headers = response.headers_mut();
     resp_headers.insert(
         header::CACHE_CONTROL,
-        "private, no-store, no-cache, must-revalidate".parse().unwrap(),
+        header::HeaderValue::from_static("private, no-store, no-cache, must-revalidate"),
     );
-    resp_headers.insert(header::PRAGMA, "no-cache".parse().unwrap());
+    resp_headers.insert(header::PRAGMA, header::HeaderValue::from_static("no-cache"));
     resp_headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
-        "nosniff".parse().unwrap(),
+        header::HeaderValue::from_static("nosniff"),
     );
     response
 }

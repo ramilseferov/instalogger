@@ -48,7 +48,7 @@ pub async fn health_check() -> impl IntoResponse {
 }
 
 pub fn create_router(db: Database, scheduler: Arc<Scheduler>) -> Router {
-    let network_shield = Arc::new(NetworkShieldService::new(db.clone()));
+    let network_shield = NetworkShieldService::new(db.clone());
     create_router_with_shield(db, scheduler, network_shield)
 }
 
@@ -182,10 +182,10 @@ pub fn create_router_with_shield(
 
     let cors = CorsLayer::new()
         .allow_origin([
-            "http://localhost:3000".parse::<HeaderValue>().unwrap(),
-            "http://127.0.0.1:3000".parse::<HeaderValue>().unwrap(),
-            "http://localhost:5173".parse::<HeaderValue>().unwrap(),
-            "http://127.0.0.1:5173".parse::<HeaderValue>().unwrap(),
+            HeaderValue::from_static("http://localhost:3000"),
+            HeaderValue::from_static("http://127.0.0.1:3000"),
+            HeaderValue::from_static("http://localhost:5173"),
+            HeaderValue::from_static("http://127.0.0.1:5173"),
         ])
         .allow_methods([
             Method::GET,

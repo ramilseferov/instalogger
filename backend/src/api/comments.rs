@@ -67,6 +67,41 @@ fn batch_jobs() -> &'static Mutex<HashMap<String, BatchJobEntry>> {
     JOBS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+#[derive(Deserialize)]
+pub struct ListTargetCommentsQuery {
+    pub limit: Option<usize>,
+}
+
+pub async fn list_target_comments(
+    State(state): State<Arc<AppState>>,
+    Path(target_id): Path<String>,
+    Query(q): Query<ListTargetCommentsQuery>,
+) -> impl IntoResponse {
+    match state.db.list_target_comments(&target_id) {
+        Ok(mut comments) => {
+            let total = comments.len();
+            if let Some(lim) = q.limit {
+                if lim > 0 && comments.len() > lim {
+                    comments.truncate(lim);
+                }
+            }
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "status": "ok",
+                    "comments": comments,
+                    "count": comments.len(),
+                    "total": total
+                })),
+            )
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "status": "error", "message": e.to_string() })),
+        ),
+    }
+}
+
 pub async fn list_post_comments(
     State(state): State<Arc<AppState>>,
     Path((_target_id, shortcode)): Path<(String, String)>,

@@ -9,7 +9,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -478,6 +478,13 @@ fn probe_tcp(host: &str, port: u16, timeout: Duration) -> bool {
     if let Ok(addr) = addr_str.parse::<SocketAddr>() {
         return TcpStream::connect_timeout(&addr, timeout).is_ok();
     }
+    if let Ok(addrs) = addr_str.to_socket_addrs() {
+        for addr in addrs {
+            if TcpStream::connect_timeout(&addr, timeout).is_ok() {
+                return true;
+            }
+        }
+    }
     false
 }
 
@@ -530,6 +537,10 @@ pub struct NetworkShieldService {
 }
 
 impl NetworkShieldService {
+    fn lock_inner(&self) -> std::sync::MutexGuard<'_, RuntimeInner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn new(db: Database) -> Arc<Self> {
         let config = db
             .get_setting(SHIELD_CONFIG_KEY)
@@ -654,22 +665,13 @@ impl NetworkShieldService {
             .or_else(|| available.into_iter().next())
     }
 
-    pub fn effective_route_uri(&self, category: &str) -> Result<Option<String>> {
+    fn resolve_active_route_uri_unscoped(&self) -> Result<Option<String>> {
         let (cfg, tor) = {
-            let g = self.inner.lock().map_err(|_| anyhow!("Lock poisoned"))?;
+            let g = self.lock_inner();
             (g.config.clone(), g.tor_status.clone())
         };
 
         if cfg.mode == "direct" {
-            return Ok(None);
-        }
-        let applies = match category {
-            "instagram_api" => cfg.routing_scope.instagram_api,
-            "media_downloads" => cfg.routing_scope.media_downloads,
-            "gateway_and_updates" => cfg.routing_scope.gateway_and_updates,
-            _ => true,
-        };
-        if !applies {
             return Ok(None);
         }
 
@@ -699,12 +701,28 @@ impl NetworkShieldService {
         }
     }
 
+    pub fn effective_route_uri(&self, category: &str) -> Result<Option<String>> {
+        let cfg = self.lock_inner().config.clone();
+
+        if cfg.mode == "direct" {
+            return Ok(None);
+        }
+        let applies = match category {
+            "instagram_api" => cfg.routing_scope.instagram_api,
+            "media_downloads" => cfg.routing_scope.media_downloads,
+            "gateway_and_updates" => cfg.routing_scope.gateway_and_updates,
+            _ => true,
+        };
+        if !applies {
+            return Ok(None);
+        }
+
+        self.resolve_active_route_uri_unscoped()
+    }
+
     pub fn python_env_vars(&self) -> HashMap<String, String> {
         let mut env = HashMap::new();
-        let cfg = match self.inner.lock() {
-            Ok(g) => g.config.clone(),
-            Err(_) => return env,
-        };
+        let cfg = self.lock_inner().config.clone();
 
         env.insert("INSTALOGGER_PROXY_MODE".into(), cfg.mode.clone());
         env.insert(
@@ -728,7 +746,16 @@ impl NetworkShieldService {
             if cfg.routing_scope.gateway_and_updates { "1" } else { "0" }.into(),
         );
 
-        match self.effective_route_uri("instagram_api") {
+        let any_scope_routed = cfg.routing_scope.instagram_api
+            || cfg.routing_scope.media_downloads
+            || cfg.routing_scope.gateway_and_updates;
+
+        if cfg.mode == "direct" || !any_scope_routed {
+            env.insert("INSTALOGGER_PROXY_URL".into(), String::new());
+            return env;
+        }
+
+        match self.resolve_active_route_uri_unscoped() {
             Ok(Some(uri)) => {
                 env.insert("INSTALOGGER_PROXY_URL".into(), uri);
             }
@@ -751,7 +778,7 @@ impl NetworkShieldService {
             .count();
 
         let (cfg, tor, active_proxy_id, exit_ip, exit_country, latency_ms, total_rotations) = {
-            let g = self.inner.lock().unwrap();
+            let g = self.lock_inner();
             (
                 g.config.clone(),
                 g.tor_status.clone(),
@@ -838,7 +865,23 @@ impl NetworkShieldService {
         if !matches!(new_cfg.tor_bridge_mode.as_str(), "none" | "snowflake" | "obfs4") {
             new_cfg.tor_bridge_mode = "none".to_string();
         }
-        new_cfg.custom_bridge_lines.retain(|l| is_valid_bridge_line(l));
+        let mut dedup_bridges = Vec::new();
+        for raw in new_cfg.custom_bridge_lines.drain(..) {
+            if !is_valid_bridge_line(&raw) {
+                continue;
+            }
+            let clean = raw
+                .trim()
+                .strip_prefix("Bridge ")
+                .or_else(|| raw.trim().strip_prefix("bridge "))
+                .unwrap_or(raw.trim())
+                .trim()
+                .to_string();
+            if !dedup_bridges.contains(&clean) {
+                dedup_bridges.push(clean);
+            }
+        }
+        new_cfg.custom_bridge_lines = dedup_bridges;
 
         let serialized = serde_json::to_string(&new_cfg)?;
         self.db.set_setting(SHIELD_CONFIG_KEY, &serialized)?;
@@ -1028,6 +1071,33 @@ impl NetworkShieldService {
                         svc.emit_ws_status();
                     }
                 }
+                // Detect unexpected Tor termination (ignore deliberate stop_tor())
+                let transitioned_to_error = {
+                    let mut g = svc.lock_inner();
+                    let still_same_instance = g.tor_status.socks_port == socks_port
+                        && g.tor_status.control_port == control_port
+                        && g.tor_status.state != "stopped";
+                    if still_same_instance {
+                        g.tor_handle = None;
+                        g.tor_status = TorStatusDto {
+                            state: "error".into(),
+                            bootstrap_percent: 0,
+                            summary: "Tor process exited unexpectedly".into(),
+                            socks_host: "127.0.0.1".into(),
+                            socks_port: 0,
+                            control_port: 0,
+                            active_bridge_mode: bridge_mode,
+                            error_message: Some("Isolated Tor daemon terminated unexpectedly".into()),
+                        };
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if transitioned_to_error {
+                    warn!("Isolated Tor process on port {} exited unexpectedly", socks_port);
+                    svc.emit_ws_status();
+                }
             });
         }
 
@@ -1196,10 +1266,7 @@ impl NetworkShieldService {
     }
 
     pub async fn rotate_ip(self: &Arc<Self>) -> RouteProbeResult {
-        let mode = {
-            let g = self.inner.lock().unwrap();
-            g.config.mode.clone()
-        };
+        let mode = self.lock_inner().config.mode.clone();
 
         if mode == "proxy" || mode == "smart" {
             let rotated = self.advance_next_proxy();

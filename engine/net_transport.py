@@ -164,6 +164,7 @@ def _make_rate_limit_hook(source: str):
             pass
         return resp
 
+    setattr(_hook, "_instalogger_shield_hook", True)
     return _hook
 
 
@@ -186,11 +187,14 @@ def apply_shield_to_session(
     else:
         session.proxies = {}
 
+    new_hook = _make_rate_limit_hook(source_tag)
     hooks = session.hooks.get("response")
     if isinstance(hooks, list):
-        hooks.append(_make_rate_limit_hook(source_tag))
+        kept = [h for h in hooks if not getattr(h, "_instalogger_shield_hook", False)]
+        kept.append(new_hook)
+        session.hooks["response"] = kept
     else:
-        session.hooks["response"] = [_make_rate_limit_hook(source_tag)]
+        session.hooks["response"] = [new_hook]
     return session
 
 

@@ -62,18 +62,7 @@ async fn main() -> Result<()> {
         }
     }
 
-    let network_shield = Arc::new(NetworkShieldService::new(db.clone()));
-    {
-        let shield_boot = network_shield.clone();
-        let st = shield_boot.status();
-        if st.config.mode == "tor"
-            || (st.config.mode == "smart" && st.healthy_proxy_count == 0)
-        {
-            tokio::spawn(async move {
-                let _ = shield_boot.start_tor().await;
-            });
-        }
-    }
+    let network_shield = NetworkShieldService::new(db.clone());
 
     let notify = Arc::new(Notifier::new(db.clone()));
     let worker_script = PathBuf::from("engine/worker.py");

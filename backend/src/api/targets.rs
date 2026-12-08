@@ -497,6 +497,8 @@ pub async fn check_target_now(
         }
     };
 
+    state.scheduler.clear_target_backoff(&target.id);
+
     match state.scheduler.check_target(&target).await {
         Ok(_) => {
             crate::api::dev_logs::push_dev_log("I", "Inspector", &format!("Checked @{} successfully", target.username));
