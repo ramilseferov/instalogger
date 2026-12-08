@@ -122,7 +122,7 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
                     .wrap(Wrap { trim: true });
                     f.render_widget(empty_chart, ov_chunks[1]);
                 } else {
-                    let f_pts: Vec<(f64, f64)> = if pts.len() == 1 {
+                    let raw_f_pts: Vec<(f64, f64)> = if pts.len() == 1 {
                         vec![
                             (0.0, pts[0].followers_count as f64),
                             (1.0, pts[0].followers_count as f64),
@@ -133,7 +133,7 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
                             .map(|(i, p)| (i as f64, p.followers_count as f64))
                             .collect()
                     };
-                    let g_pts: Vec<(f64, f64)> = if pts.len() == 1 {
+                    let raw_g_pts: Vec<(f64, f64)> = if pts.len() == 1 {
                         vec![
                             (0.0, pts[0].following_count as f64),
                             (1.0, pts[0].following_count as f64),
@@ -148,30 +148,104 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
                     let include_f = mode_idx == 0 || mode_idx == 1;
                     let include_g = (mode_idx == 0 || mode_idx == 2)
                         && pts.iter().any(|p| p.following_count > 0);
+                    let dual_normalized = include_f && include_g;
 
-                    let mut y_min = f64::MAX;
-                    let mut y_max = f64::MIN;
-                    if include_f {
-                        for &(_, y) in &f_pts {
-                            y_min = y_min.min(y);
-                            y_max = y_max.max(y);
+                    let series_bounds = |s: &[(f64, f64)]| -> (f64, f64) {
+                        let mut mn = f64::MAX;
+                        let mut mx = f64::MIN;
+                        for &(_, y) in s {
+                            mn = mn.min(y);
+                            mx = mx.max(y);
                         }
-                    }
-                    if include_g {
-                        for &(_, y) in &g_pts {
-                            y_min = y_min.min(y);
-                            y_max = y_max.max(y);
+                        if mn == f64::MAX {
+                            (0.0, 0.0)
+                        } else {
+                            (mn, mx)
                         }
-                    }
-                    if y_min == f64::MAX {
-                        y_min = 0.0;
-                        y_max = 10.0;
-                    }
-                    let span = (y_max - y_min).max(1.0);
-                    let pad = (span * 0.12).max(1.0);
-                    let lo = (y_min - pad).max(0.0);
-                    let hi = (y_max + pad).max(lo + 2.0);
-                    let mid = (lo + hi) / 2.0;
+                    };
+                    let normalize_series = |s: &[(f64, f64)], mn: f64, mx: f64| -> Vec<(f64, f64)> {
+                        let span = mx - mn;
+                        s.iter()
+                            .map(|&(x, y)| {
+                                let ny = if span.abs() < f64::EPSILON {
+                                    50.0
+                                } else {
+                                    10.0 + ((y - mn) / span) * 80.0
+                                };
+                                (x, ny)
+                            })
+                            .collect()
+                    };
+
+                    let (f_min, f_max) = series_bounds(&raw_f_pts);
+                    let (g_min, g_max) = series_bounds(&raw_g_pts);
+
+                    let f_pts: Vec<(f64, f64)> = if dual_normalized {
+                        normalize_series(&raw_f_pts, f_min, f_max)
+                    } else {
+                        raw_f_pts
+                    };
+                    let g_pts: Vec<(f64, f64)> = if dual_normalized {
+                        normalize_series(&raw_g_pts, g_min, g_max)
+                    } else {
+                        raw_g_pts
+                    };
+
+                    let fmt_exact_num = |n: i64| -> String {
+                        let sign = if n < 0 { "-" } else { "" };
+                        let s = n.abs().to_string();
+                        let mut out = String::with_capacity(s.len() + s.len() / 3);
+                        for (idx, ch) in s.chars().rev().enumerate() {
+                            if idx > 0 && idx % 3 == 0 {
+                                out.push(',');
+                            }
+                            out.push(ch);
+                        }
+                        format!("{}{}", sign, out.chars().rev().collect::<String>())
+                    };
+
+                    let (lo, hi, y_labels) = if dual_normalized {
+                        (
+                            0.0,
+                            100.0,
+                            vec![Span::raw("min"), Span::raw("mid"), Span::raw("max")],
+                        )
+                    } else {
+                        let (mut y_min, mut y_max) = if include_f {
+                            (f_min, f_max)
+                        } else if include_g {
+                            (g_min, g_max)
+                        } else {
+                            (0.0, 10.0)
+                        };
+                        if y_min == f64::MAX {
+                            y_min = 0.0;
+                            y_max = 10.0;
+                        }
+                        let span = (y_max - y_min).max(2.0);
+                        let pad = (span * 0.12).max(1.0);
+                        let lo_v = (y_min - pad).max(0.0);
+                        let hi_v = (y_max + pad).max(lo_v + 2.0);
+                        let mid_v = (lo_v + hi_v) / 2.0;
+                        let use_exact = (hi_v - lo_v) < 50_000.0;
+                        let fmt_tick = |v: f64| -> String {
+                            let iv = v.round() as i64;
+                            if use_exact {
+                                fmt_exact_num(iv)
+                            } else {
+                                format_count(iv)
+                            }
+                        };
+                        (
+                            lo_v,
+                            hi_v,
+                            vec![
+                                Span::raw(fmt_tick(lo_v)),
+                                Span::raw(fmt_tick(mid_v)),
+                                Span::raw(fmt_tick(hi_v)),
+                            ],
+                        )
+                    };
 
                     let f_first = pts.first().map(|p| p.followers_count).unwrap_or(0);
                     let f_last = pts.last().map(|p| p.followers_count).unwrap_or(0);
@@ -190,9 +264,21 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
                     };
                     let mut datasets = Vec::new();
                     if include_f {
+                        let f_name = if dual_normalized {
+                            format!(
+                                "{} {}..{} ({}{})",
+                                tr(l, Key::LblFollowers),
+                                fmt_exact_num(f_min.round() as i64),
+                                fmt_exact_num(f_max.round() as i64),
+                                f_sign,
+                                f_delta
+                            )
+                        } else {
+                            format!("{} ({}{})", tr(l, Key::LblFollowers), f_sign, f_delta)
+                        };
                         datasets.push(
                             Dataset::default()
-                                .name(format!("{} ({}{})", tr(l, Key::LblFollowers), f_sign, f_delta))
+                                .name(f_name)
                                 .marker(marker)
                                 .graph_type(GraphType::Line)
                                 .style(Style::default().fg(app.palette.success))
@@ -200,9 +286,21 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
                         );
                     }
                     if include_g {
+                        let g_name = if dual_normalized {
+                            format!(
+                                "{} {}..{} ({}{})",
+                                tr(l, Key::LblFollowing),
+                                fmt_exact_num(g_min.round() as i64),
+                                fmt_exact_num(g_max.round() as i64),
+                                g_sign,
+                                g_delta
+                            )
+                        } else {
+                            format!("{} ({}{})", tr(l, Key::LblFollowing), g_sign, g_delta)
+                        };
                         datasets.push(
                             Dataset::default()
-                                .name(format!("{} ({}{})", tr(l, Key::LblFollowing), g_sign, g_delta))
+                                .name(g_name)
                                 .marker(marker)
                                 .graph_type(GraphType::Line)
                                 .style(Style::default().fg(app.palette.accent))
@@ -225,10 +323,11 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
                     let x_max = (f_pts.len().saturating_sub(1).max(1)) as f64;
 
                     let chart_title = format!(
-                        " {} ({}) · {} · {} {}{} · {} {}{} · {} pts ",
+                        " {} ({}) · {}{} · {} {}{} · {} {}{} · {} pts ",
                         tr(l, Key::LblGrowthChart),
                         ranges[app.detail_range_idx.min(3)],
                         mode_labels[mode_idx],
+                        if dual_normalized { " (scaled)" } else { "" },
                         tr(l, Key::LblFollowers),
                         f_sign,
                         f_delta,
@@ -261,11 +360,7 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
                             Axis::default()
                                 .style(app.palette.style_muted())
                                 .bounds([lo, hi])
-                                .labels(vec![
-                                    Span::raw(format_count(lo.round() as i64)),
-                                    Span::raw(format_count(mid.round() as i64)),
-                                    Span::raw(format_count(hi.round() as i64)),
-                                ]),
+                                .labels(y_labels),
                         );
                     f.render_widget(chart, ov_chunks[1]);
                 }

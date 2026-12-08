@@ -241,6 +241,19 @@ pub enum InputAction {
         shortcode: Option<String>,
     },
     ExportLogsPath,
+    EditExportDir,
+}
+
+impl InputAction {
+    pub fn is_export_action(&self) -> bool {
+        matches!(
+            self,
+            Self::ExportBackupPath { .. }
+                | Self::ExportZipPath { .. }
+                | Self::ExportCommentsPath { .. }
+                | Self::ExportLogsPath
+        )
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -891,13 +891,28 @@ impl App {
                     };
                     match res {
                         Ok(st) => {
+                            let tor_err = if !tor_running && st.tor.state == "error" {
+                                Some(
+                                    st.tor
+                                        .error_message
+                                        .clone()
+                                        .filter(|s| !s.trim().is_empty())
+                                        .unwrap_or_else(|| st.tor.summary.clone()),
+                                )
+                            } else {
+                                None
+                            };
                             let _ = tx.send(BgResult::Shield(st)).await;
-                            let _ = tx
-                                .send(BgResult::Toast(
-                                    ToastKind::Ok,
-                                    if tor_running { "Tor stopped" } else { "Tor start requested" }.into(),
-                                ))
-                                .await;
+                            if let Some(err_msg) = tor_err {
+                                let _ = tx.send(BgResult::Toast(ToastKind::Err, err_msg)).await;
+                            } else {
+                                let _ = tx
+                                    .send(BgResult::Toast(
+                                        ToastKind::Ok,
+                                        if tor_running { "Tor stopped" } else { "Tor start requested" }.into(),
+                                    ))
+                                    .await;
+                            }
                         }
                         Err(e) => {
                             let _ = tx.send(BgResult::Toast(ToastKind::Err, e.to_string())).await;
@@ -1083,21 +1098,15 @@ impl App {
             }
             KeyCode::Char('z') => {
                 if let Some(t) = self.storage.targets.get(self.storage_selected).cloned() {
-                    let default_file = self
-                        .cfg
-                        .default_export_path(&format!("instalogger_{}.zip", t.username))
-                        .to_string_lossy()
-                        .to_string();
-                    self.modal = Some(Modal::Input {
-                        title: format!("Export ZIP · @{}", t.username),
-                        hint: "Destination ZIP file path".into(),
-                        value: default_file,
-                        masked: false,
-                        action: InputAction::ExportZipPath {
+                    let fname = format!("instalogger_{}.zip", t.username);
+                    self.prompt_or_run_export(
+                        format!("Export ZIP · @{}", t.username),
+                        &fname,
+                        InputAction::ExportZipPath {
                             target_id: t.target_id,
                             username: t.username,
                         },
-                    });
+                    );
                 }
             }
             KeyCode::Char('l') => {
@@ -1155,46 +1164,40 @@ impl App {
                 let stamp = chrono::Utc::now().format("%Y%m%d-%H%M");
                 match self.backup_cursor {
                     0 => {
-                        let def = self.cfg.default_export_path(&format!("instalogger-backup-{}.json", stamp));
-                        self.modal = Some(Modal::Input {
-                            title: "Export Full Backup (JSON)".into(),
-                            hint: "Destination path".into(),
-                            value: def.to_string_lossy().to_string(),
-                            masked: false,
-                            action: InputAction::ExportBackupPath {
+                        let fname = format!("instalogger-backup-{}.json", stamp);
+                        self.prompt_or_run_export(
+                            "Export Full Backup (JSON)".into(),
+                            &fname,
+                            InputAction::ExportBackupPath {
                                 format: "json".into(),
                                 scope: "full".into(),
                                 include_secrets: false,
                             },
-                        });
+                        );
                     }
                     1 => {
-                        let def = self.cfg.default_export_path(&format!("instalogger-targets-{}.json", stamp));
-                        self.modal = Some(Modal::Input {
-                            title: "Export Profiles Only (JSON)".into(),
-                            hint: "Destination path".into(),
-                            value: def.to_string_lossy().to_string(),
-                            masked: false,
-                            action: InputAction::ExportBackupPath {
+                        let fname = format!("instalogger-targets-{}.json", stamp);
+                        self.prompt_or_run_export(
+                            "Export Profiles Only (JSON)".into(),
+                            &fname,
+                            InputAction::ExportBackupPath {
                                 format: "json".into(),
                                 scope: "targets".into(),
                                 include_secrets: false,
                             },
-                        });
+                        );
                     }
                     2 => {
-                        let def = self.cfg.default_export_path(&format!("instalogger-targets-{}.csv", stamp));
-                        self.modal = Some(Modal::Input {
-                            title: "Export Profiles (CSV)".into(),
-                            hint: "Destination path".into(),
-                            value: def.to_string_lossy().to_string(),
-                            masked: false,
-                            action: InputAction::ExportBackupPath {
+                        let fname = format!("instalogger-targets-{}.csv", stamp);
+                        self.prompt_or_run_export(
+                            "Export Profiles (CSV)".into(),
+                            &fname,
+                            InputAction::ExportBackupPath {
                                 format: "csv".into(),
                                 scope: "targets".into(),
                                 include_secrets: false,
                             },
-                        });
+                        );
                     }
                     3 => {
                         self.modal = Some(Modal::Input {
@@ -1239,7 +1242,7 @@ impl App {
         match self.system_tab {
             SystemTab::Settings => match key.code {
                 KeyCode::Down | KeyCode::Char('j') => {
-                    self.settings_selected = (self.settings_selected + 1).min(21);
+                    self.settings_selected = (self.settings_selected + 1).min(23);
                 }
                 KeyCode::Up | KeyCode::Char('k') => {
                     self.settings_selected = self.settings_selected.saturating_sub(1);
@@ -1297,13 +1300,11 @@ impl App {
                         }
                     }
                     KeyCode::Char('e') => {
-                        self.modal = Some(Modal::Input {
-                            title: "Export Logs".into(),
-                            hint: "Output file path (.txt or .json)".into(),
-                            value: "instalogger_logs.txt".into(),
-                            masked: false,
-                            action: InputAction::ExportLogsPath,
-                        });
+                        self.prompt_or_run_export(
+                            "Export Logs (.txt or .json)".into(),
+                            "instalogger_logs.txt",
+                            InputAction::ExportLogsPath,
+                        );
                     }
                     KeyCode::Char('f') => {
                         self.logs_follow = !self.logs_follow;
@@ -1527,12 +1528,34 @@ impl App {
                     format!("{}: {}", tr(self.lang, Key::SetLanguage), self.lang.code().to_uppercase()),
                 );
             }
-            _ => {
+            21 => {
                 self.cfg.theme = self.cfg.theme.next();
                 self.caps.polarity = self.cfg.theme;
                 self.palette = self.caps.palette();
                 let _ = self.cfg.save();
                 self.toast(ToastKind::Ok, format!("{}: {}", tr(self.lang, Key::SetTheme), self.cfg.theme.as_str()));
+            }
+            22 => {
+                self.modal = Some(Modal::Input {
+                    title: tr(self.lang, Key::SetExportDir).into(),
+                    hint: "Default folder for exports (e.g. /sdcard/Download, empty = current dir)".into(),
+                    value: self.cfg.default_export_dir.clone(),
+                    masked: false,
+                    action: InputAction::EditExportDir,
+                });
+            }
+            _ => {
+                self.cfg.ask_export_path = !self.cfg.ask_export_path;
+                let _ = self.cfg.save();
+                let st_lbl = if self.cfg.ask_export_path {
+                    tr(self.lang, Key::Enabled)
+                } else {
+                    tr(self.lang, Key::Disabled)
+                };
+                self.toast(
+                    ToastKind::Ok,
+                    format!("{}: {}", tr(self.lang, Key::SetAskExportPath), st_lbl),
+                );
             }
         }
     }

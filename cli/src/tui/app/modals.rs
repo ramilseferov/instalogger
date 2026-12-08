@@ -1,4 +1,4 @@
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::json;
 
 use crate::api::dto::*;
@@ -11,6 +11,30 @@ use super::{
 };
 
 impl App {
+    pub(super) fn prompt_or_run_export(
+        &mut self,
+        title: String,
+        filename: &str,
+        action: InputAction,
+    ) {
+        let default_path = self
+            .cfg
+            .default_export_path(filename)
+            .to_string_lossy()
+            .to_string();
+        if !self.cfg.ask_export_path {
+            self.exec_input(action, default_path);
+            return;
+        }
+        self.modal = Some(Modal::Input {
+            title,
+            hint: "Destination path  ·  [Enter] Export  ·  [Ctrl+D] Save folder & don't ask again".into(),
+            value: default_path,
+            masked: false,
+            action,
+        });
+    }
+
     pub(super) async fn handle_modal_key(&mut self, key: KeyEvent) {
         let Some(modal) = self.modal.take() else {
             return;
@@ -241,41 +265,57 @@ impl App {
                 mut value,
                 masked,
                 action,
-            } => match key.code {
-                KeyCode::Esc => {}
-                KeyCode::Backspace => {
-                    value.pop();
-                    self.modal = Some(Modal::Input {
-                        title,
-                        hint,
-                        value,
-                        masked,
-                        action,
-                    });
-                }
-                KeyCode::Char(c) => {
-                    value.push(c);
-                    self.modal = Some(Modal::Input {
-                        title,
-                        hint,
-                        value,
-                        masked,
-                        action,
-                    });
-                }
-                KeyCode::Enter => {
+            } => {
+                if key.code == KeyCode::Char('d')
+                    && key.modifiers.contains(KeyModifiers::CONTROL)
+                    && action.is_export_action()
+                {
+                    self.cfg.remember_export_dir(&value);
+                    self.cfg.ask_export_path = false;
+                    let _ = self.cfg.save();
+                    self.toast(
+                        ToastKind::Info,
+                        "Export folder saved (don't ask again ON — change in System → Settings)",
+                    );
                     self.exec_input(action, value);
+                    return;
                 }
-                _ => {
-                    self.modal = Some(Modal::Input {
-                        title,
-                        hint,
-                        value,
-                        masked,
-                        action,
-                    });
+                match key.code {
+                    KeyCode::Esc => {}
+                    KeyCode::Backspace => {
+                        value.pop();
+                        self.modal = Some(Modal::Input {
+                            title,
+                            hint,
+                            value,
+                            masked,
+                            action,
+                        });
+                    }
+                    KeyCode::Char(c) => {
+                        value.push(c);
+                        self.modal = Some(Modal::Input {
+                            title,
+                            hint,
+                            value,
+                            masked,
+                            action,
+                        });
+                    }
+                    KeyCode::Enter => {
+                        self.exec_input(action, value);
+                    }
+                    _ => {
+                        self.modal = Some(Modal::Input {
+                            title,
+                            hint,
+                            value,
+                            masked,
+                            action,
+                        });
+                    }
                 }
-            },
+            }
         }
     }
 
@@ -399,9 +439,18 @@ impl App {
             ConfirmAction::CleanupStorage { scope, target_id } => {
                 tokio::spawn(async move {
                     match api.cleanup_storage(&scope, target_id.as_deref()).await {
-                        Ok(_) => {
-                            let _ = tx.send(BgResult::Toast(ToastKind::Ok, format!("Cleaned {}", scope))).await;
+                        Ok(v) => {
+                            let freed = v.get("freed_bytes").and_then(|x| x.as_u64()).unwrap_or(0);
+                            let msg = if freed > 0 {
+                                format!("Cleaned {} ({} freed)", scope, crate::output::format_bytes(freed))
+                            } else {
+                                format!("Cleaned {}", scope)
+                            };
+                            let _ = tx.send(BgResult::Toast(ToastKind::Ok, msg)).await;
                             let _ = tx.send(BgResult::NeedRefresh(Workspace::Storage)).await;
+                            if scope == "logs" {
+                                let _ = tx.send(BgResult::NeedRefresh(Workspace::System)).await;
+                            }
                         }
                         Err(e) => {
                             let _ = tx.send(BgResult::Toast(ToastKind::Err, e.to_string())).await;
@@ -414,6 +463,7 @@ impl App {
                     if api.clear_dev_logs().await.is_ok() {
                         let _ = tx.send(BgResult::Toast(ToastKind::Ok, "Logs cleared".into())).await;
                         let _ = tx.send(BgResult::NeedRefresh(Workspace::System)).await;
+                        let _ = tx.send(BgResult::NeedRefresh(Workspace::Storage)).await;
                     }
                 });
             }
@@ -664,9 +714,16 @@ impl App {
                 include_secrets,
             } => {
                 if val.is_empty() { return; }
+                self.cfg.remember_export_dir(&val);
+                let _ = self.cfg.save();
                 let lang = self.lang.code().to_string();
                 let theme = self.cfg.theme.as_str().to_string();
                 tokio::spawn(async move {
+                    if let Some(parent) = std::path::Path::new(&val).parent() {
+                        if !parent.as_os_str().is_empty() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                    }
                     match api.export_backup(&format, &scope, include_secrets, &lang, &theme).await {
                         Ok(body) => match std::fs::write(&val, body) {
                             Ok(_) => {
@@ -724,9 +781,16 @@ impl App {
                 username,
             } => {
                 if val.is_empty() { return; }
+                self.cfg.remember_export_dir(&val);
+                let _ = self.cfg.save();
                 self.toast(ToastKind::Info, format!("Exporting @{} archive...", username));
                 tokio::spawn(async move {
                     let path = std::path::PathBuf::from(&val);
+                    if let Some(parent) = path.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                    }
                     match api.export_target_zip(&target_id, &path, |_, _| {}).await {
                         Ok(n) => {
                             let _ = tx
@@ -781,10 +845,34 @@ impl App {
                 if val.is_empty() { return; }
                 self.toast(ToastKind::Info, format!("Syncing comments for /p/{}...", val));
                 tokio::spawn(async move {
-                    let _ = api.sync_post_comments(&tid, &val, None).await;
+                    let sync_res = api.sync_post_comments(&tid, &val, None).await;
+                    let sync_err = match &sync_res {
+                        Ok(v) => v
+                            .get("error_message")
+                            .and_then(|m| m.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| s.to_string()),
+                        Err(e) => Some(e.to_string()),
+                    };
                     if let Ok(list) = api.list_post_comments(&tid, &val).await {
+                        let count = list.len();
                         let _ = tx.send(BgResult::CommentsLoaded(val, list)).await;
-                        let _ = tx.send(BgResult::Toast(ToastKind::Ok, "Comments synced".into())).await;
+                        if count == 0 {
+                            if let Some(msg) = sync_err {
+                                let _ = tx.send(BgResult::Toast(ToastKind::Warn, msg)).await;
+                            } else {
+                                let _ = tx.send(BgResult::Toast(ToastKind::Info, "0 comments found for this post".into())).await;
+                            }
+                        } else {
+                            let _ = tx
+                                .send(BgResult::Toast(
+                                    ToastKind::Ok,
+                                    format!("Synced {} comments", count),
+                                ))
+                                .await;
+                        }
+                    } else if let Some(msg) = sync_err {
+                        let _ = tx.send(BgResult::Toast(ToastKind::Err, msg)).await;
                     }
                 });
             }
@@ -812,6 +900,8 @@ impl App {
                 if val.is_empty() {
                     return;
                 }
+                self.cfg.remember_export_dir(&val);
+                let _ = self.cfg.save();
                 let lower = val.to_ascii_lowercase();
                 let fmt = if lower.ends_with(".csv") {
                     "csv"
@@ -829,6 +919,11 @@ impl App {
                     .cloned()
                     .collect();
                 tokio::spawn(async move {
+                    if let Some(parent) = std::path::Path::new(&val).parent() {
+                        if !parent.as_os_str().is_empty() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                    }
                     let payload = if let Some(ref sc) = shortcode {
                         api.export_post_comments(&target_id, sc, &fmt).await
                     } else {
@@ -853,6 +948,8 @@ impl App {
                 if val.is_empty() {
                     return;
                 }
+                self.cfg.remember_export_dir(&val);
+                let _ = self.cfg.save();
                 let fmt = if val.to_ascii_lowercase().ends_with(".json") {
                     "json"
                 } else {
@@ -871,6 +968,11 @@ impl App {
                     Some(self.logs_search.clone())
                 };
                 tokio::spawn(async move {
+                    if let Some(parent) = std::path::Path::new(&val).parent() {
+                        if !parent.as_os_str().is_empty() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                    }
                     match api
                         .export_dev_logs_filtered(fmt, lvl.as_deref(), None, q.as_deref(), cat.as_deref(), probs)
                         .await
@@ -888,6 +990,19 @@ impl App {
                         }
                     }
                 });
+            }
+            InputAction::EditExportDir => {
+                self.cfg.default_export_dir = val.trim().to_string();
+                let _ = self.cfg.save();
+                let lbl = if self.cfg.default_export_dir.is_empty() {
+                    "current directory".to_string()
+                } else {
+                    self.cfg.default_export_dir.clone()
+                };
+                self.toast(
+                    ToastKind::Ok,
+                    format!("{}: {}", tr(self.lang, Key::SetExportDir), lbl),
+                );
             }
         }
     }

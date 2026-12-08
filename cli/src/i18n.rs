@@ -211,6 +211,8 @@ pub enum Key {
     SetTelegramChatId,
     SetLanguage,
     SetTheme,
+    SetExportDir,
+    SetAskExportPath,
 }
 
 pub fn t_on_off(lang: Lang, enabled: bool) -> &'static str {
@@ -1238,5 +1240,15 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         (Lang::En, Key::SetTheme) => "Terminal Theme",
         (Lang::Ru, Key::SetTheme) => "Тема терминала",
         (Lang::Tr, Key::SetTheme) => "Terminal Teması",
+
+        (Lang::Az, Key::SetExportDir) => "İxrac Qovluğu",
+        (Lang::En, Key::SetExportDir) => "Export Folder",
+        (Lang::Ru, Key::SetExportDir) => "Папка экспорта",
+        (Lang::Tr, Key::SetExportDir) => "Dışa Aktarma Klasörü",
+
+        (Lang::Az, Key::SetAskExportPath) => "İxrac Yolunu Soruş",
+        (Lang::En, Key::SetAskExportPath) => "Ask Export Path",
+        (Lang::Ru, Key::SetAskExportPath) => "Спрашивать путь экспорта",
+        (Lang::Tr, Key::SetAskExportPath) => "Dışa Aktarma Yolunu Sor",
     }
 }

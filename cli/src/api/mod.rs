@@ -99,6 +99,7 @@ impl ApiClient {
         body: Option<Value>,
         query: &[(&str, String)],
     ) -> Result<Response, ApiError> {
+        let method_str = method.to_string();
         let mut req = self.http.request(method, self.url(path));
         if !query.is_empty() {
             req = req.query(query);
@@ -116,10 +117,15 @@ impl ApiClient {
                 ApiError::Transport(e.to_string())
             }
         })?;
-        self.check_status(resp).await
+        self.check_status(resp, &method_str, path).await
     }
 
-    async fn check_status(&self, resp: Response) -> Result<Response, ApiError> {
+    async fn check_status(
+        &self,
+        resp: Response,
+        method: &str,
+        path: &str,
+    ) -> Result<Response, ApiError> {
         let status = resp.status();
         if status.is_success() {
             return Ok(resp);
@@ -134,7 +140,16 @@ impl ApiClient {
                     .map(|s| s.to_string())
             })
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
+            .unwrap_or_else(|| {
+                if status == StatusCode::METHOD_NOT_ALLOWED {
+                    format!(
+                        "HTTP 405 on {} {} (backend daemon outdated — run: instalogger daemon restart)",
+                        method, path
+                    )
+                } else {
+                    format!("HTTP {} ({} {})", status.as_u16(), method, path)
+                }
+            });
 
         Err(match status {
             StatusCode::UNAUTHORIZED => ApiError::AuthRequired,
@@ -1149,7 +1164,7 @@ impl ApiClient {
     ) -> Result<NetworkShieldStatus, ApiError> {
         let body = serde_json::to_value(cfg).map_err(|e| ApiError::Server(e.to_string()))?;
         let v = self
-            .req_value(Method::PUT, "/api/network/config", Some(body), &[])
+            .req_value(Method::POST, "/api/network/config", Some(body), &[])
             .await?;
         let st = v.get("status").cloned().unwrap_or_else(|| json!({}));
         serde_json::from_value(st).map_err(|e| ApiError::Server(e.to_string()))

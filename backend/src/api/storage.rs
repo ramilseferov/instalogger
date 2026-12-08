@@ -161,11 +161,11 @@ pub async fn cleanup_storage(
 ) -> impl IntoResponse {
     match payload.scope.as_str() {
         "logs" => {
-            let _ = std::fs::write("logs/instalogger.log", "");
-            let _ = std::fs::write("logs/dev_logs.jsonl", "");
-            let _ = std::fs::remove_file("logs/dev_logs.jsonl.1");
-            crate::api::dev_logs::push_dev_log("I", "Storage", "Cleared runtime and JSONL log files");
-            (StatusCode::OK, Json(json!({ "status": "ok" })))
+            let freed_bytes = crate::api::dev_logs::clear_all_logs();
+            (
+                StatusCode::OK,
+                Json(json!({ "status": "ok", "freed_bytes": freed_bytes })),
+            )
         }
         "comment_media_cache" => {
             let cache_dir = crate::vault::comment_cache_dir();
@@ -273,19 +273,31 @@ pub async fn cleanup_storage(
             known.insert("_repost_cache".to_string());
             known.insert("_comment_media_cache".to_string());
             let mut removed = 0usize;
+            let mut freed_bytes = 0u64;
             if let Ok(entries) = std::fs::read_dir(crate::vault::archives_root()) {
                 for entry in entries.flatten() {
                     let p = entry.path();
                     if p.is_dir() {
                         let name = entry.file_name().to_string_lossy().to_string();
-                        if !known.contains(&name) && std::fs::remove_dir_all(&p).is_ok() {
-                            removed += 1;
+                        if !known.contains(&name) {
+                            let (sz, _) = dir_size_and_count(&p);
+                            if std::fs::remove_dir_all(&p).is_ok() {
+                                removed += 1;
+                                freed_bytes = freed_bytes.saturating_add(sz);
+                            }
                         }
                     }
                 }
             }
-            crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Pruned {} orphan archive folder(s)", removed));
-            (StatusCode::OK, Json(json!({ "status": "ok", "removed": removed })))
+            crate::api::dev_logs::push_dev_log(
+                "I",
+                "Storage",
+                &format!("Pruned {} orphan archive folder(s) ({} bytes)", removed, freed_bytes),
+            );
+            (
+                StatusCode::OK,
+                Json(json!({ "status": "ok", "removed": removed, "freed_bytes": freed_bytes })),
+            )
         }
         _ => (
             StatusCode::BAD_REQUEST,

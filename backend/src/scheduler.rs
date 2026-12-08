@@ -302,7 +302,21 @@ pub struct DetectedChange {
 pub fn detect_changes(old: &Target, new: &ProfileSnapshot) -> Vec<DetectedChange> {
     let mut changes = Vec::new();
 
-    if old.is_private != new.is_private {
+    // First-ever check or completely unhydrated placeholder target: hydrate silently without bogus events
+    let old_unhydrated = old.last_checked_at.is_none()
+        || (old.followers_count == 0
+            && old.following_count == 0
+            && old.media_count == 0
+            && old.full_name.trim().is_empty()
+            && old.biography.trim().is_empty());
+    if old_unhydrated {
+        return changes;
+    }
+
+    let is_minimal_fallback = new.id.starts_with("usr_");
+    let old_was_fallback = old.id.starts_with("usr_");
+
+    if old.is_private != new.is_private && !is_minimal_fallback {
         changes.push(DetectedChange {
             event_type: "privacy_change".to_string(),
             old_value: old.is_private.to_string(),
@@ -310,7 +324,12 @@ pub fn detect_changes(old: &Target, new: &ProfileSnapshot) -> Vec<DetectedChange
         });
     }
 
-    if old.username != new.username {
+    let old_user_norm = old.username.trim();
+    let new_user_norm = new.username.trim();
+    if !old_user_norm.is_empty()
+        && !new_user_norm.is_empty()
+        && !old_user_norm.eq_ignore_ascii_case(new_user_norm)
+    {
         changes.push(DetectedChange {
             event_type: "username_change".to_string(),
             old_value: old.username.clone(),
@@ -318,31 +337,44 @@ pub fn detect_changes(old: &Target, new: &ProfileSnapshot) -> Vec<DetectedChange
         });
     }
 
-    let is_minimal_fallback = new.id.starts_with("usr_");
-
-    if !new.full_name.is_empty() && old.full_name != new.full_name {
+    let old_name = old.full_name.trim();
+    let new_name = new.full_name.trim();
+    // Never fire full_name_change when hydrating from an empty baseline or on minimal fallback empty value
+    if !old_name.is_empty()
+        && old_name != new_name
+        && (!new_name.is_empty() || !is_minimal_fallback)
+    {
         changes.push(DetectedChange {
             event_type: "full_name_change".to_string(),
-            old_value: old.full_name.clone(),
-            new_value: new.full_name.clone(),
-        });
-    } else if !is_minimal_fallback && old.full_name != new.full_name {
-        changes.push(DetectedChange {
-            event_type: "full_name_change".to_string(),
-            old_value: old.full_name.clone(),
-            new_value: new.full_name.clone(),
+            old_value: old_name.to_string(),
+            new_value: new_name.to_string(),
         });
     }
 
-    if old.biography != new.biography && !(is_minimal_fallback && new.biography.is_empty()) {
+    let old_bio = old.biography.replace("\r\n", "\n");
+    let new_bio = new.biography.replace("\r\n", "\n");
+    let old_bio_trim = old_bio.trim();
+    let new_bio_trim = new_bio.trim();
+    // Avoid false bio_change when previous snapshot came from an incomplete/SSR scrape that lacked bio
+    let bio_hydrating_from_incomplete = old_bio_trim.is_empty()
+        && (old_was_fallback || old_name.is_empty() || old.profile_pic_path.is_none());
+    if old_bio_trim != new_bio_trim
+        && !bio_hydrating_from_incomplete
+        && !(is_minimal_fallback && new_bio_trim.is_empty())
+    {
         changes.push(DetectedChange {
             event_type: "bio_change".to_string(),
-            old_value: old.biography.clone(),
-            new_value: new.biography.clone(),
+            old_value: old_bio_trim.to_string(),
+            new_value: new_bio_trim.to_string(),
         });
     }
 
-    if old.media_count != new.media_count && new.media_count > 0 {
+    // Only emit post_count_change when both old and new have reliable non-fallback counts
+    if old.media_count > 0
+        && new.media_count > 0
+        && old.media_count != new.media_count
+        && !is_minimal_fallback
+    {
         changes.push(DetectedChange {
             event_type: "post_count_change".to_string(),
             old_value: old.media_count.to_string(),
@@ -665,6 +697,19 @@ impl Scheduler {
         target_updated.avatar_hash = snapshot.avatar_hash.clone().or(target_updated.avatar_hash);
         target_updated.profile_hash = snapshot.profile_hash.clone().or(target_updated.profile_hash);
 
+        // Ensure the target's own `archives/<target.id>/profile/` directory always holds the archived avatar
+        // (covers ID mismatch between usr_<handle> and numeric pk, as well as Python CDN fetch fallback).
+        if let Some(ensured_rel) = self
+            .ensure_target_avatar_archived(
+                &target_updated.id,
+                target_updated.profile_pic_path.as_deref(),
+                &snapshot.profile_pic_url,
+            )
+            .await
+        {
+            target_updated.profile_pic_path = Some(ensured_rel);
+        }
+
         self.db.update_target_profile(&target_updated)?;
 
         // Backfill posts, stories & highlights for public accounts when archive is incomplete or new content appeared
@@ -740,6 +785,91 @@ impl Scheduler {
             }
         }
         Ok(())
+    }
+
+    async fn ensure_target_avatar_archived(
+        &self,
+        target_id: &str,
+        snapshot_rel_path: Option<&str>,
+        profile_pic_url: &str,
+    ) -> Option<String> {
+        let safe_id = crate::vault::sanitize_id(target_id);
+        let profile_dir = crate::vault::target_dir(target_id).join("profile");
+        crate::vault::ensure_private_dir(&profile_dir);
+
+        let has_existing_avatar = std::fs::read_dir(&profile_dir)
+            .ok()
+            .map(|rd| {
+                rd.flatten().any(|e| {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    n.starts_with("avatar_") && n.ends_with(".jpg")
+                })
+            })
+            .unwrap_or(false);
+
+        // 1. If worker archived the file under a different ID directory (e.g. numeric pk vs usr_handle),
+        //    mirror it into this target's own profile directory so GET /targets/:id/avatars finds it.
+        if let Some(rel) = snapshot_rel_path {
+            let expected_prefix = format!("archives/{}/profile/", safe_id);
+            if !rel.starts_with(&expected_prefix) {
+                if let Some(src_fs) = crate::vault::resolve_archive_path(rel) {
+                    if src_fs.is_file() {
+                        let fname = src_fs
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .filter(|s| s.starts_with("avatar_") && s.ends_with(".jpg"))
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| {
+                                format!("avatar_{}.jpg", Utc::now().format("%Y-%m-%d_%H-%M-%S"))
+                            });
+                        let dest = profile_dir.join(&fname);
+                        let cur = profile_dir.join("avatar_current.jpg");
+                        if std::fs::copy(&src_fs, &dest).is_ok() {
+                            let _ = std::fs::copy(&src_fs, &cur);
+                            return Some(format!("archives/{}/profile/{}", safe_id, fname));
+                        }
+                    }
+                }
+            } else if has_existing_avatar {
+                return Some(rel.to_string());
+            }
+        }
+
+        if has_existing_avatar {
+            return snapshot_rel_path.map(|s| s.to_string());
+        }
+
+        // 2. Fallback: download directly from profile_pic_url into target's profile/ directory
+        let clean_url = profile_pic_url.trim();
+        if !clean_url.starts_with("https://") && !clean_url.starts_with("http://") {
+            return None;
+        }
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .build()
+            .ok()?;
+        let resp = client.get(clean_url).send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let bytes = resp.bytes().await.ok()?;
+        if bytes.len() < 128 {
+            return None;
+        }
+        let fname = format!("avatar_{}.jpg", Utc::now().format("%Y-%m-%d_%H-%M-%S"));
+        let hist_path = profile_dir.join(&fname);
+        let cur_path = profile_dir.join("avatar_current.jpg");
+        if std::fs::write(&hist_path, &bytes).is_ok() {
+            let _ = std::fs::write(&cur_path, &bytes);
+            crate::api::dev_logs::push_dev_log(
+                "I",
+                "Avatar",
+                &format!("Archived profile photo fallback for {} ({} bytes)", safe_id, bytes.len()),
+            );
+            return Some(format!("archives/{}/profile/{}", safe_id, fname));
+        }
+        None
     }
 
     pub fn resolve_pool_policy(&self, target_id: &str) -> crate::pool::PoolPolicy {

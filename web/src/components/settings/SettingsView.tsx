@@ -47,6 +47,14 @@ import {
   ExternalLink,
 } from 'lucide-react';
 
+type SettingsCategoryId =
+  | 'general'
+  | 'account'
+  | 'archiver'
+  | 'notifications'
+  | 'security'
+  | 'system';
+
 interface SettingsViewProps {
   onBack?: () => void;
   onOpenDevLogs: () => void;
@@ -86,6 +94,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onAuthStateChanged,
 }) => {
   const { language, setLanguage, themeMode, setThemeMode, t } = useI18n();
+  const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>('general');
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [sessionCookie, setSessionCookie] = useState('');
   const [sessionCookieDirty, setSessionCookieDirty] = useState(false);
@@ -220,8 +229,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     window.setTimeout(() => setSaved(false), 2400);
   };
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSave = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     setSaving(true);
     setErrorMsg(null);
     try {
@@ -361,10 +370,71 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     </div>
   );
 
+  const catText = (az: string, en: string, ru: string, tr: string) =>
+    language === 'az' ? az : language === 'ru' ? ru : language === 'tr' ? tr : en;
+
+  const categories: {
+    id: SettingsCategoryId;
+    title: string;
+    subtitle: string;
+    icon: React.ReactNode;
+    statusDot?: 'ok' | 'accent';
+  }[] = [
+    {
+      id: 'general',
+      title: catText('Ümumi və Görünüş', 'General & Appearance', 'Общие и вид', 'Genel ve Görünüm'),
+      subtitle: `${themeMode === 'dark' ? t.theme_dark : themeMode === 'light' ? t.theme_light : t.theme_system} · ${language.toUpperCase()}`,
+      icon: <Palette size={16} strokeWidth={1.75} />,
+    },
+    {
+      id: 'account',
+      title: catText('Hesab və Bulud API', 'Account & Cloud API', 'Аккаунт и Cloud API', 'Hesap ve Bulut API'),
+      subtitle: settings?.has_session_cookie ? t.session_connected : t.session_not_set,
+      icon: <Key size={16} strokeWidth={1.75} />,
+      statusDot: settings?.has_session_cookie ? 'ok' : undefined,
+    },
+    {
+      id: 'archiver',
+      title: catText('Arxivator və Media', 'Archiver & Media', 'Архиватор и медиа', 'Arşivleyici ve Medya'),
+      subtitle: `${archiverSpeed} · ${downloadWorkers}x`,
+      icon: <Download size={16} strokeWidth={1.75} />,
+    },
+    {
+      id: 'notifications',
+      title: catText('Bildirişlər və Qaydalar', 'Notifications & Rules', 'Уведомления и правила', 'Bildirimler ve Kurallar'),
+      subtitle: enableTermux
+        ? `Termux · ${poolMode === 'OFF' ? t.batch_off : poolMode}`
+        : poolMode === 'OFF'
+        ? t.batch_off
+        : poolMode,
+      icon: <Bell size={16} strokeWidth={1.75} />,
+    },
+    {
+      id: 'security',
+      title: catText('Təhlükəsizlik və PIN', 'Security & Privacy', 'Безопасность и PIN', 'Güvenlik ve PIN'),
+      subtitle: pinEnabled ? `PIN · ${pinTimeout}m` : t.batch_off,
+      icon: <Shield size={16} strokeWidth={1.75} />,
+      statusDot: pinEnabled ? 'ok' : undefined,
+    },
+    {
+      id: 'system',
+      title: catText('Ehtiyat, Yeniləmə və Sistem', 'Backup, Updates & System', 'Бэкап, обновления и система', 'Yedek, Güncelleme ve Sistem'),
+      subtitle: updateInfo?.update_available
+        ? `v${updateInfo.latest_version}`
+        : updateInfo
+        ? `v${updateInfo.current_version}`
+        : t.section_diagnostics,
+      icon: <HardDrive size={16} strokeWidth={1.75} />,
+      statusDot: updateInfo?.update_available ? 'accent' : undefined,
+    },
+  ];
+
+  const activeCategoryMeta = categories.find((c) => c.id === activeCategory) || categories[0];
+
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-20 space-y-6">
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-24 space-y-5">
       {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-5 border-b border-[var(--border-subtle)]">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-4 border-b border-[var(--border-subtle)]">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold tracking-tight text-[var(--text-primary)] truncate">
             {t.settings}
@@ -372,23 +442,132 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <p className="text-xs text-[var(--text-muted)] mt-1 truncate">{t.settings_subtitle}</p>
         </div>
 
-        {saved && (
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-3 py-1.5 rounded-lg border border-emerald-500/20 animate-toast shrink-0 self-start sm:self-auto">
-            <CheckCircle2 size={14} strokeWidth={1.6} />
-            {t.saved}
-          </span>
-        )}
+        <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto">
+          {saved && (
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-3 py-1.5 rounded-lg border border-emerald-500/20 animate-toast">
+              <CheckCircle2 size={14} strokeWidth={1.6} />
+              {t.saved}
+            </span>
+          )}
+          {(activeCategory === 'archiver' || activeCategory === 'notifications') && (
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              disabled={saving}
+              onClick={() => handleSave()}
+            >
+              {saving ? t.saving : t.save}
+            </Button>
+          )}
+        </div>
       </div>
 
-      <div className="space-y-6">
-        {errorMsg && (
-          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-600 dark:text-rose-400 flex items-center gap-2.5 animate-toast">
-            <AlertCircle size={15} strokeWidth={1.75} className="shrink-0" />
-            <span>{errorMsg}</span>
-          </div>
-        )}
+      {errorMsg && (
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-600 dark:text-rose-400 flex items-center gap-2.5 animate-toast">
+          <AlertCircle size={15} strokeWidth={1.75} className="shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
 
-        {/* Section 1: Appearance & Language */}
+      {/* Mobile & Tablet Category Bar */}
+      <div className="lg:hidden -mx-4 px-4 sm:mx-0 sm:px-0 overflow-x-auto pb-1">
+        <div className="flex items-center gap-2 w-max min-w-full">
+          {categories.map((cat) => {
+            const active = activeCategory === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setActiveCategory(cat.id)}
+                className={`relative inline-flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-medium whitespace-nowrap transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] ${
+                  active
+                    ? 'border-[#0C7FF2] bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+                }`}
+              >
+                <span className="shrink-0">{cat.icon}</span>
+                <span>{cat.title}</span>
+                {cat.statusDot && (
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      cat.statusDot === 'ok' ? 'bg-emerald-500' : 'bg-[#0C7FF2]'
+                    }`}
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Categorized 2-Column Layout */}
+      <div className="lg:grid lg:grid-cols-[248px_1fr] lg:gap-6 lg:items-start">
+        {/* Desktop Category Sidebar */}
+        <nav
+          aria-label={t.settings}
+          className="hidden lg:flex flex-col gap-1.5 sticky top-20 p-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+        >
+          {categories.map((cat) => {
+            const active = activeCategory === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setActiveCategory(cat.id)}
+                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-[background-color,color,border-color] duration-150 ${
+                  active
+                    ? 'bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
+                    : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                }`}
+              >
+                <div
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                    active
+                      ? 'bg-[#0C7FF2] text-white'
+                      : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {cat.icon}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold truncate">{cat.title}</div>
+                  <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
+                    {cat.subtitle}
+                  </div>
+                </div>
+                {cat.statusDot && (
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      cat.statusDot === 'ok' ? 'bg-emerald-500' : 'bg-[#0C7FF2]'
+                    }`}
+                  />
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Active Category Content */}
+        <div className="min-w-0 space-y-6">
+          <div className="flex items-center justify-between gap-3 px-1">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF] flex items-center justify-center shrink-0">
+                {activeCategoryMeta.icon}
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                  {activeCategoryMeta.title}
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)] truncate">
+                  {activeCategoryMeta.subtitle}
+                </div>
+              </div>
+            </div>
+          </div>
+
+        {/* Category 1: General & Appearance */}
+        {activeCategory === 'general' && (
         <section className="space-y-2.5">
           <h2 className="text-xs font-medium text-[var(--text-muted)] px-1">
             {t.section_appearance_lang}
@@ -495,13 +674,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </Card>
         </section>
+        )}
 
-        {/* Cloud API Gateway */}
-        <RelayGatewayCard />
+        {/* Category 2: Account & Cloud API */}
+        {activeCategory === 'account' && (
+          <div className="space-y-6">
+            {/* Cloud API Gateway */}
+            <RelayGatewayCard />
 
-        {/* Section 2: Instagram Session */}
-        <section className="space-y-2.5">
-          <h2 className="text-xs font-medium text-[var(--text-muted)] px-1">{t.section_session}</h2>
+            {/* Section 2: Instagram Session */}
+            <section className="space-y-2.5">
+              <h2 className="text-xs font-medium text-[var(--text-muted)] px-1">{t.section_session}</h2>
           <Card className="space-y-4">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -598,7 +781,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
           </Card>
         </section>
+          </div>
+        )}
 
+        {/* Category 4 (Notifications & Rules) — Part 1: Alert Channels */}
+        {activeCategory === 'notifications' && (
         <form onSubmit={handleSave} className="space-y-6">
           {/* Section 3: Notifications & Alert Language */}
           <section className="space-y-2.5">
@@ -679,7 +866,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </Card>
           </section>
+        </form>
+        )}
 
+        {/* Category 3: Archiver & Media */}
+        {activeCategory === 'archiver' && (
+        <div className="space-y-6">
+        <form onSubmit={handleSave} className="space-y-6">
           {/* Section 4: Downloads & Media Engine */}
           <section className="space-y-2.5">
             <h2 className="text-xs font-medium text-[var(--text-muted)] px-1">
@@ -879,6 +1072,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </Card>
           </section>
 
+          <div className="flex items-center justify-end gap-3">
+            <Button type="submit" variant="primary" size="md" disabled={saving}>
+              {saving ? t.saving : t.save}
+            </Button>
+          </div>
+        </form>
+
+        {/* Section 5.5: Repost Archiving & Smart Cache */}
+        <RepostSettingsSection settings={settings} onSettingsChanged={loadSettings} />
+        </div>
+        )}
+
+        {/* Category 4 (Notifications & Rules) — Part 2: Batching & Tree Rules */}
+        {activeCategory === 'notifications' && (
+        <form onSubmit={handleSave} className="space-y-6">
           {/* Section 5: Follower Change Batching */}
           <section className="space-y-2.5">
             <h2 className="text-xs font-medium text-[var(--text-muted)] px-1">
@@ -1053,11 +1261,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </Button>
           </div>
         </form>
-
-        {/* Section 5.5: Repost Archiving & Smart Cache */}
-        <RepostSettingsSection settings={settings} onSettingsChanged={loadSettings} />
+        )}
 
         {/* Section 6: Tree Notification Rules */}
+        {activeCategory === 'notifications' && (
         <section className="space-y-2.5">
           <h2 className="text-xs font-medium text-[var(--text-muted)] px-1">
             {t.notif_tree_title}
@@ -1198,8 +1405,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </Card>
         </section>
+        )}
 
-        {/* Section 7: Dashboard PIN Lock & Archive Vault Privacy */}
+        {/* Category 5: Security & Privacy */}
+        {activeCategory === 'security' && (
         <section className="space-y-2.5">
           <h2 className="text-xs font-medium text-[var(--text-muted)] px-1">
             {t.pin_lock_title}
@@ -1512,7 +1721,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </Card>
         </section>
+        )}
 
+        {/* Category 6: Backup, Updates & System */}
+        {activeCategory === 'system' && (
+        <div className="space-y-6">
         {/* Section 8: Version & GitHub Releases */}
         <section className="space-y-2.5">
           <h2 className="text-xs font-medium text-[var(--text-muted)] px-1">
@@ -1657,6 +1870,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </Card>
           </div>
         </section>
+        </div>
+        )}
+        </div>
       </div>
 
       <ConfirmDialog

@@ -298,7 +298,6 @@ def parse_profile_and_posts_from_ssr_html(html: str, username: str, limit: int =
             max_media_count,
             int(best_user.get("media_count") or (best_user.get("edge_owner_to_timeline_media") or {}).get("count") or 0),
             og_counts[2] if og_counts else 0,
-            len(posts_edges),
         )
         pic_url = (
             (best_user.get("hd_profile_pic_url_info") or {}).get("url")
@@ -342,7 +341,7 @@ def parse_profile_and_posts_from_ssr_html(html: str, username: str, limit: int =
             "edge_followed_by": {"count": og_counts[0]},
             "edge_follow": {"count": og_counts[1]},
             "edge_owner_to_timeline_media": {
-                "count": max(og_counts[2], len(posts_edges)),
+                "count": og_counts[2],
                 "edges": posts_edges,
                 "page_info": page_info,
             },
@@ -876,7 +875,7 @@ class InstagramClient:
                         "edge_followed_by": {"count": followers},
                         "edge_follow": {"count": following},
                         "edge_owner_to_timeline_media": {
-                            "count": max(media_count, len(posts_edges)),
+                            "count": media_count,
                             "edges": posts_edges,
                         },
                         "profile_pic_url_hd": pic_url,

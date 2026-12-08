@@ -28,10 +28,17 @@ pub async fn update_config(
 ) -> impl IntoResponse {
     match state.network_shield.update_config(payload).await {
         Ok(status) => (StatusCode::OK, Json(json!({ "ok": true, "status": status }))),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": e.to_string() })),
-        ),
+        Err(e) => {
+            crate::api::dev_logs::push_dev_log(
+                "E",
+                "NetworkShield",
+                &format!("Failed to update network shield config: {}", e),
+            );
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": e.to_string() })),
+            )
+        }
     }
 }
 
@@ -162,19 +169,35 @@ pub async fn delete_proxy(
 }
 
 pub async fn start_tor(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    crate::api::dev_logs::push_dev_log("I", "Tor", "API requested Tor start");
     match state.network_shield.start_tor().await {
-        Ok(tor) => (
-            StatusCode::OK,
-            Json(json!({ "ok": tor.state != "error", "tor": tor, "status": state.network_shield.status() })),
-        ),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "ok": false, "error": e.to_string() })),
-        ),
+        Ok(tor) => {
+            if tor.state == "error" {
+                crate::api::dev_logs::push_dev_log(
+                    "E",
+                    "Tor",
+                    tor.error_message
+                        .as_deref()
+                        .unwrap_or(&tor.summary),
+                );
+            }
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": tor.state != "error", "tor": tor, "status": state.network_shield.status() })),
+            )
+        }
+        Err(e) => {
+            crate::api::dev_logs::push_dev_log("E", "Tor", &format!("start_tor failed: {}", e));
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": e.to_string() })),
+            )
+        }
     }
 }
 
 pub async fn stop_tor(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    crate::api::dev_logs::push_dev_log("I", "Tor", "API requested Tor stop");
     state.network_shield.stop_tor();
     (
         StatusCode::OK,

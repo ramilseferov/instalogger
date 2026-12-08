@@ -153,7 +153,9 @@ pub fn create_router_with_shield(
         .route("/network/status", get(network::get_status))
         .route(
             "/network/config",
-            axum::routing::put(network::update_config).post(network::update_config),
+            axum::routing::put(network::update_config)
+                .post(network::update_config)
+                .patch(network::update_config),
         )
         .route("/network/rotate", post(network::rotate_ip))
         .route("/network/test", post(network::test_route))
@@ -178,7 +180,8 @@ pub fn create_router_with_shield(
         )
         .route("/dev-logs/config", post(dev_logs::update_dev_logs_config))
         .route("/dev-logs/export", get(dev_logs::export_dev_logs))
-        .route("/ws", get(ws::ws_handler));
+        .route("/ws", get(ws::ws_handler))
+        .fallback(api_not_found);
 
     let cors = CorsLayer::new()
         .allow_origin([
@@ -191,6 +194,7 @@ pub fn create_router_with_shield(
             Method::GET,
             Method::POST,
             Method::PUT,
+            Method::PATCH,
             Method::DELETE,
             Method::OPTIONS,
         ])
@@ -214,4 +218,21 @@ pub fn create_router_with_shield(
         .fallback_service(ServeDir::new("web/dist"))
         .layer(cors)
         .with_state(state)
+}
+
+async fn api_not_found(req: axum::http::Request<axum::body::Body>) -> impl axum::response::IntoResponse {
+    let method = req.method().to_string();
+    let path = req.uri().path().to_string();
+    crate::api::dev_logs::push_dev_log(
+        "W",
+        "API",
+        &format!("Unhandled API route: {} {}", method, path),
+    );
+    (
+        axum::http::StatusCode::NOT_FOUND,
+        axum::Json(serde_json::json!({
+            "status": "error",
+            "error": format!("API endpoint not found: {} {}", method, path)
+        })),
+    )
 }

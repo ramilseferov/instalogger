@@ -582,6 +582,97 @@ def _guest_doc_headers(referer: Optional[str] = None) -> Dict[str, str]:
     return hdrs
 
 
+def _curl_http2_request(
+    url: str,
+    *,
+    method: str = "GET",
+    headers: Optional[Dict[str, str]] = None,
+    form_data: Optional[Dict[str, str]] = None,
+    cookies: Optional[Dict[str, str]] = None,
+    timeout: int = 16,
+) -> Tuple[int, str, Dict[str, str]]:
+    """Native curl HTTP/2 request helper (bypasses Python requests TLS JA3 login walls)."""
+    import shutil as _shutil
+    import subprocess as _subprocess
+    import tempfile as _tempfile
+    import urllib.parse as _urlparse
+
+    if not _shutil.which("curl"):
+        return (0, "", {})
+
+    cookie_jar = None
+    try:
+        try:
+            from net_transport import get_cli_proxy_args
+        except ImportError:
+            from engine.net_transport import get_cli_proxy_args  # type: ignore
+        px_args = get_cli_proxy_args("curl", category="instagram_api", is_authenticated=False)
+        fd, cookie_jar = _tempfile.mkstemp(prefix="ig_cg_", suffix=".txt")
+        os.close(fd)
+
+        cmd: List[str] = [
+            "curl",
+            "-sS",
+            "--http2",
+            "--compressed",
+            "--max-time",
+            str(timeout),
+            "-c",
+            cookie_jar,
+            "-w",
+            "\n__HTTP_CODE__:%{http_code}",
+            *px_args,
+        ]
+        if method.upper() == "POST":
+            cmd.extend(["-X", "POST"])
+        for k, v in (headers or {}).items():
+            if v is not None:
+                cmd.extend(["-H", f"{k}: {v}"])
+        if cookies:
+            cookie_hdr = "; ".join(f"{k}={v}" for k, v in cookies.items() if v)
+            if cookie_hdr:
+                cmd.extend(["-H", f"Cookie: {cookie_hdr}"])
+        if form_data:
+            encoded = _urlparse.urlencode(form_data)
+            cmd.extend(["--data-raw", encoded])
+        cmd.append(url)
+
+        proc = _subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 4)
+        out = proc.stdout or ""
+        status_code = 0
+        marker = "\n__HTTP_CODE__:"
+        if marker in out:
+            body, code_str = out.rsplit(marker, 1)
+            try:
+                status_code = int(code_str.strip())
+            except Exception:
+                status_code = 0
+        else:
+            body = out
+
+        jar_cookies: Dict[str, str] = {}
+        if cookie_jar and os.path.exists(cookie_jar):
+            try:
+                with open(cookie_jar, "r", encoding="utf-8", errors="ignore") as cf:
+                    for line in cf:
+                        if not line or line.startswith("#"):
+                            continue
+                        parts = line.rstrip("\r\n").split("\t")
+                        if len(parts) >= 7:
+                            jar_cookies[parts[5]] = parts[6]
+            except Exception:
+                pass
+        return (status_code, body, jar_cookies)
+    except Exception:
+        return (0, "", {})
+    finally:
+        if cookie_jar and os.path.exists(cookie_jar):
+            try:
+                os.remove(cookie_jar)
+            except OSError:
+                pass
+
+
 def _bootstrap_guest_session(
     session: Any,
     shortcode: Optional[str] = None,
@@ -594,42 +685,63 @@ def _bootstrap_guest_session(
         seed_urls.append(f"https://www.instagram.com/p/{shortcode}/")
     seed_urls.extend(["https://www.instagram.com/", "https://www.instagram.com/explore/"])
 
-    for seed_url in seed_urls:
-        try:
-            resp = session.get(seed_url, headers=_guest_doc_headers(), timeout=15)
-            html = resp.text or ""
-            csrf = session.cookies.get("csrftoken")
-            if not csrf:
-                m_csrf = re.search(r'"csrf_token"\s*:\s*"([^"]+)"', html)
-                if m_csrf:
-                    csrf = m_csrf.group(1)
-                    session.cookies.set("csrftoken", csrf, domain=".instagram.com")
-            if csrf:
-                session.headers["X-CSRFToken"] = str(csrf)
+    def _harvest_from_html(html: str, extra_cookies: Optional[Dict[str, str]] = None) -> None:
+        nonlocal lsd_token
+        for ck, cv in (extra_cookies or {}).items():
+            if cv and not session.cookies.get(ck):
+                session.cookies.set(ck, str(cv), domain=".instagram.com")
 
-            if not session.cookies.get("ig_did"):
-                m_did = re.search(r'"device_id"\s*:\s*"([^"]+)"', html)
-                if m_did:
-                    session.cookies.set("ig_did", m_did.group(1), domain=".instagram.com")
+        csrf = session.cookies.get("csrftoken")
+        if not csrf:
+            m_csrf = re.search(r'"csrf_token"\s*:\s*"([^"]+)"', html)
+            if m_csrf:
+                csrf = m_csrf.group(1)
+                session.cookies.set("csrftoken", csrf, domain=".instagram.com")
+        if csrf:
+            session.headers["X-CSRFToken"] = str(csrf)
 
-            if not session.cookies.get("mid"):
-                m_mid = re.search(r'"mid"\s*:\s*"([^"]+)"', html)
-                if m_mid:
-                    session.cookies.set("mid", m_mid.group(1), domain=".instagram.com")
+        if not session.cookies.get("ig_did"):
+            m_did = re.search(r'"device_id"\s*:\s*"([^"]+)"', html)
+            if m_did:
+                session.cookies.set("ig_did", m_did.group(1), domain=".instagram.com")
 
-            found_lsd = _extract_lsd_from_html(html)
-            if found_lsd:
-                lsd_token = found_lsd
-                session.headers["X-FB-LSD"] = lsd_token
+        if not session.cookies.get("mid"):
+            m_mid = re.search(r'"mid"\s*:\s*"([^"]+)"', html)
+            if m_mid:
+                session.cookies.set("mid", m_mid.group(1), domain=".instagram.com")
 
-            for did in _extract_polaris_doc_ids_from_html(html):
-                if did not in doc_ids:
-                    doc_ids.append(did)
+        found_lsd = _extract_lsd_from_html(html)
+        if found_lsd:
+            lsd_token = found_lsd
+            session.headers["X-FB-LSD"] = lsd_token
 
+        for did in _extract_polaris_doc_ids_from_html(html):
+            if did not in doc_ids:
+                doc_ids.append(did)
+
+    # First try native curl HTTP/2 on the post page (avoids JA3 login-wall redirects on Termux/Linux)
+    for seed_url in seed_urls[:2]:
+        code, html, jar_cookies = _curl_http2_request(
+            seed_url,
+            method="GET",
+            headers=_guest_doc_headers(),
+            timeout=14,
+        )
+        if code == 200 and html:
+            _harvest_from_html(html, jar_cookies)
             if session.cookies.get("csrftoken") and lsd_token:
                 break
-        except Exception as exc:
-            emit_engine_log("W", "CommentsPy", f"Guest bootstrap failed on {seed_url}: {exc}")
+
+    if not (session.cookies.get("csrftoken") and lsd_token):
+        for seed_url in seed_urls:
+            try:
+                resp = session.get(seed_url, headers=_guest_doc_headers(), timeout=15)
+                html = resp.text or ""
+                _harvest_from_html(html)
+                if session.cookies.get("csrftoken") and lsd_token:
+                    break
+            except Exception as exc:
+                emit_engine_log("W", "CommentsPy", f"Guest bootstrap failed on {seed_url}: {exc}")
 
     emit_engine_log(
         "I",
@@ -814,6 +926,7 @@ def _run_polaris_graphql_tier(
             )
     doc_candidates.extend([
         ("8845758582119845", "PolarisPostActionLoadPostQueryQuery", shortcode_vars),
+        ("10015901848480474", "PolarisPostActionLoadPostQueryQuery", shortcode_vars),
         ("9496392173716084", "PolarisPostRootQuery", shortcode_vars),
         ("24852649951017035", "PolarisPostActionLoadPostQueryQuery", shortcode_vars),
     ])
@@ -827,6 +940,7 @@ def _run_polaris_graphql_tier(
 
     tried = set()
     rate_limited = False
+    session_cookies_dict = {k: str(v) for k, v in session.cookies.items()}
     for doc_id, friendly_name, vars_obj in doc_candidates:
         if records:
             break
@@ -857,19 +971,34 @@ def _run_polaris_graphql_tier(
                 "variables": json.dumps(vars_obj, separators=(",", ":")),
                 "server_timestamps": "true",
             }
-            resp = session.post(
-                "https://www.instagram.com/graphql/query",
-                data=form_data,
-                headers=post_headers,
-                timeout=15,
-            )
-            if resp.status_code == 429:
+            status_code = 0
+            raw_text = ""
+            # Prefer native curl HTTP/2 for anonymous requests (bypasses JA3 TLS blocks)
+            if not has_session:
+                status_code, raw_text, _ = _curl_http2_request(
+                    "https://www.instagram.com/graphql/query",
+                    method="POST",
+                    headers=post_headers,
+                    form_data=form_data,
+                    cookies=session_cookies_dict,
+                    timeout=15,
+                )
+            if status_code == 0 or (status_code != 200 and has_session):
+                resp = session.post(
+                    "https://www.instagram.com/graphql/query",
+                    data=form_data,
+                    headers=post_headers,
+                    timeout=15,
+                )
+                status_code = resp.status_code
+                raw_text = resp.text or ""
+            if status_code == 429:
                 rate_limited = True
                 diagnostics.append(f"{label}({doc_id}):429")
                 emit_engine_log("W", "CommentsPy", f"{clean_code} {label}({doc_id}) HTTP 429")
                 break
-            body_text = re.sub(r"^\s*for\s*\(\s*;\s*;\s*\)\s*;\s*", "", resp.text or "").lstrip()
-            if resp.status_code == 200 and body_text.startswith("{"):
+            body_text = re.sub(r"^\s*for\s*\(\s*;\s*;\s*\)\s*;\s*", "", raw_text).lstrip()
+            if status_code == 200 and body_text.startswith("{"):
                 before = len(records)
                 _walk_and_collect_comments(
                     json.loads(body_text),
@@ -887,7 +1016,7 @@ def _run_polaris_graphql_tier(
                 else:
                     diagnostics.append(f"{label}({doc_id}):200_empty")
             else:
-                diagnostics.append(f"{label}({doc_id}):http_{resp.status_code}")
+                diagnostics.append(f"{label}({doc_id}):http_{status_code}")
         except Exception as exc:
             diagnostics.append(f"{label}({doc_id}):err_{type(exc).__name__}")
             emit_engine_log("D", "CommentsPy", f"{clean_code} {label}({doc_id}) error: {exc}")
@@ -1431,6 +1560,22 @@ def extract_comments_with_meta(
                 except Exception:
                     continue
             if not records:
+                # Parse Instagram modern double-escaped "contextJSON":"{\"context\":...}" embedded payload
+                for ctx_m in re.finditer(r'"contextJSON"\s*:\s*"((?:\\.|[^"\\])*)"', html):
+                    try:
+                        unescaped = json.loads(f'"{ctx_m.group(1)}"')
+                        _walk_and_collect_comments(
+                            json.loads(unescaped),
+                            shortcode=clean_code,
+                            media_id=media_id,
+                            records=records,
+                            seen_ids=seen_ids,
+                            max_comments=max_comments,
+                            collection_status="partial",
+                        )
+                    except Exception:
+                        continue
+            if not records:
                 m_gql = re.search(r'"gql_data"\s*:\s*(\{.*?"shortcode_media".*?\})\s*,\s*"[a-z_]+"', html, re.S)
                 if m_gql:
                     try:
@@ -1445,6 +1590,36 @@ def extract_comments_with_meta(
                         )
                     except Exception:
                         pass
+            if not records:
+                # Fallback: parse visible embed CaptionComments HTML rows when JSON payload omits them
+                import html as _html_mod
+                for idx_c, cm in enumerate(
+                    re.finditer(
+                        r'class="[^"]*CaptionComment[^"]*"[^>]*>.*?class="[^"]*CaptionUsername[^"]*"[^>]*>([^<]+)<.*?</span>\s*([^<]+)',
+                        html,
+                        re.S,
+                    )
+                ):
+                    u_name = _html_mod.unescape(cm.group(1)).strip().lstrip("@")
+                    c_text = _html_mod.unescape(cm.group(2)).strip()
+                    if u_name and c_text:
+                        add_record(
+                            CommentRecord(
+                                comment_id=f"embed_{clean_code}_{idx_c}_{abs(hash((u_name, c_text))) % 1000000}",
+                                shortcode=clean_code,
+                                media_id=media_id,
+                                parent_comment_id=None,
+                                author_username=u_name,
+                                author_id="",
+                                author_full_name="",
+                                is_verified=False,
+                                text=c_text,
+                                created_at=_iso_from_ts(datetime.now(tz=timezone.utc)),
+                                like_count=0,
+                                reply_count=0,
+                                collection_status="partial",
+                            )
+                        )
             diagnostics.append(f"T4B_embed:{'ok(' + str(len(records)) + ')' if records else '200_empty'}")
         else:
             diagnostics.append(f"T4B_embed:http_{http_code_4b}")

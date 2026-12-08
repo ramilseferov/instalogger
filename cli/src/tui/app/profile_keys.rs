@@ -151,6 +151,32 @@ impl App {
                         self.open_media_viewer_for_avatar(&target, &av);
                     }
                 }
+                KeyCode::Char('c') => {
+                    self.toast(
+                        ToastKind::Info,
+                        format!("Checking @{} & archiving profile photo...", target.username),
+                    );
+                    let api = self.api.clone();
+                    let tx = self.bg_tx.clone();
+                    let tid = target.id.clone();
+                    let uname = target.username.clone();
+                    tokio::spawn(async move {
+                        match api.check_target_now(&tid).await {
+                            Ok(_) => {
+                                let _ = tx
+                                    .send(BgResult::Toast(
+                                        ToastKind::Ok,
+                                        format!("Checked @{} — avatars refreshed", uname),
+                                    ))
+                                    .await;
+                                let _ = tx.send(BgResult::NeedRefresh(Workspace::Profiles)).await;
+                            }
+                            Err(e) => {
+                                let _ = tx.send(BgResult::Toast(ToastKind::Err, e.to_string())).await;
+                            }
+                        }
+                    });
+                }
                 KeyCode::Char('d') => {
                     if let Some(av) = self.detail_avatars.get(self.detail_avatars_sel).cloned() {
                         let fname = av.rsplit('/').next().unwrap_or(&av).to_string();
@@ -378,16 +404,14 @@ impl App {
                             Some(code) => format!("comments_{}_{}.json", target.username, code),
                             None => format!("comments_{}_all.json", target.username),
                         };
-                        self.modal = Some(Modal::Input {
-                            title: "Export Comments".into(),
-                            hint: "File path (.json, .csv, .txt, or .md)".into(),
-                            value: default_file,
-                            masked: false,
-                            action: InputAction::ExportCommentsPath {
+                        self.prompt_or_run_export(
+                            "Export Comments (.json, .csv, .txt, .md)".into(),
+                            &default_file,
+                            InputAction::ExportCommentsPath {
                                 target_id: target.id,
                                 shortcode: sc,
                             },
-                        });
+                        );
                     }
                     KeyCode::Enter => {
                         let picked = self

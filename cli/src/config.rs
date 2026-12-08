@@ -96,6 +96,10 @@ impl ThemePolarity {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CliConfig {
@@ -105,6 +109,8 @@ pub struct CliConfig {
     pub ascii_only: bool,
     pub project_dir: String,
     pub default_export_dir: String,
+    #[serde(default = "default_true")]
+    pub ask_export_path: bool,
 }
 
 impl Default for CliConfig {
@@ -116,6 +122,7 @@ impl Default for CliConfig {
             ascii_only: false,
             project_dir: String::new(),
             default_export_dir: String::new(),
+            ask_export_path: true,
         }
     }
 }
@@ -256,13 +263,21 @@ impl CliConfig {
     }
 
     pub fn default_export_path(&self, filename: &str) -> PathBuf {
-        if !self.default_export_dir.trim().is_empty() {
-            let dir = PathBuf::from(self.default_export_dir.trim());
-            if dir.is_dir() {
-                return dir.join(filename);
-            }
+        let dir_str = self.default_export_dir.trim();
+        if !dir_str.is_empty() {
+            return PathBuf::from(dir_str).join(filename);
         }
         PathBuf::from(filename)
+    }
+
+    pub fn remember_export_dir(&mut self, file_path: &str) {
+        let p = Path::new(file_path.trim());
+        if let Some(parent) = p.parent() {
+            let s = parent.to_string_lossy().trim().to_string();
+            if !s.is_empty() && s != "." {
+                self.default_export_dir = s;
+            }
+        }
     }
 }
 

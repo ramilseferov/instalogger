@@ -113,9 +113,10 @@ impl Notifier {
         }
 
         // Persist into Notification Center inbox regardless of quiet hours
-        let _ = self
+        let notif_id = self
             .db
-            .insert_notification(target_id, username, event_type, title, content);
+            .insert_notification(target_id, username, event_type, title, content)
+            .ok();
 
         let quiet = is_in_quiet_hours(
             effective.quiet_start.as_deref().or(global_rule.quiet_start.as_deref()),
@@ -126,13 +127,23 @@ impl Notifier {
             return Ok(());
         }
 
-        self.send(title, content, high_priority).await
+        self.send_with_id(notif_id, title, content, high_priority).await
     }
 
     pub async fn send(&self, title: &str, content: &str, high_priority: bool) -> Result<()> {
+        self.send_with_id(None, title, content, high_priority).await
+    }
+
+    pub async fn send_with_id(
+        &self,
+        notif_id: Option<i64>,
+        title: &str,
+        content: &str,
+        high_priority: bool,
+    ) -> Result<()> {
         info!("[NOTIFY] {}: {}", title, content);
 
-        // Termux notification
+        // Termux notification with localized Mark Read & Dismiss action buttons
         let priority_flag = if high_priority { "high" } else { "default" };
         let termux_api_enabled = self
             .db
@@ -141,14 +152,68 @@ impl Notifier {
             .unwrap_or(true);
 
         if termux_api_enabled {
-            let res = Command::new("termux-notification")
+            let lang_raw = self
+                .db
+                .get_setting("notification_language")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "az".to_string());
+            let lang = lang_raw
+                .trim()
+                .to_lowercase()
+                .split(['-', '_'])
+                .next()
+                .unwrap_or("az")
+                .to_string();
+            let (read_label, dismiss_label) = match lang.as_str() {
+                "tr" => ("Okundu", "Kapat"),
+                "ru" => ("Прочитано", "Скрыть"),
+                "en" => ("Mark Read", "Dismiss"),
+                _ => ("Oxundu", "Ləğv et"),
+            };
+            let termux_id = match notif_id {
+                Some(id) => format!("instalogger-{}", id),
+                None => format!("instalogger-{}", chrono::Utc::now().timestamp_millis()),
+            };
+            let port = std::env::var("PORT")
+                .ok()
+                .or_else(|| std::env::var("INSTALOGGER_PORT").ok())
+                .filter(|p| !p.trim().is_empty())
+                .unwrap_or_else(|| "3000".to_string());
+
+            let mut cmd = Command::new("termux-notification");
+            cmd.arg("--id")
+                .arg(&termux_id)
                 .arg("--title")
                 .arg(title)
                 .arg("--content")
                 .arg(content)
                 .arg("--priority")
-                .arg(priority_flag)
-                .output();
+                .arg(priority_flag);
+
+            if let Some(id) = notif_id {
+                let mark_read_cmd = format!(
+                    "curl -fsS -X POST http://127.0.0.1:{}/api/notifications/{}/read >/dev/null 2>&1; termux-notification-remove {}",
+                    port, id, termux_id
+                );
+                let dismiss_cmd = format!("termux-notification-remove {}", termux_id);
+                cmd.arg("--button1")
+                    .arg(read_label)
+                    .arg("--button1-action")
+                    .arg(mark_read_cmd)
+                    .arg("--button2")
+                    .arg(dismiss_label)
+                    .arg("--button2-action")
+                    .arg(dismiss_cmd);
+            } else {
+                let dismiss_cmd = format!("termux-notification-remove {}", termux_id);
+                cmd.arg("--button1")
+                    .arg(dismiss_label)
+                    .arg("--button1-action")
+                    .arg(dismiss_cmd);
+            }
+
+            let res = cmd.output();
 
             if let Err(e) = res {
                 warn!("termux-notification command not available: {}", e);

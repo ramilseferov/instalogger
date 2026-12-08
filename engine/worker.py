@@ -208,8 +208,9 @@ def sync_profile_avatar(profile: Dict[str, Any], session: Optional[requests.Sess
     # Validate avatar CDN URL strictly and download WITHOUT Instagram session cookies
     extra_host = get_relay_gateway().get_configured_host()
     if not is_allowed_media_url(url, extra_host=extra_host):
-        sys.stderr.write("Avatar sync skipped: disallowed avatar URL host or scheme\n")
+        emit_engine_log("W", "Avatar", f"Avatar sync skipped: disallowed URL host ({url[:80]})")
     else:
+        img_bytes: Optional[bytes] = None
         try:
             try:
                 from net_transport import build_requests_session
@@ -221,15 +222,48 @@ def sync_profile_avatar(profile: Dict[str, Any], session: Optional[requests.Sess
                 headers={
                     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
                     "Accept": "image/avif,image/webp,image/*,*/*;q=0.8",
+                    "Referer": "https://www.instagram.com/",
                 },
                 timeout=15,
                 allow_redirects=True,
             )
-            if r.status_code == 200 and len(r.content) > 0:
+            if r.status_code == 200 and len(r.content) > 128:
                 if not is_allowed_media_url(r.url, extra_host=extra_host):
                     raise ValueError("Avatar redirect target disallowed")
-                raw_sha = hashlib.sha256(r.content).hexdigest()
-                cand_dhash = compute_avatar_dhash(r.content)
+                img_bytes = r.content
+            else:
+                emit_engine_log("W", "Avatar", f"Avatar HTTP {r.status_code} via requests, trying curl fallback")
+        except Exception as e:
+            emit_engine_log("W", "Avatar", f"Avatar requests fetch failed ({e}), trying curl fallback")
+
+        if img_bytes is None:
+            try:
+                import shutil as _shutil
+                import subprocess as _subprocess
+                if _shutil.which("curl"):
+                    try:
+                        from net_transport import get_cli_proxy_args
+                    except ImportError:
+                        from engine.net_transport import get_cli_proxy_args  # type: ignore
+                    px_args = get_cli_proxy_args("curl", category="media_download", is_authenticated=False)
+                    cmd = [
+                        "curl", "-sSL", "--http2", "--max-time", "15",
+                        *px_args,
+                        "-H", "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                        "-H", "Accept: image/avif,image/webp,image/*,*/*;q=0.8",
+                        "-H", "Referer: https://www.instagram.com/",
+                        url,
+                    ]
+                    proc = _subprocess.run(cmd, capture_output=True, timeout=18)
+                    if proc.returncode == 0 and proc.stdout and len(proc.stdout) > 128:
+                        img_bytes = proc.stdout
+            except Exception as e:
+                emit_engine_log("W", "Avatar", f"Avatar curl fallback failed: {e}")
+
+        if img_bytes:
+            try:
+                raw_sha = hashlib.sha256(img_bytes).hexdigest()
+                cand_dhash = compute_avatar_dhash(img_bytes)
                 effective_hash = cand_dhash or raw_sha
 
                 # 1. Exact SHA-256 match against previous avatar
@@ -254,18 +288,18 @@ def sync_profile_avatar(profile: Dict[str, Any], session: Optional[requests.Sess
                 history_path = os.path.join(profile_dir, history_filename)
 
                 with open(history_path, "wb") as f:
-                    f.write(r.content)
+                    f.write(img_bytes)
                 with open(current_path, "wb") as f:
-                    f.write(r.content)
+                    f.write(img_bytes)
 
                 profile["avatar_hash"] = effective_hash
                 rel_path = f"archives/{safe_target_id}/profile/{history_filename}"
                 with open(key_file, "w", encoding="utf-8") as kf:
                     kf.write(f"{asset_key}||{effective_hash}||{rel_path}||{raw_sha}")
-
+                emit_engine_log("I", "Avatar", f"Archived avatar {rel_path} ({len(img_bytes)} bytes)")
                 return rel_path
-        except Exception as e:
-            sys.stderr.write(f"Avatar sync error: {e}\n")
+            except Exception as e:
+                emit_engine_log("W", "Avatar", f"Avatar save error: {e}")
 
     if stored_rel and os.path.exists(resolve_archive_fs_path(stored_rel)):
         if baseline_dhash or stored_hash:

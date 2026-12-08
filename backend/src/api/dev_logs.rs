@@ -453,38 +453,41 @@ fn collect_filtered_entries(
         .map(|g| g.entries.iter().cloned().collect())
         .unwrap_or_default();
 
-    // Include tail of legacy logs/instalogger.log only if it has non-empty content
-    if let Ok(content) = std::fs::read_to_string("logs/instalogger.log") {
-        let file_mtime = std::fs::metadata("logs/instalogger.log")
-            .and_then(|m| m.modified())
-            .ok()
-            .map(|st| chrono::DateTime::<Utc>::from(st).to_rfc3339())
-            .unwrap_or_else(|| Utc::now().to_rfc3339());
-        let mut disk_id = 10_000_000u64;
-        for line in content.lines().rev().take(250).collect::<Vec<_>>().into_iter().rev() {
-            let cleaned_line = strip_ansi(line);
-            let trimmed = cleaned_line.trim();
-            if trimmed.is_empty() {
-                continue;
+    // Include tail of legacy logs/instalogger.log only when the structured ring buffer is empty
+    // so structured runtime tags (Tor, Proxy, NetworkShield, CommentsAPI, etc.) are never drowned out.
+    if entries.is_empty() {
+        if let Ok(content) = std::fs::read_to_string("logs/instalogger.log") {
+            let file_mtime = std::fs::metadata("logs/instalogger.log")
+                .and_then(|m| m.modified())
+                .ok()
+                .map(|st| chrono::DateTime::<Utc>::from(st).to_rfc3339())
+                .unwrap_or_else(|| Utc::now().to_rfc3339());
+            let mut disk_id = 10_000_000u64;
+            for line in content.lines().rev().take(120).collect::<Vec<_>>().into_iter().rev() {
+                let cleaned_line = strip_ansi(line);
+                let trimmed = cleaned_line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let level = if trimmed.contains("ERROR") || trimmed.contains("ERR") {
+                    "E"
+                } else if trimmed.contains("WARN") {
+                    "W"
+                } else if trimmed.contains("DEBUG") {
+                    "D"
+                } else {
+                    "I"
+                };
+                let ts = parse_line_timestamp(trimmed).unwrap_or_else(|| file_mtime.clone());
+                entries.push(DevLogEntry {
+                    id: disk_id,
+                    timestamp: ts,
+                    level: level.to_string(),
+                    tag: "LogFile".to_string(),
+                    message: redact_secrets(trimmed),
+                });
+                disk_id += 1;
             }
-            let level = if trimmed.contains("ERROR") || trimmed.contains("ERR") {
-                "E"
-            } else if trimmed.contains("WARN") {
-                "W"
-            } else if trimmed.contains("DEBUG") {
-                "D"
-            } else {
-                "I"
-            };
-            let ts = parse_line_timestamp(trimmed).unwrap_or_else(|| file_mtime.clone());
-            entries.push(DevLogEntry {
-                id: disk_id,
-                timestamp: ts,
-                level: level.to_string(),
-                tag: "LogFile".to_string(),
-                message: redact_secrets(trimmed),
-            });
-            disk_id += 1;
         }
     }
 
@@ -657,12 +660,72 @@ pub async fn export_dev_logs(Query(query): Query<DevLogsExportQuery>) -> impl In
     }
 }
 
-pub async fn clear_dev_logs() -> impl IntoResponse {
+/// Clears the in-memory diagnostic ring buffer and truncates/removes every log file under `logs/`.
+/// Returns the approximate number of bytes freed on disk.
+pub fn clear_all_logs() -> u64 {
     if let Ok(mut guard) = buffer().lock() {
         guard.entries.clear();
     }
-    let _ = std::fs::write("logs/instalogger.log", "");
-    let _ = std::fs::write(JSONL_LOG_PATH, "");
+    let mut freed_bytes: u64 = 0;
+
+    fn truncate_or_remove_path(path: &std::path::Path, freed: &mut u64) {
+        let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let keep_in_place = name.ends_with(".log") || name.ends_with(".jsonl");
+        if keep_in_place {
+            let truncated = std::fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(path)
+                .is_ok()
+                || std::fs::write(path, "").is_ok();
+            if truncated {
+                *freed = freed.saturating_add(size);
+            }
+        } else if std::fs::remove_file(path).is_ok() {
+            *freed = freed.saturating_add(size);
+        }
+    }
+
+    let logs_dir = std::path::Path::new("logs");
+    if let Ok(read_dir) = std::fs::read_dir(logs_dir) {
+        for entry in read_dir.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                truncate_or_remove_path(&path, &mut freed_bytes);
+            } else if path.is_dir() {
+                if let Ok(sub) = std::fs::read_dir(&path) {
+                    for child in sub.flatten() {
+                        let cp = child.path();
+                        if cp.is_file() {
+                            truncate_or_remove_path(&cp, &mut freed_bytes);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Ensure known log files are truncated/removed even if outside the directory walk
+    for known in ["logs/instalogger.log", JSONL_LOG_PATH] {
+        let p = std::path::Path::new(known);
+        if p.exists() {
+            let _ = std::fs::OpenOptions::new().write(true).truncate(true).open(p);
+        }
+    }
     let _ = std::fs::remove_file(JSONL_LOG_ROTATED_PATH);
-    (StatusCode::OK, Json(json!({ "status": "ok" })))
+
+    freed_bytes
+}
+
+pub async fn clear_dev_logs() -> impl IntoResponse {
+    let freed_bytes = clear_all_logs();
+    (
+        StatusCode::OK,
+        Json(json!({ "status": "ok", "freed_bytes": freed_bytes })),
+    )
 }

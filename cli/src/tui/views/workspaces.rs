@@ -640,7 +640,8 @@ pub(super) fn render_storage(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
         Span::styled(format!(" {}: {} ", tr(l, Key::StorageArchives), format_bytes(st.archives_bytes)), Style::default().fg(app.palette.accent)),
         Span::styled(format!("· {}: {} ", tr(l, Key::StorageDb), format_bytes(st.db_bytes)), Style::default().fg(app.palette.success)),
         Span::styled(format!("· {}: {} ", tr(l, Key::StorageCache), format_bytes(st.repost_cache_bytes + st.comment_cache_bytes)), Style::default().fg(app.palette.warning)),
-        Span::styled(format!("· {}: {}", tr(l, Key::StorageLogsOrphans), format_bytes(st.logs_bytes + st.orphan_bytes)), Style::default().fg(app.palette.danger)),
+        Span::styled(format!("· Logs: {} ", format_bytes(st.logs_bytes)), Style::default().fg(app.palette.danger)),
+        Span::styled(format!("· Orphans: {}", format_bytes(st.orphan_bytes)), Style::default().fg(app.palette.danger)),
     ]);
     let vault_line = Line::from(Span::styled(
         format!(
@@ -771,6 +772,15 @@ pub(super) fn render_system(f: &mut Frame, area: Rect, app: &App) {
                 ),
                 (tr(l, Key::SetLanguage), app.lang.code().to_uppercase()),
                 (tr(l, Key::SetTheme), app.cfg.theme.as_str().to_string()),
+                (
+                    tr(l, Key::SetExportDir),
+                    if app.cfg.default_export_dir.trim().is_empty() {
+                        ".".to_string()
+                    } else {
+                        app.cfg.default_export_dir.clone()
+                    },
+                ),
+                (tr(l, Key::SetAskExportPath), on_off(l, app.cfg.ask_export_path).into()),
             ];
             let items: Vec<ListItem> = rows
                 .iter()
