@@ -499,8 +499,6 @@ def action_archive_blitz(target: str, output_dir: str, session_path: Optional[st
         items.append(item)
 
     post_items_count = len(seen_shortcodes)
-    # Posts are authoritative for vanish detection ONLY when we know expected_posts > 0,
-    # our limit covers the full grid, and we actually fetched every expected post/reel.
     posts_authoritative = bool(
         expected_posts > 0
         and effective_limit >= expected_posts

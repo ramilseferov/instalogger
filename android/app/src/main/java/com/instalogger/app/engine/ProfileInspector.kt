@@ -102,11 +102,16 @@ class ProfileInspector(
     private val missingHighlightTrayStrikes = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val missingHighlightItemStrikes = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
+    private enum class MetricKind(val label: String) {
+        FOLLOWERS("followers"),
+        FOLLOWING("following")
+    }
+
     private fun stabilizeMetricCount(
         key: String,
         oldVal: Long,
         newVal: Long,
-        metric: String,
+        kind: MetricKind,
         username: String
     ): Long {
         if (oldVal <= 0L || newVal == oldVal) {
@@ -114,20 +119,17 @@ class ProfileInspector(
             return newVal
         }
         val delta = kotlin.math.abs(newVal - oldVal)
-        val requiredConfirms = when (metric) {
-            "followers" -> when {
-                newVal <= 0L -> 3
-                oldVal >= 100L && newVal * 2L < oldVal -> 3
+        val requiredConfirms = when (kind) {
+            MetricKind.FOLLOWERS -> when {
+                newVal <= 0L || (oldVal >= 100L && newVal * 2L < oldVal) -> 3
                 oldVal >= 100L && ((delta >= 25L && delta * 100L >= oldVal * 5L) || delta >= 150L) -> 2
                 else -> 0
             }
-            "following" -> when {
-                newVal <= 0L && oldVal >= 5L -> 3
-                oldVal >= 10L && newVal * 2L < oldVal -> 3
+            MetricKind.FOLLOWING -> when {
+                (newVal <= 0L && oldVal >= 5L) || (oldVal >= 10L && newVal * 2L < oldVal) -> 3
                 oldVal >= 20L && delta >= 20L -> 2
                 else -> 0
             }
-            else -> 0
         }
         if (requiredConfirms <= 0) {
             pendingMetricConfirmMap.remove(key)
@@ -151,7 +153,7 @@ class ProfileInspector(
             pendingMetricConfirmMap[key] = newVal to hits
             AppLogger.i(
                 "ProfileInspector",
-                "Metric anomaly guard(@$username) $metric: $oldVal -> $newVal held ($hits/$requiredConfirms)"
+                "Metric guard(@$username) ${kind.label}: $oldVal -> $newVal held ($hits/$requiredConfirms)"
             )
             oldVal
         }
@@ -311,14 +313,14 @@ class ProfileInspector(
                 key = "$cleanUser:followers",
                 oldVal = existing.followersCount,
                 newVal = rawSnapshot.followersCount,
-                metric = "followers",
+                kind = MetricKind.FOLLOWERS,
                 username = cleanUser
             )
             val stabilizedFollowing = stabilizeMetricCount(
                 key = "$cleanUser:following",
                 oldVal = existing.followingCount,
                 newVal = rawSnapshot.followingCount,
-                metric = "following",
+                kind = MetricKind.FOLLOWING,
                 username = cleanUser
             )
             rawSnapshot.copy(

@@ -111,48 +111,42 @@ fn test_unhydrated_target_emits_no_spurious_changes() {
 
 #[test]
 fn test_metric_stabilizer_suppresses_zero_drops_and_single_tick_cdn_glitches() {
-    use instalogger_backend::scheduler::stabilize_metric_value;
+    use instalogger_backend::scheduler::{stabilize_metric_value, MetricKind};
     use std::collections::HashMap;
 
     let mut pending: HashMap<String, (i64, u32)> = HashMap::new();
 
-    // 1. Sudden drop from 5,159,373 followers to 0 must be held (needs 3 consecutive scrapes)
-    let (v1, held1) = stabilize_metric_value(&mut pending, "t1:followers", 5_159_373, 0, "followers");
+    let (v1, held1) = stabilize_metric_value(&mut pending, "t1:followers", 5_159_373, 0, MetricKind::Followers);
     assert!(held1);
     assert_eq!(v1, 5_159_373);
 
-    let (v2, held2) = stabilize_metric_value(&mut pending, "t1:followers", 5_159_373, 0, "followers");
+    let (v2, held2) = stabilize_metric_value(&mut pending, "t1:followers", 5_159_373, 0, MetricKind::Followers);
     assert!(held2);
     assert_eq!(v2, 5_159_373);
 
-    // Next scrape bounces back to normal -> clears pending with zero false alert!
-    let (v3, held3) = stabilize_metric_value(&mut pending, "t1:followers", 5_159_373, 5_159_371, "followers");
+    let (v3, held3) = stabilize_metric_value(&mut pending, "t1:followers", 5_159_373, 5_159_371, MetricKind::Followers);
     assert!(!held3);
     assert_eq!(v3, 5_159_371);
     assert!(pending.is_empty());
 
-    // 2. Single-tick CDN oscillation (+434 on 5M account) must wait for 2nd confirmation
-    let (s1, held_s1) = stabilize_metric_value(&mut pending, "t1:followers", 5_159_394, 5_159_828, "followers");
+    let (s1, held_s1) = stabilize_metric_value(&mut pending, "t1:followers", 5_159_394, 5_159_828, MetricKind::Followers);
     assert!(held_s1);
     assert_eq!(s1, 5_159_394);
-    // Bounces back -> never alerted!
-    let (s2, held_s2) = stabilize_metric_value(&mut pending, "t1:followers", 5_159_394, 5_159_381, "followers");
+    let (s2, held_s2) = stabilize_metric_value(&mut pending, "t1:followers", 5_159_394, 5_159_381, MetricKind::Followers);
     assert!(!held_s2);
     assert_eq!(s2, 5_159_381);
 
-    // 3. Genuine 2-check sustained change (+500 twice in a row) IS accepted on 2nd tick
-    let (g1, held_g1) = stabilize_metric_value(&mut pending, "t2:followers", 10_000, 10_500, "followers");
+    let (g1, held_g1) = stabilize_metric_value(&mut pending, "t2:followers", 10_000, 10_500, MetricKind::Followers);
     assert!(held_g1);
     assert_eq!(g1, 10_000);
-    let (g2, held_g2) = stabilize_metric_value(&mut pending, "t2:followers", 10_000, 10_520, "followers");
+    let (g2, held_g2) = stabilize_metric_value(&mut pending, "t2:followers", 10_000, 10_520, MetricKind::Followers);
     assert!(!held_g2);
     assert_eq!(g2, 10_520);
 
-    // 4. Single-tick media_count drop must wait for 2nd confirmation
-    let (m1, held_m1) = stabilize_metric_value(&mut pending, "t2:media", 26, 20, "media");
+    let (m1, held_m1) = stabilize_metric_value(&mut pending, "t2:media", 26, 20, MetricKind::Media);
     assert!(held_m1);
     assert_eq!(m1, 26);
-    let (m2, held_m2) = stabilize_metric_value(&mut pending, "t2:media", 26, 20, "media");
+    let (m2, held_m2) = stabilize_metric_value(&mut pending, "t2:media", 26, 20, MetricKind::Media);
     assert!(!held_m2);
     assert_eq!(m2, 20);
 }

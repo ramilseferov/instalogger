@@ -458,27 +458,22 @@ mod tests {
     fn sanitize_tui_text_strips_skin_tone_zwj_and_ambiguous_pictographs() {
         use output::table::{sanitize_tui_text, truncate_display};
 
-        // Skin-tone modifier must be stripped so bare brown square never ghosts on Termux
         let skin = sanitize_tui_text("🤙🏿🤙🏿");
         assert!(!skin.contains('\u{1F3FF}'));
         assert_eq!(skin, "🤙🤙");
 
-        // ZWJ family sequence collapses cleanly without cursor desync
         let family = sanitize_tui_text("Hi 👨‍👩‍👧‍👦 ok");
         assert!(!family.contains('\u{200D}'));
         assert!(family.starts_with("Hi "));
         assert!(family.ends_with(" ok"));
 
-        // Eye with VS16 (width-1 pictograph in unicode-width, width-2 in Android fonts) is normalized
         let eye = sanitize_tui_text("test 👁️ end");
         assert!(!eye.contains('\u{FE0F}'));
         assert!(!eye.contains('👁'));
 
-        // Regional indicator flags become exact-width ASCII codes
         let flag = sanitize_tui_text("Baku 🇦🇿");
         assert_eq!(flag, "Baku [AZ]");
 
-        // Truncation never leaves stray skin-tone modifiers or panics
         let cut = truncate_display("🤙🏿🤙🏿🤙🏿🤙🏿🤙🏿", 6);
         assert!(!cut.contains('\u{1F3FF}'));
         assert!(unicode_width::UnicodeWidthStr::width(cut.as_str()) <= 6);

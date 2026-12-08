@@ -28,13 +28,23 @@ impl Column {
     }
 }
 
-/// Sanitizes arbitrary user/Instagram text so Termux/Android terminal emulators and
-/// Ratatui's `unicode-width` cell calculator NEVER disagree on column widths:
-/// - Strips Fitzpatrick skin-tone modifiers (`U+1F3FB..=U+1F3FF`) that otherwise leave `🟫` ghosts.
-/// - Collapses ZWJ (`U+200D`) multi-emoji clusters (family/profession emojis) to their base glyph.
-/// - Strips Variation Selectors (`U+FE0E`/`U+FE0F`), keycap combiners (`U+20E3`), and tag chars.
-/// - Converts Regional Indicator flag pairs (`🇦🇿`) to `[AZ]`.
-/// - Normalizes pictographs whose `unicode-width` is 1 (e.g. `👁`) but Android fonts draw as 2 cells.
+fn is_ignored_tui_codepoint(cp: u32) -> bool {
+    (0x1F3FB..=0x1F3FF).contains(&cp)
+        || matches!(cp, 0xFE0E | 0xFE0F | 0x200C | 0x20E3 | 0x00AD)
+        || (0xE0000..=0xE007F).contains(&cp)
+}
+
+fn is_regional_indicator(cp: u32) -> bool {
+    (0x1F1E6..=0x1F1FF).contains(&cp)
+}
+
+fn is_ambiguous_pictograph(ch: char, width: usize) -> bool {
+    let cp = ch as u32;
+    let in_pictograph_block = (0x1F000..=0x1FAFF).contains(&cp)
+        || ((0x2600..=0x27BF).contains(&cp) && !matches!(ch, '✓' | '✕'));
+    in_pictograph_block && width != 2
+}
+
 pub fn sanitize_tui_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -43,7 +53,6 @@ pub fn sanitize_tui_text(text: &str) -> String {
     while let Some(ch) = chars.next() {
         let cp = ch as u32;
 
-        // Control chars / newlines / tabs -> single space
         if ch.is_control() {
             if matches!(ch, '\n' | '\r' | '\t') {
                 out.push(' ');
@@ -52,18 +61,12 @@ pub fn sanitize_tui_text(text: &str) -> String {
             continue;
         }
 
-        // ZWJ joins multiple emojis into 1 wide glyph on Termux while unicode-width sums each one:
-        // drop the ZWJ and the joined codepoint(s) so cell width stays exact.
         if cp == 0x200D {
             skip_next_zwj_part = true;
             continue;
         }
 
-        // Always strip skin-tone modifiers, variation selectors, ZWNJ, keycap combiner, tag block, soft hyphen
-        if (0x1F3FB..=0x1F3FF).contains(&cp)
-            || matches!(cp, 0xFE0E | 0xFE0F | 0x200C | 0x20E3 | 0x00AD)
-            || (0xE0000..=0xE007F).contains(&cp)
-        {
+        if is_ignored_tui_codepoint(cp) {
             continue;
         }
 
@@ -72,36 +75,27 @@ pub fn sanitize_tui_text(text: &str) -> String {
             continue;
         }
 
-        // Regional Indicator flag pairs (🇦🇿 -> [AZ])
-        if (0x1F1E6..=0x1F1FF).contains(&cp) {
+        if is_regional_indicator(cp) {
             if let Some(&next_ch) = chars.peek() {
                 let next_cp = next_ch as u32;
-                if (0x1F1E6..=0x1F1FF).contains(&next_cp) {
+                if is_regional_indicator(next_cp) {
                     chars.next();
-                    let a = ((cp - 0x1F1E6) as u8 + b'A') as char;
-                    let b = ((next_cp - 0x1F1E6) as u8 + b'A') as char;
                     out.push('[');
-                    out.push(a);
-                    out.push(b);
+                    out.push(((cp - 0x1F1E6) as u8 + b'A') as char);
+                    out.push(((next_cp - 0x1F1E6) as u8 + b'A') as char);
                     out.push(']');
-                    continue;
                 }
             }
             continue;
         }
 
-        // Pictographs / dingbats that unicode-width measures as 1 cell but Android emoji fonts draw as 2 cells
-        // (preserve our intentional UI glyphs ✓ and ✕).
-        let is_pictograph_block = (0x1F000..=0x1FAFF).contains(&cp)
-            || ((0x2600..=0x27BF).contains(&cp) && !matches!(ch, '✓' | '✕'));
-        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
-        if is_pictograph_block && w != 2 {
+        let width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if is_ambiguous_pictograph(ch, width) {
             out.push('•');
             continue;
         }
 
-        // Drop stray zero-width combining marks that break cell alignment
-        if w == 0 {
+        if width == 0 {
             continue;
         }
 
