@@ -840,15 +840,29 @@ impl Scheduler {
         }
 
         // 2. Fallback: download directly from profile_pic_url into target's profile/ directory
+        //    (strictly honoring Network Shield routing & Kill-Switch for media_downloads)
         let clean_url = profile_pic_url.trim();
         if !clean_url.starts_with("https://") && !clean_url.starts_with("http://") {
             return None;
         }
-        let client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-            .build()
-            .ok()?;
+            .no_proxy()
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        if let Some(ref shield) = self.worker.network_shield {
+            match shield.effective_route_uri("media_downloads") {
+                Ok(Some(proxy_uri)) => {
+                    if let Ok(px) = reqwest::Proxy::all(&proxy_uri) {
+                        builder = builder.proxy(px);
+                    } else {
+                        return None;
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => return None, // Kill-Switch fail-closed
+            }
+        }
+        let client = builder.build().ok()?;
         let resp = client.get(clean_url).send().await.ok()?;
         if !resp.status().is_success() {
             return None;

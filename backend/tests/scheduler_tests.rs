@@ -23,7 +23,7 @@ fn test_state_machine_transition_detection() {
         check_interval_seconds: 300,
         session_policy: "auto".to_string(),
         api_gateway_policy: "global".to_string(),
-        last_checked_at: None,
+        last_checked_at: Some(Utc::now()),
         last_status_change_at: None,
         created_at: Utc::now(),
     };
@@ -61,4 +61,50 @@ fn test_state_machine_transition_detection() {
     assert!(events
         .iter()
         .any(|e| e.event_type == "avatar_change" && e.new_value == "archives/12345678/profile/avatar_new.jpg"));
+}
+
+#[test]
+fn test_unhydrated_target_emits_no_spurious_changes() {
+    let old_target = Target {
+        id: "usr_newuser".to_string(),
+        username: "newuser".to_string(),
+        full_name: String::new(),
+        biography: String::new(),
+        is_private: false,
+        followed_by_viewer: false,
+        media_count: 0,
+        followers_count: 0,
+        following_count: 0,
+        latest_story_at: 0,
+        profile_pic_path: None,
+        avatar_hash: None,
+        profile_hash: None,
+        status: "active".to_string(),
+        turbo_mode: false,
+        check_interval_seconds: 300,
+        session_policy: "auto".to_string(),
+        api_gateway_policy: "global".to_string(),
+        last_checked_at: None,
+        last_status_change_at: None,
+        created_at: Utc::now(),
+    };
+
+    let hydrated = ProfileSnapshot {
+        id: "987654321".to_string(),
+        username: "newuser".to_string(),
+        full_name: "Sample User".to_string(),
+        biography: "Bio".to_string(),
+        is_private: true,
+        followed_by_viewer: false,
+        media_count: 5,
+        followers_count: 100,
+        following_count: 50,
+        latest_story_at: 0,
+        profile_pic_url: "https://example.com/pic.jpg".to_string(),
+        profile_pic_path: Some("archives/987654321/profile/avatar_1.jpg".to_string()),
+        avatar_hash: Some("hash_1".to_string()),
+        profile_hash: Some("phash_1".to_string()),
+    };
+
+    assert!(detect_changes(&old_target, &hydrated).is_empty());
 }
