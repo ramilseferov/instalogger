@@ -9,7 +9,7 @@ use crate::output::table::truncate_display;
 use crate::output::{
     format_bytes, format_count, format_relative_time, format_speed, human_provider_name,
 };
-use crate::tui::app::*;
+use crate::tui::app::{App, SystemTab, Workspace};
 
 use super::on_off;
 

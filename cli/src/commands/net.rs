@@ -32,6 +32,17 @@ pub async fn run(ctx: &AppCtx, action: NetCmd) -> Result<(), ApiError> {
             let st = with_auth(ctx, || ctx.api.update_network_config(&cfg)).await?;
             if ctx.out.json {
                 ctx.out.print_json(&st);
+            } else if st.config.mode == "tor" && st.tor.state == "error" {
+                let reason = st
+                    .tor
+                    .error_message
+                    .as_deref()
+                    .filter(|m| !m.trim().is_empty())
+                    .unwrap_or("Tor failed to start");
+                ctx.out.err(&format!("Network Shield set to Tor, but Tor failed: {}", reason));
+                if !st.tor_binary_installed {
+                    ctx.out.info("Install Tor with `instalogger net tor setup`, or configure external Tor with `instalogger net tor source external --host 127.0.0.1 --port 9050`.");
+                }
             } else {
                 ctx.out.ok(&format!(
                     "Network Shield mode: {} (route: {})",

@@ -1,5 +1,3 @@
-use serde_json::json;
-
 use crate::api::ApiError;
 use crate::cli::FollowersCmd;
 use crate::commands::{with_auth, AppCtx};
@@ -144,7 +142,6 @@ pub async fn run(ctx: &AppCtx, action: FollowersCmd) -> Result<(), ApiError> {
                     t.username, fl, fg
                 ));
             }
-            let _ = json!(null);
             Ok(())
         }
     }

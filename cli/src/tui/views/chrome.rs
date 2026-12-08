@@ -8,7 +8,7 @@ use crate::config::Lang;
 use crate::i18n::{tr, Key};
 use crate::output::table::truncate_display;
 use crate::output::{format_bytes, format_speed};
-use crate::tui::app::*;
+use crate::tui::app::{App, Workspace};
 use crate::tui::layout::Breakpoint;
 
 pub(super) fn render_nav_sidebar(f: &mut Frame, area: Rect, app: &App) {
@@ -126,8 +126,6 @@ pub(super) fn render_nav_sidebar(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(status, chunks[1]);
 }
 
-/// Sliding-window top tab bar that centers the active workspace and uses `◀`/`▶`
-/// overflow indicators so tab labels NEVER clip mid-word on narrow terminals.
 pub(super) fn render_nav_topbar(f: &mut Frame, area: Rect, app: &App) {
     let max_w = area.width as usize;
     let active_idx = app.workspace as usize;
@@ -143,7 +141,6 @@ pub(super) fn render_nav_topbar(f: &mut Frame, area: Rect, app: &App) {
         .collect();
     let widths: Vec<usize> = labels.iter().map(|s| s.chars().count()).collect();
 
-    // Reserve space for potential left/right overflow arrows ("◀ " / " ▶")
     let arrow_reserve = 4usize;
     let budget = max_w.saturating_sub(arrow_reserve).max(12);
 
@@ -157,7 +154,6 @@ pub(super) fn render_nav_topbar(f: &mut Frame, area: Rect, app: &App) {
         if !can_left && !can_right {
             break;
         }
-        // Grow symmetrically around active tab, preferring right slightly first
         if can_right && (!can_left || (end - active_idx) <= (active_idx - start)) {
             end += 1;
             used += widths[end];

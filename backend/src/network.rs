@@ -449,8 +449,29 @@ impl Drop for TorProcessHandle {
 }
 
 pub fn find_binary(names: &[&str]) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(path_var) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path_var));
+    }
+    if let Ok(prefix) = std::env::var("PREFIX") {
+        let p = PathBuf::from(prefix).join("bin");
+        if !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    }
+    for fallback in [
+        "/data/data/com.termux/files/usr/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+    ] {
+        let p = PathBuf::from(fallback);
+        if !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    }
+
+    for dir in dirs {
         for name in names {
             let candidate = dir.join(name);
             if candidate.is_file() {
@@ -994,14 +1015,32 @@ impl NetworkShieldService {
         }
 
         let Some(tor_bin) = find_binary(&["tor"]) else {
-            let ext_hint = if probe_tcp("127.0.0.1", 9050, Duration::from_millis(400)) {
-                " Detected external Tor on 127.0.0.1:9050 — switch Tor Engine Source to 'External Tor'."
-            } else if probe_tcp("127.0.0.1", 9150, Duration::from_millis(400)) {
-                " Detected external Tor on 127.0.0.1:9150 — switch Tor Engine Source to 'External Tor' (port 9150)."
-            } else {
-                " Install via `pkg install tor` (Termux) or `sudo apt install tor`, or switch to External Tor/Orbot."
-            };
-            let err_msg = format!("Tor binary not found in PATH.{}", ext_hint);
+            // If an external Tor/Orbot SOCKS5 proxy is already listening locally, connect seamlessly.
+            for port in [9050u16, 9150u16] {
+                if probe_tcp("127.0.0.1", port, Duration::from_millis(450)) {
+                    let st = TorStatusDto {
+                        state: "ready".into(),
+                        bootstrap_percent: 100,
+                        summary: format!("Local Tor SOCKS5 detected (127.0.0.1:{})", port),
+                        socks_host: "127.0.0.1".into(),
+                        socks_port: port,
+                        control_port: 0,
+                        active_bridge_mode: "none".into(),
+                        error_message: None,
+                    };
+                    crate::api::dev_logs::push_dev_log(
+                        "I",
+                        "Tor",
+                        &format!("Embedded tor binary not installed; connected to local Tor SOCKS5 on 127.0.0.1:{}", port),
+                    );
+                    if let Ok(mut g) = self.inner.lock() {
+                        g.tor_status = st.clone();
+                    }
+                    self.emit_ws_status();
+                    return Ok(st);
+                }
+            }
+            let err_msg = "Tor binary not installed. Run `instalogger net tor setup` (or `pkg install tor` in Termux), or start Orbot/Tor and switch to External Tor.".to_string();
             crate::api::dev_logs::push_dev_log("E", "Tor", &err_msg);
             let st = TorStatusDto {
                 state: "error".into(),

@@ -1,31 +1,39 @@
+mod alerts;
 mod chrome;
+mod downloads;
 mod inspector;
+mod network;
 mod profile;
-mod workspaces;
+mod profiles;
+mod storage;
+mod system;
 
 use ratatui::layout::{Alignment, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Padding, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::i18n::{tr, Key};
-use crate::theme::{logo_tui_lines, LogoSize};
-use crate::tui::app::*;
+use crate::config::Lang;
+use crate::i18n::{t_on_off, tr, Key};
+use crate::theme::{logo_tui_lines, LogoSize, Palette};
+use crate::tui::app::{App, Modal, Screen, Workspace};
 use crate::tui::layout::{centered_rect, split_frame, Breakpoint};
 use crate::tui::widgets::{render_modal, render_toast};
 
+use alerts::{render_alerts, render_trackers};
 use chrome::{render_footer, render_header, render_nav_sidebar, render_nav_topbar};
+use downloads::render_downloads;
 use inspector::render_inspector;
+use network::{render_gateway, render_shield};
 use profile::render_profile_detail;
-use workspaces::{
-    render_account, render_alerts, render_backup, render_downloads, render_gateway,
-    render_profiles, render_shield, render_storage, render_system, render_trackers,
-};
+use profiles::render_profiles;
+use storage::{render_account, render_backup, render_storage};
+use system::render_system;
 
 pub fn render(f: &mut Frame, app: &App) {
     let area = f.area();
-    if app.palette.bg_canvas != ratatui::style::Color::Reset {
+    if app.palette.bg_canvas != Color::Reset {
         f.render_widget(
             Block::default().style(Style::default().bg(app.palette.bg_canvas)),
             area,
@@ -65,23 +73,19 @@ fn render_micro_guard(f: &mut Frame, area: Rect, app: &App) {
         area.width,
         area.height
     );
-    let p = Paragraph::new(msg)
-        .alignment(Alignment::Center)
-        .style(app.palette.style_muted())
-        .wrap(Wrap { trim: true });
-    f.render_widget(p, area);
+    f.render_widget(
+        Paragraph::new(msg)
+            .alignment(Alignment::Center)
+            .style(app.palette.style_muted())
+            .wrap(Wrap { trim: true }),
+        area,
+    );
 }
 
 fn render_offline_screen(f: &mut Frame, area: Rect, app: &App) {
     let wide_card = area.width >= 60;
     let rect = centered_rect(if wide_card { 84 } else { 94 }, if wide_card { 18 } else { 16 }, area);
-    let logo_size = if rect.width >= 56 {
-        LogoSize::Full
-    } else if rect.width >= 42 {
-        LogoSize::Compact
-    } else {
-        LogoSize::Mini
-    };
+    let logo_size = logo_size_for_card(rect.width);
     let meta = vec![
         format!("INSTALOGGER  v{}", app.service_version),
         tr(app.lang, Key::AppTagline).to_string(),
@@ -103,32 +107,31 @@ fn render_offline_screen(f: &mut Frame, area: Rect, app: &App) {
     lines.push(Line::from(vec![
         Span::styled(tr(app.lang, Key::OfflineStartHint), app.palette.style_accent()),
         Span::raw("   "),
-        Span::styled(tr(app.lang, Key::OfflineRetryHint), Style::default().fg(app.palette.text_primary)),
+        Span::styled(
+            tr(app.lang, Key::OfflineRetryHint),
+            Style::default().fg(app.palette.text_primary),
+        ),
         Span::raw("   "),
         Span::styled(format!("[q] {}", tr(app.lang, Key::Quit)), app.palette.style_muted()),
     ]));
 
-    let p = Paragraph::new(lines)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(app.palette.style_border(true))
-                .padding(ratatui::widgets::Padding::new(2, 2, 1, 1)),
-        )
-        .wrap(Wrap { trim: false });
-    f.render_widget(p, rect);
+    f.render_widget(
+        Paragraph::new(lines)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(app.palette.style_border(true))
+                    .padding(Padding::new(2, 2, 1, 1)),
+            )
+            .wrap(Wrap { trim: false }),
+        rect,
+    );
 }
 
 fn render_lock_screen(f: &mut Frame, area: Rect, app: &App) {
     let wide_card = area.width >= 60;
     let rect = centered_rect(if wide_card { 84 } else { 94 }, if wide_card { 19 } else { 17 }, area);
-    let logo_size = if rect.width >= 56 {
-        LogoSize::Full
-    } else if rect.width >= 42 {
-        LogoSize::Compact
-    } else {
-        LogoSize::Mini
-    };
+    let logo_size = logo_size_for_card(rect.width);
     let meta = vec![
         "INSTALOGGER".to_string(),
         tr(app.lang, Key::LockTitle).to_string(),
@@ -176,21 +179,32 @@ fn render_lock_screen(f: &mut Frame, area: Rect, app: &App) {
         app.palette.style_muted(),
     )));
 
-    let p = Paragraph::new(lines)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(app.palette.style_border(true))
-                .padding(ratatui::widgets::Padding::new(2, 2, 1, 1)),
-        )
-        .wrap(Wrap { trim: false });
-    f.render_widget(p, rect);
+    f.render_widget(
+        Paragraph::new(lines)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(app.palette.style_border(true))
+                    .padding(Padding::new(2, 2, 1, 1)),
+            )
+            .wrap(Wrap { trim: false }),
+        rect,
+    );
+}
+
+fn logo_size_for_card(width: u16) -> LogoSize {
+    if width >= 56 {
+        LogoSize::Full
+    } else if width >= 42 {
+        LogoSize::Compact
+    } else {
+        LogoSize::Mini
+    }
 }
 
 fn render_main_studio(f: &mut Frame, area: Rect, app: &App) {
     let zones = split_frame(area, app.show_inspector);
 
-    // Navigation
     if let Some(nav_rect) = zones.nav {
         if zones.bp == Breakpoint::Wide {
             render_nav_sidebar(f, nav_rect, app);
@@ -199,10 +213,8 @@ fn render_main_studio(f: &mut Frame, area: Rect, app: &App) {
         }
     }
 
-    // Header
     render_header(f, zones.header, app, zones.bp);
 
-    // Main workspace
     match app.workspace {
         Workspace::Profiles => render_profiles(f, zones.main, app, zones.bp),
         Workspace::Downloads => render_downloads(f, zones.main, app, zones.bp),
@@ -216,22 +228,18 @@ fn render_main_studio(f: &mut Frame, area: Rect, app: &App) {
         Workspace::System => render_system(f, zones.main, app),
     }
 
-    // Optional Right Inspector (Wide breakpoint)
     if let Some(insp) = zones.inspector {
         render_inspector(f, insp, app);
     }
 
-    // Context-sensitive Footer Keybar
     render_footer(f, zones.footer, app, zones.bp);
 }
-
 
 pub(super) fn yn(b: bool) -> &'static str {
     if b { "✓" } else { "·" }
 }
 
-
-pub(super) fn scope_pill(p: &crate::theme::Palette, label: &str, enabled: bool) -> Span<'static> {
+pub(super) fn scope_pill(p: &Palette, label: &str, enabled: bool) -> Span<'static> {
     if enabled {
         Span::styled(label.to_string(), Style::default().fg(p.success))
     } else {
@@ -239,8 +247,6 @@ pub(super) fn scope_pill(p: &crate::theme::Palette, label: &str, enabled: bool) 
     }
 }
 
-
-pub(super) fn on_off(lang: crate::config::Lang, b: bool) -> &'static str {
-    crate::i18n::t_on_off(lang, b)
+pub(super) fn on_off(lang: Lang, b: bool) -> &'static str {
+    t_on_off(lang, b)
 }
-

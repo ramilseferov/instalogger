@@ -194,7 +194,6 @@ pub enum Command {
         action: LogsCmd,
     },
 
-    // ─── Legacy Muscle-Memory Shortcuts (hidden from cluttering main help) ───
     #[command(hide = true)]
     Add {
         username: String,

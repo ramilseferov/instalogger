@@ -1,9 +1,11 @@
 mod bg;
+mod filters;
 mod keys;
+mod media;
 mod modals;
 mod profile_keys;
 
-use serde_json::json;
+use crossterm::event::KeyCode;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -13,7 +15,7 @@ use crate::api::ApiClient;
 use crate::config::{CliConfig, Lang};
 use crate::i18n::{tr, Key};
 use crate::theme::{Palette, TerminalCaps};
-use crate::tui::media_viewer::{self, MediaSlide, MediaViewerKind, MediaViewerState};
+use crate::tui::media_viewer::MediaSlide;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -288,7 +290,7 @@ pub enum Modal {
         query: String,
         selected: usize,
     },
-    MediaViewer(MediaViewerState),
+    MediaViewer(crate::tui::media_viewer::MediaViewerState),
     DetailViewer {
         title: String,
         lines: Vec<String>,
@@ -397,17 +399,15 @@ pub struct App {
     pub last_activity: Instant,
     pub last_poll: Instant,
 
-    // Auth / Lock state
     pub auth: AuthStatus,
     pub pin_buffer: String,
     pub lock_error: Option<String>,
     pub starting_daemon: bool,
 
-    // Global caches
     pub targets: Vec<Target>,
     pub targets_selected: usize,
     pub targets_filter: String,
-    pub targets_status_filter: usize, // 0=All, 1=Active, 2=Paused, 3=Turbo, 4=Private, 5=Error
+    pub targets_status_filter: usize,
     pub archiving_ids: HashSet<String>,
 
     pub downloads: DownloadsSnapshot,
@@ -450,28 +450,26 @@ pub struct App {
     pub system_tab: SystemTab,
     pub update_info: Option<UpdateCheckInfo>,
 
-    // Backup UI selections
     pub backup_cursor: usize,
 
-    // Profile Detail state
     pub detail_target: Option<Target>,
     pub detail_tab: ProfileTab,
-    pub detail_range_idx: usize, // 0=24h, 1=7d, 2=30d, 3=all
-    pub detail_chart_mode: usize, // 0=Both, 1=Followers, 2=Following
+    pub detail_range_idx: usize,
+    pub detail_chart_mode: usize,
     pub detail_history: Vec<FollowerHistoryPoint>,
     pub detail_media: Vec<ArchivedMedia>,
     pub detail_media_sel: usize,
-    pub detail_media_filter: usize, // 0=All, 1=Posts, 2=Reels, 3=Stories, 4=Highlights, 5=Vanished
+    pub detail_media_filter: usize,
     pub detail_media_search: String,
     pub detail_avatars: Vec<String>,
     pub detail_avatars_sel: usize,
     pub detail_rels: RelationshipsResponse,
-    pub detail_rels_kind: usize, // 0=followers, 1=following, 2=audits
+    pub detail_rels_kind: usize,
     pub detail_rels_sel: usize,
     pub detail_rels_search: String,
     pub detail_comments_shortcode: String,
     pub detail_comments_post_filter: Option<String>,
-    pub detail_comments_filter: usize, // 0=All, 1=Deleted, 2=Replies, 3=Tracked
+    pub detail_comments_filter: usize,
     pub detail_comments_search: String,
     pub detail_comments: Vec<PostComment>,
     pub detail_comments_sel: usize,
@@ -483,7 +481,6 @@ pub struct App {
     pub detail_pool: TargetPoolConfig,
     pub detail_policy_sel: usize,
 
-    // Overlays
     pub modal: Option<Modal>,
     pub toast: Option<Toast>,
 }
@@ -621,7 +618,6 @@ impl App {
         }
     }
 
-
     pub fn load_profile_detail(&mut self, target: Target) {
         let tid = target.id.clone();
         let range = ["24h", "7d", "30d", "all"][self.detail_range_idx.min(3)].to_string();
@@ -680,466 +676,34 @@ impl App {
                 .await;
         });
     }
-
-    pub fn filtered_detail_media(&self) -> Vec<&ArchivedMedia> {
-        let q = self.detail_media_search.trim().to_ascii_lowercase();
-        self.detail_media
-            .iter()
-            .filter(|m| {
-                let mt = m.media_type.to_ascii_lowercase();
-                let kind_ok = match self.detail_media_filter {
-                    1 => mt.contains("post") || mt == "image" || mt == "carousel",
-                    2 => mt.contains("reel") || mt.contains("video"),
-                    3 => mt.contains("story"),
-                    4 => mt.contains("highlight"),
-                    5 => m.is_vanished,
-                    _ => true,
-                };
-                let q_ok = q.is_empty()
-                    || m.id.to_ascii_lowercase().contains(&q)
-                    || m.media_type.to_ascii_lowercase().contains(&q)
-                    || m.caption
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .contains(&q)
-                    || m.highlight_title
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .contains(&q);
-                kind_ok && q_ok
-            })
-            .collect()
-    }
-
-    pub fn filtered_detail_comments(&self) -> Vec<&PostComment> {
-        let q = self.detail_comments_search.trim().to_ascii_lowercase();
-        let tracked_set: HashSet<String> = self
-            .trackers
-            .iter()
-            .filter(|t| t.enabled)
-            .map(|t| t.tracked_username.trim().trim_start_matches('@').to_ascii_lowercase())
-            .collect();
-        self.detail_comments
-            .iter()
-            .filter(|c| {
-                if let Some(ref sc) = self.detail_comments_post_filter {
-                    if !c.post_id.eq_ignore_ascii_case(sc) {
-                        return false;
-                    }
-                }
-                let f_ok = match self.detail_comments_filter {
-                    1 => c.is_deleted,
-                    2 => c.parent_comment_id.is_some(),
-                    3 => tracked_set.contains(&c.author_username.trim().trim_start_matches('@').to_ascii_lowercase()),
-                    _ => true,
-                };
-                if !f_ok {
-                    return false;
-                }
-                if !q.is_empty() {
-                    let hit = c.author_username.to_ascii_lowercase().contains(&q)
-                        || c.author_full_name.to_ascii_lowercase().contains(&q)
-                        || c.text.to_ascii_lowercase().contains(&q)
-                        || c.post_id.to_ascii_lowercase().contains(&q);
-                    if !hit {
-                        return false;
-                    }
-                }
-                true
-            })
-            .collect()
-    }
-
-    pub fn filtered_detail_followers(&self) -> Vec<&RelationshipUser> {
-        let q = self.detail_rels_search.trim().to_ascii_lowercase();
-        self.detail_rels
-            .followers
-            .iter()
-            .filter(|u| {
-                q.is_empty()
-                    || u.username.to_ascii_lowercase().contains(&q)
-                    || u.full_name.to_ascii_lowercase().contains(&q)
-            })
-            .collect()
-    }
-
-    pub fn filtered_detail_following(&self) -> Vec<&RelationshipUser> {
-        let q = self.detail_rels_search.trim().to_ascii_lowercase();
-        self.detail_rels
-            .following
-            .iter()
-            .filter(|u| {
-                q.is_empty()
-                    || u.username.to_ascii_lowercase().contains(&q)
-                    || u.full_name.to_ascii_lowercase().contains(&q)
-            })
-            .collect()
-    }
-
-    pub fn filtered_detail_audits(&self) -> Vec<&FollowerAudit> {
-        let q = self.detail_rels_search.trim().to_ascii_lowercase();
-        self.detail_rels
-            .audits
-            .iter()
-            .filter(|a| {
-                q.is_empty()
-                    || a.username.to_ascii_lowercase().contains(&q)
-                    || a.full_name.to_ascii_lowercase().contains(&q)
-                    || a.event_type.to_ascii_lowercase().contains(&q)
-            })
-            .collect()
-    }
-
-    pub(super) fn open_media_viewer_for_media(&mut self, target: &Target, m: &ArchivedMedia) {
-        let slide = MediaSlide {
-            label: m.id.clone(),
-            media_type: m.media_type.clone(),
-            relative_path: m.relative_file_path.clone(),
-            file_size_bytes: m.file_size_bytes.max(0) as u64,
-            cdn_url: m.cdn_url.clone(),
-        };
-        let is_post_like = matches!(
-            m.media_type.to_ascii_lowercase().as_str(),
-            "post" | "reel" | "carousel" | "image" | "video"
-        );
-        let state = MediaViewerState {
-            kind: MediaViewerKind::Media,
-            target_id: target.id.clone(),
-            target_username: target.username.clone(),
-            item_id: m.id.clone(),
-            shortcode: if is_post_like { Some(m.id.clone()) } else { None },
-            title: format!("Media ({})", m.media_type),
-            media_type: m.media_type.clone(),
-            caption: m.caption.clone().unwrap_or_default(),
-            status: m.download_status.clone(),
-            is_vanished: m.is_vanished,
-            posted_at: m.posted_at.clone(),
-            slides: vec![slide],
-            slide_idx: 0,
-            preview_lines: Vec::new(),
-            preview_loading: true,
-            preview_error: None,
-            image_dims: None,
-            resolved_local_path: None,
-            cached_bytes: None,
-        };
-        self.spawn_load_slide_preview(&state, true);
-        self.modal = Some(Modal::MediaViewer(state));
-    }
-
-    pub(super) fn open_media_viewer_for_avatar(&mut self, target: &Target, avatar_rel: &str) {
-        let fname = avatar_rel.rsplit('/').next().unwrap_or(avatar_rel).to_string();
-        let slide = MediaSlide {
-            label: fname.clone(),
-            media_type: "avatar".to_string(),
-            relative_path: avatar_rel.to_string(),
-            file_size_bytes: 0,
-            cdn_url: String::new(),
-        };
-        let state = MediaViewerState {
-            kind: MediaViewerKind::Avatar,
-            target_id: target.id.clone(),
-            target_username: target.username.clone(),
-            item_id: fname.clone(),
-            shortcode: None,
-            title: format!("Avatar · {}", fname),
-            media_type: "avatar".to_string(),
-            caption: String::new(),
-            status: "archived".to_string(),
-            is_vanished: false,
-            posted_at: String::new(),
-            slides: vec![slide],
-            slide_idx: 0,
-            preview_lines: Vec::new(),
-            preview_loading: true,
-            preview_error: None,
-            image_dims: None,
-            resolved_local_path: None,
-            cached_bytes: None,
-        };
-        self.spawn_load_slide_preview(&state, false);
-        self.modal = Some(Modal::MediaViewer(state));
-    }
-
-    pub(super) fn spawn_load_slide_preview(&self, state: &MediaViewerState, fetch_carousel_assets: bool) {
-        let api = self.api.clone();
-        let tx = self.bg_tx.clone();
-        let target_id = state.target_id.clone();
-        let item_id = state.item_id.clone();
-        let slide_idx = state.slide_idx;
-        let current_slide = state.current_slide().cloned();
-        let kind = state.kind;
-
-        tokio::spawn(async move {
-            let mut extra_slides: Option<Vec<MediaSlide>> = None;
-            let mut active_slide = current_slide;
-
-            if fetch_carousel_assets && kind == MediaViewerKind::Media {
-                if let Ok(assets) = api.list_media_assets(&target_id, &item_id).await {
-                    if assets.len() > 1 {
-                        let mapped: Vec<MediaSlide> = assets
-                            .into_iter()
-                            .map(|a| MediaSlide {
-                                label: format!("Slide {}", a.position + 1),
-                                media_type: a.media_type,
-                                relative_path: a.relative_file_path,
-                                file_size_bytes: a.file_size_bytes.max(0) as u64,
-                                cdn_url: a.cdn_url,
-                            })
-                            .collect();
-                        if let Some(s) = mapped.get(slide_idx).cloned() {
-                            active_slide = Some(s);
-                        }
-                        extra_slides = Some(mapped);
-                    }
-                }
-            }
-
-            let Some(slide) = active_slide else {
-                let _ = tx
-                    .send(BgResult::MediaPreviewReady {
-                        item_id,
-                        slide_idx,
-                        slides: extra_slides,
-                        bytes: None,
-                        local_path: None,
-                        error: Some("No media file associated with this item".into()),
-                    })
-                    .await;
-                return;
-            };
-
-            let local_path = media_viewer::find_local_archive_file(&slide.relative_path);
-            let is_vid = media_viewer::is_video_hint(&slide.media_type, &slide.relative_path);
-            if is_vid {
-                let _ = tx
-                    .send(BgResult::MediaPreviewReady {
-                        item_id,
-                        slide_idx,
-                        slides: extra_slides,
-                        bytes: None,
-                        local_path,
-                        error: None,
-                    })
-                    .await;
-                return;
-            }
-
-            let bytes = if let Some(ref lp) = local_path {
-                std::fs::read(lp).ok()
-            } else if !slide.relative_path.is_empty() {
-                api.download_archive_bytes(&slide.relative_path).await.ok()
-            } else {
-                None
-            };
-
-            let error = if bytes.is_none() {
-                Some("Image not downloaded yet (press [o] or sync media)".into())
-            } else {
-                None
-            };
-            let _ = tx
-                .send(BgResult::MediaPreviewReady {
-                    item_id,
-                    slide_idx,
-                    slides: extra_slides,
-                    bytes,
-                    local_path,
-                    error,
-                })
-                .await;
-        });
-    }
-
-    pub fn filtered_targets(&self) -> Vec<&Target> {
-        let q = self.targets_filter.to_ascii_lowercase();
-        self.targets
-            .iter()
-            .filter(|t| {
-                let st_ok = match self.targets_status_filter {
-                    1 => t.status == "active",
-                    2 => t.status == "paused",
-                    3 => t.turbo_mode,
-                    4 => t.is_private,
-                    5 => t.status == "error",
-                    _ => true,
-                };
-                let q_ok = q.is_empty()
-                    || t.username.to_ascii_lowercase().contains(&q)
-                    || t.full_name.to_ascii_lowercase().contains(&q);
-                st_ok && q_ok
-            })
-            .collect()
-    }
-
-    pub fn filtered_downloads(&self) -> Vec<&DownloadItem> {
-        self.downloads
-            .items
-            .iter()
-            .filter(|d| self.download_filter.matches(&d.status))
-            .collect()
-    }
-
-    pub fn filtered_notifications(&self) -> Vec<&NotificationRecord> {
-        self.notifications
-            .notifications
-            .iter()
-            .filter(|n| !self.notif_unread_only || !n.is_read)
-            .collect()
-    }
-
-    pub fn is_network_log(entry: &DevLogEntry) -> bool {
-        let tag_l = entry.tag.to_ascii_lowercase();
-        if matches!(
-            tag_l.as_str(),
-            "networkshield"
-                | "tor"
-                | "proxy"
-                | "nettransport"
-                | "relaygateway"
-                | "relaygatewaypy"
-                | "socks"
-                | "network"
-        ) {
-            return true;
-        }
-        let msg_l = entry.message.to_ascii_lowercase();
-        msg_l.contains("tor ")
-            || msg_l.contains("socks5")
-            || msg_l.contains("proxy")
-            || msg_l.contains("kill-switch")
-            || msg_l.contains("snowflake")
-            || msg_l.contains("obfs4")
-            || msg_l.contains("newnym")
-            || msg_l.contains("shield")
-    }
-
-    pub fn build_palette_matches(&self, query: &str) -> Vec<PaletteEntry> {
-        let q = query.trim().to_ascii_lowercase();
-        let mut all = Vec::new();
-        for ws in Workspace::ALL {
-            all.push(PaletteEntry {
-                label: ws.label(self.lang).to_string(),
-                detail: format!("Workspace [{}]", (ws as usize) + 1),
-                cmd: PaletteCmd::SwitchWorkspace(ws),
-            });
-        }
-        for t in &self.targets {
-            all.push(PaletteEntry {
-                label: format!("@{}", t.username),
-                detail: format!("{} followers · {}", t.followers_count, t.status),
-                cmd: PaletteCmd::OpenProfile(t.id.clone()),
-            });
-        }
-        all.push(PaletteEntry {
-            label: "Pause All Downloads".into(),
-            detail: "Action".into(),
-            cmd: PaletteCmd::PauseAllDownloads,
-        });
-        all.push(PaletteEntry {
-            label: "Resume All Downloads".into(),
-            detail: "Action".into(),
-            cmd: PaletteCmd::ResumeAllDownloads,
-        });
-        all.push(PaletteEntry {
-            label: "Test Cloud API Gateway".into(),
-            detail: "Action".into(),
-            cmd: PaletteCmd::TestGateway,
-        });
-        all.push(PaletteEntry {
-            label: "Refresh All Data".into(),
-            detail: "Action".into(),
-            cmd: PaletteCmd::RefreshAll,
-        });
-        all.push(PaletteEntry {
-            label: "Restart Background Service".into(),
-            detail: "Daemon".into(),
-            cmd: PaletteCmd::RestartDaemon,
-        });
-        if self.auth.enabled {
-            all.push(PaletteEntry {
-                label: "Lock Dashboard".into(),
-                detail: "Security".into(),
-                cmd: PaletteCmd::LockNow,
-            });
-        }
-
-        if q.is_empty() {
-            all
-        } else {
-            all.into_iter()
-                .filter(|e| {
-                    e.label.to_ascii_lowercase().contains(&q)
-                        || e.detail.to_ascii_lowercase().contains(&q)
-                })
-                .collect()
-        }
-    }
-
 }
 
-pub(super) fn format_comments_local_export(comments: &[PostComment], fmt: &str) -> String {
-    match fmt {
-        "csv" => {
-            let mut out = String::from("post_id,comment_id,parent_id,author,likes,deleted,created_at,text\n");
-            for c in comments {
-                let esc = c.text.replace('"', "\"\"").replace('\n', " ");
-                out.push_str(&format!(
-                    "{},{},{},{},{},{},{},\"{}\"\n",
-                    c.post_id,
-                    c.id,
-                    c.parent_comment_id.as_deref().unwrap_or(""),
-                    c.author_username,
-                    c.like_count,
-                    c.is_deleted,
-                    c.created_at,
-                    esc
-                ));
+pub(in crate::tui::app) fn clamp_index(idx: &mut usize, len: usize) {
+    if *idx >= len {
+        *idx = len.saturating_sub(1);
+    }
+}
+
+pub(in crate::tui::app) fn nav_list(sel: &mut usize, len: usize, code: KeyCode) -> bool {
+    match code {
+        KeyCode::Down | KeyCode::Char('j') => {
+            if len > 0 {
+                *sel = (*sel + 1).min(len - 1);
             }
-            out
+            true
         }
-        "md" => {
-            let mut out = format!("# Archived Comments ({})\n\n", comments.len());
-            for c in comments {
-                let del = if c.is_deleted { " `[DELETED]`" } else { "" };
-                let reply = if c.parent_comment_id.is_some() { "  - ↳ " } else { "- " };
-                out.push_str(&format!(
-                    "{}**@{}**{} (`/p/{}` · {} likes · {}): {}\n",
-                    reply,
-                    c.author_username,
-                    del,
-                    c.post_id,
-                    c.like_count,
-                    c.created_at,
-                    c.text.replace('\n', " ")
-                ));
-            }
-            out
+        KeyCode::Up | KeyCode::Char('k') => {
+            *sel = sel.saturating_sub(1);
+            true
         }
-        "txt" => {
-            let mut out = format!("Archived Comments ({})\n\n", comments.len());
-            for c in comments {
-                let del = if c.is_deleted { " [DELETED]" } else { "" };
-                let reply = if c.parent_comment_id.is_some() { "  -> " } else { "" };
-                out.push_str(&format!(
-                    "{}@{} (/p/{}){} [{} likes | {}]: {}\n",
-                    reply,
-                    c.author_username,
-                    c.post_id,
-                    del,
-                    c.like_count,
-                    c.created_at,
-                    c.text.replace('\n', " ")
-                ));
-            }
-            out
+        KeyCode::Char('g') | KeyCode::Home => {
+            *sel = 0;
+            true
         }
-        _ => serde_json::to_string_pretty(&json!({
-            "count": comments.len(),
-            "comments": comments
-        }))
-        .unwrap_or_else(|_| "{}".to_string()),
+        KeyCode::Char('G') | KeyCode::End => {
+            *sel = len.saturating_sub(1);
+            true
+        }
+        _ => false,
     }
 }

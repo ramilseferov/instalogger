@@ -1,67 +1,56 @@
 use std::time::{Duration, Instant};
 
-use crate::api::dto::*;
+use crate::api::dto::AuthStatus;
 use crate::api::ws::WsEvent;
 use crate::theme::ColorTier;
 use crate::tui::media_viewer::{self, MediaSlide, MediaViewerKind, MediaViewerState};
 
-use super::{App, BgResult, Modal, Screen, ToastKind, Workspace};
+use super::{clamp_index, App, BgResult, Modal, Screen, ToastKind, Workspace};
 
 impl App {
     pub fn spawn_rebootstrap(&self) {
         let api = self.api.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
-            match api.health().await {
-                Ok(h) => {
-                    let auth = api.auth_status().await.unwrap_or_default();
-                    let _ = tx
-                        .send(BgResult::Bootstrap {
-                            online: true,
-                            version: h.version,
-                            auth,
-                        })
-                        .await;
-                }
-                Err(_) => {
-                    let _ = tx
-                        .send(BgResult::Bootstrap {
-                            online: false,
-                            version: String::new(),
-                            auth: AuthStatus::default(),
-                        })
-                        .await;
-                }
-            }
+            let msg = match api.health().await {
+                Ok(h) => BgResult::Bootstrap {
+                    online: true,
+                    version: h.version,
+                    auth: api.auth_status().await.unwrap_or_default(),
+                },
+                Err(_) => BgResult::Bootstrap {
+                    online: false,
+                    version: String::new(),
+                    auth: AuthStatus::default(),
+                },
+            };
+            let _ = tx.send(msg).await;
         });
     }
 
     pub fn refresh_all(&self) {
-        self.refresh_workspace(Workspace::Profiles);
-        self.refresh_workspace(Workspace::Downloads);
-        self.refresh_workspace(Workspace::Alerts);
-        self.refresh_workspace(Workspace::Gateway);
-        self.refresh_workspace(Workspace::Shield);
-        self.refresh_workspace(Workspace::Storage);
-        self.refresh_workspace(Workspace::System);
-        self.refresh_workspace(Workspace::Trackers);
+        for ws in [
+            Workspace::Profiles,
+            Workspace::Downloads,
+            Workspace::Alerts,
+            Workspace::Gateway,
+            Workspace::Shield,
+            Workspace::Storage,
+            Workspace::System,
+            Workspace::Trackers,
+        ] {
+            self.refresh_workspace(ws);
+        }
     }
 
     pub fn refresh_workspace(&self, ws: Workspace) {
         let api = self.api.clone();
         let tx = self.bg_tx.clone();
         let log_lvl = self.logs_level.clone();
-        let log_cat = if self.logs_network_only {
-            Some("network".to_string())
-        } else {
-            None
-        };
+        let log_cat = self.logs_network_only.then(|| "network".to_string());
         let log_problems = self.logs_problems_only;
-        let log_q = if self.logs_search.is_empty() {
-            None
-        } else {
-            Some(self.logs_search.clone())
-        };
+        let log_q = (!self.logs_search.is_empty()).then(|| self.logs_search.clone());
+
         tokio::spawn(async move {
             match ws {
                 Workspace::Profiles => {
@@ -145,7 +134,6 @@ impl App {
         });
     }
 
-
     pub fn on_ws_event(&mut self, ev: WsEvent) {
         match ev {
             WsEvent::Connected => self.ws_connected = true,
@@ -162,7 +150,9 @@ impl App {
                     self.refresh_workspace(Workspace::Profiles);
                 }
             }
-            WsEvent::ChangeDetected { .. } | WsEvent::MediaEvent { .. } | WsEvent::RepostVanished { .. } => {
+            WsEvent::ChangeDetected { .. }
+            | WsEvent::MediaEvent { .. }
+            | WsEvent::RepostVanished { .. } => {
                 self.refresh_workspace(Workspace::Profiles);
                 self.refresh_workspace(Workspace::Alerts);
             }
@@ -185,13 +175,12 @@ impl App {
                         return;
                     }
                 }
-                if !self.logs_search.trim().is_empty() {
-                    let q = self.logs_search.trim().to_ascii_lowercase();
-                    if !entry.message.to_ascii_lowercase().contains(&q)
-                        && !entry.tag.to_ascii_lowercase().contains(&q)
-                    {
-                        return;
-                    }
+                let q = self.logs_search.trim().to_ascii_lowercase();
+                if !q.is_empty()
+                    && !entry.message.to_ascii_lowercase().contains(&q)
+                    && !entry.tag.to_ascii_lowercase().contains(&q)
+                {
+                    return;
                 }
                 self.logs.push(entry);
                 if self.logs.len() > 2000 {
@@ -203,9 +192,7 @@ impl App {
             }
             WsEvent::NetworkShieldUpdated(st) => {
                 self.shield = st;
-                if self.shield_selected >= self.shield.proxies.len() {
-                    self.shield_selected = self.shield.proxies.len().saturating_sub(1);
-                }
+                clamp_index(&mut self.shield_selected, self.shield.proxies.len());
             }
             WsEvent::Other(_) => {}
         }
@@ -213,11 +200,7 @@ impl App {
 
     pub fn on_bg_result(&mut self, res: BgResult) {
         match res {
-            BgResult::Bootstrap {
-                online,
-                version,
-                auth,
-            } => {
+            BgResult::Bootstrap { online, version, auth } => {
                 self.starting_daemon = false;
                 if !online {
                     self.screen = Screen::Offline;
@@ -236,42 +219,30 @@ impl App {
             }
             BgResult::Targets(list) => {
                 self.targets = list;
-                if self.targets_selected >= self.targets.len() {
-                    self.targets_selected = self.targets.len().saturating_sub(1);
-                }
+                clamp_index(&mut self.targets_selected, self.targets.len());
             }
             BgResult::Downloads(snap) => {
                 self.archiving_ids = snap.archiving_targets.iter().cloned().collect();
                 self.downloads = snap;
                 let n = self.filtered_downloads().len();
-                if self.downloads_selected >= n {
-                    self.downloads_selected = n.saturating_sub(1);
-                }
+                clamp_index(&mut self.downloads_selected, n);
             }
             BgResult::Notifications(n) => {
                 self.notifications = n;
                 let len = self.filtered_notifications().len();
-                if self.notif_selected >= len {
-                    self.notif_selected = len.saturating_sub(1);
-                }
+                clamp_index(&mut self.notif_selected, len);
             }
             BgResult::NotificationRules(rules) => {
                 self.notif_rules = rules;
-                if self.rules_selected >= self.notif_rules.len() {
-                    self.rules_selected = self.notif_rules.len().saturating_sub(1);
-                }
+                clamp_index(&mut self.rules_selected, self.notif_rules.len());
             }
             BgResult::Trackers(list) => {
                 self.trackers = list;
-                if self.trackers_selected >= self.trackers.len() {
-                    self.trackers_selected = self.trackers.len().saturating_sub(1);
-                }
+                clamp_index(&mut self.trackers_selected, self.trackers.len());
             }
             BgResult::Gateway(gw) => {
                 self.gateway = gw;
-                if self.gateway_selected >= self.gateway.keys.len() {
-                    self.gateway_selected = self.gateway.keys.len().saturating_sub(1);
-                }
+                clamp_index(&mut self.gateway_selected, self.gateway.keys.len());
             }
             BgResult::GatewayTested(report, gw) => {
                 self.gateway = gw;
@@ -290,19 +261,14 @@ impl App {
             }
             BgResult::Shield(st) => {
                 self.shield = st;
-                if self.shield_selected >= self.shield.proxies.len() {
-                    self.shield_selected = self.shield.proxies.len().saturating_sub(1);
-                }
+                clamp_index(&mut self.shield_selected, self.shield.proxies.len());
             }
             BgResult::ShieldProbed(probe, st) => {
                 self.shield = st;
                 if probe.ok {
                     let ip = probe.exit_ip.clone().unwrap_or_else(|| "—".into());
                     let cc = probe.exit_country.clone().unwrap_or_default();
-                    self.toast(
-                        ToastKind::Ok,
-                        format!("Shield OK: {} {} ({} ms)", ip, cc, probe.latency_ms),
-                    );
+                    self.toast(ToastKind::Ok, format!("Shield OK: {} {} ({} ms)", ip, cc, probe.latency_ms));
                 } else {
                     self.toast(
                         ToastKind::Err,
@@ -313,9 +279,7 @@ impl App {
             }
             BgResult::Storage(st) => {
                 self.storage = st;
-                if self.storage_selected >= self.storage.targets.len() {
-                    self.storage_selected = self.storage.targets.len().saturating_sub(1);
-                }
+                clamp_index(&mut self.storage_selected, self.storage.targets.len());
             }
             BgResult::Providers(list) => self.providers = list,
             BgResult::Settings(s) => self.settings = s,
@@ -359,11 +323,7 @@ impl App {
             }
             BgResult::CommentsLoaded(sc, list) => {
                 self.detail_comments_shortcode = sc.clone();
-                if sc.is_empty() {
-                    self.detail_comments_post_filter = None;
-                } else {
-                    self.detail_comments_post_filter = Some(sc);
-                }
+                self.detail_comments_post_filter = (!sc.is_empty()).then_some(sc);
                 self.detail_comments = list;
                 self.detail_comments_sel = 0;
             }
@@ -375,6 +335,8 @@ impl App {
                 local_path,
                 error,
             } => {
+                let truecolor = matches!(self.caps.color, ColorTier::Truecolor);
+                let unicode = self.palette.unicode;
                 if let Some(Modal::MediaViewer(ref mut st)) = self.modal {
                     if st.item_id == item_id {
                         if let Some(new_slides) = slides {
@@ -387,14 +349,7 @@ impl App {
                             st.preview_loading = false;
                             st.resolved_local_path = local_path;
                             if let Some(raw) = bytes {
-                                let truecolor = matches!(self.caps.color, ColorTier::Truecolor);
-                                match media_viewer::render_image_preview(
-                                    &raw,
-                                    44,
-                                    20,
-                                    self.palette.unicode,
-                                    truecolor,
-                                ) {
+                                match media_viewer::render_image_preview(&raw, 44, 20, unicode, truecolor) {
                                     Ok((lines, dims)) => {
                                         st.preview_lines = lines;
                                         st.image_dims = Some(dims);
@@ -434,12 +389,11 @@ impl App {
                     .as_ref()
                     .map(|t| t.username.clone())
                     .unwrap_or_else(|| repost.target_username.clone());
-                let size_b = bytes.as_ref().map(|b| b.len() as u64).unwrap_or(0);
                 let slide = MediaSlide {
                     label: repost.original_shortcode.clone(),
                     media_type: media_type.clone(),
                     relative_path: relative_path.clone(),
-                    file_size_bytes: size_b,
+                    file_size_bytes: bytes.as_ref().map(|b| b.len() as u64).unwrap_or(0),
                     cdn_url: String::new(),
                 };
                 let (preview_lines, image_dims, preview_error) =
@@ -447,13 +401,7 @@ impl App {
                         (Vec::new(), None, None)
                     } else if let Some(ref raw) = bytes {
                         let truecolor = matches!(self.caps.color, ColorTier::Truecolor);
-                        match media_viewer::render_image_preview(
-                            raw,
-                            44,
-                            20,
-                            self.palette.unicode,
-                            truecolor,
-                        ) {
+                        match media_viewer::render_image_preview(raw, 44, 20, self.palette.unicode, truecolor) {
                             Ok((lines, dims)) => (lines, Some(dims), None),
                             Err(err) => (Vec::new(), None, Some(err)),
                         }
@@ -464,7 +412,7 @@ impl App {
                             Some("Repost indexed — media file not cached locally yet".into()),
                         )
                     };
-                let state = MediaViewerState {
+                self.modal = Some(Modal::MediaViewer(MediaViewerState {
                     kind: MediaViewerKind::Repost,
                     target_id,
                     target_username,
@@ -484,8 +432,7 @@ impl App {
                     image_dims,
                     resolved_local_path: local_path,
                     cached_bytes: bytes,
-                };
-                self.modal = Some(Modal::MediaViewer(state));
+                }));
             }
             BgResult::Toast(k, msg) => self.toast(k, msg),
             BgResult::AuthUnlocked(resp) => {
@@ -510,9 +457,7 @@ impl App {
                         self.toast(ToastKind::Ok, format!("Service started (PID {})", pid));
                         self.spawn_rebootstrap();
                     }
-                    Err(e) => {
-                        self.toast(ToastKind::Err, e);
-                    }
+                    Err(e) => self.toast(ToastKind::Err, e),
                 }
             }
             BgResult::NeedRefresh(ws) => {
@@ -533,7 +478,6 @@ impl App {
                 self.toast = None;
             }
         }
-        // Synchronized idle auto-lock when PIN lock is enabled
         if self.is_live_unlocked() && self.auth.enabled {
             let idle_limit = Duration::from_secs((self.auth.timeout_minutes.max(1) as u64) * 60);
             if self.last_activity.elapsed() >= idle_limit {
@@ -541,7 +485,6 @@ impl App {
                 return;
             }
         }
-        // Periodic lightweight sync for active downloads / batch comment jobs
         if self.is_live_unlocked() && self.last_poll.elapsed() >= Duration::from_secs(2) {
             self.last_poll = Instant::now();
             if self.workspace == Workspace::Downloads
@@ -557,5 +500,4 @@ impl App {
             }
         }
     }
-
 }

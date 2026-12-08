@@ -1,5 +1,5 @@
 use image::imageops::FilterType;
-use image::GenericImageView;
+use image::{GenericImageView, RgbImage};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -78,10 +78,13 @@ pub fn is_video_hint(media_type: &str, path: &str) -> bool {
         || p.ends_with(".mov")
         || p.ends_with(".webm")
         || p.ends_with(".mkv")
-        || (mt.contains("video") && !p.ends_with(".jpg") && !p.ends_with(".jpeg") && !p.ends_with(".png") && !p.ends_with(".webp"))
+        || (mt.contains("video")
+            && !p.ends_with(".jpg")
+            && !p.ends_with(".jpeg")
+            && !p.ends_with(".png")
+            && !p.ends_with(".webp"))
 }
 
-/// Resolves a relative archive path to a local file in vault or workspace archives if present.
 pub fn find_local_archive_file(relative_path: &str) -> Option<PathBuf> {
     let raw = relative_path.trim();
     if raw.is_empty() {
@@ -125,7 +128,42 @@ pub fn find_local_archive_file(relative_path: &str) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.exists() && p.is_file())
 }
 
-/// Decodes image bytes and builds terminal TrueColor half-block (`▀`) or ASCII preview lines.
+fn decode_and_scale(
+    bytes: &[u8],
+    max_cols: u16,
+    max_rows: u16,
+    col_cap: u16,
+    row_cap: u16,
+    unicode: bool,
+) -> Result<(RgbImage, (u32, u32)), String> {
+    let img = image::load_from_memory(bytes).map_err(|e| format!("Image decode failed: {}", e))?;
+    let (orig_w, orig_h) = img.dimensions();
+    if orig_w == 0 || orig_h == 0 {
+        return Err("Empty image dimensions".to_string());
+    }
+    let cols = max_cols.clamp(12, col_cap) as u32;
+    let rows = max_rows.clamp(6, row_cap) as u32;
+    let max_px_h = if unicode { rows * 2 } else { rows };
+    let scale = (cols as f64 / orig_w as f64)
+        .min(max_px_h as f64 / orig_h as f64)
+        .min(1.0);
+    let target_w = ((orig_w as f64 * scale).round() as u32).clamp(4, cols);
+    let target_h = ((orig_h as f64 * scale).round() as u32)
+        .clamp(if unicode { 2 } else { 1 }, max_px_h);
+    let resized = img
+        .resize_exact(target_w, target_h, FilterType::Triangle)
+        .to_rgb8();
+    Ok((resized, (orig_w, orig_h)))
+}
+
+fn luminance_glyph(pixel: [u8; 3]) -> char {
+    const RAMP: &[u8] = b" .:-=+*#%@";
+    let lum =
+        (0.299 * pixel[0] as f64 + 0.587 * pixel[1] as f64 + 0.114 * pixel[2] as f64) / 255.0;
+    let idx = ((lum * (RAMP.len() - 1) as f64).round() as usize).min(RAMP.len() - 1);
+    RAMP[idx] as char
+}
+
 pub fn render_image_preview(
     bytes: &[u8],
     max_cols: u16,
@@ -133,23 +171,8 @@ pub fn render_image_preview(
     unicode: bool,
     truecolor: bool,
 ) -> Result<(Vec<Line<'static>>, (u32, u32)), String> {
-    let img = image::load_from_memory(bytes).map_err(|e| format!("Image decode failed: {}", e))?;
-    let (orig_w, orig_h) = img.dimensions();
-    if orig_w == 0 || orig_h == 0 {
-        return Err("Empty image dimensions".to_string());
-    }
-
-    let cols = max_cols.clamp(12, 76) as u32;
-    let rows = max_rows.clamp(6, 32) as u32;
-    let max_px_h = if unicode { rows * 2 } else { rows };
-
-    let scale_w = cols as f64 / orig_w as f64;
-    let scale_h = max_px_h as f64 / orig_h as f64;
-    let scale = scale_w.min(scale_h).min(1.0);
-    let target_w = ((orig_w as f64 * scale).round() as u32).clamp(4, cols);
-    let target_h = ((orig_h as f64 * scale).round() as u32).clamp(if unicode { 2 } else { 1 }, max_px_h);
-
-    let resized = img.resize_exact(target_w, target_h, FilterType::Triangle).to_rgb8();
+    let (resized, dims) = decode_and_scale(bytes, max_cols, max_rows, 76, 32, unicode)?;
+    let (target_w, target_h) = resized.dimensions();
     let mut lines = Vec::new();
 
     if unicode {
@@ -166,7 +189,10 @@ pub fn render_image_preview(
                 let (fg, bg) = if truecolor {
                     (Color::Rgb(top[0], top[1], top[2]), Color::Rgb(bot[0], bot[1], bot[2]))
                 } else {
-                    (rgb_to_ansi256(top[0], top[1], top[2]), rgb_to_ansi256(bot[0], bot[1], bot[2]))
+                    (
+                        rgb_to_ansi256(top[0], top[1], top[2]),
+                        rgb_to_ansi256(bot[0], bot[1], bot[2]),
+                    )
                 };
                 spans.push(Span::styled("▀", Style::default().fg(fg).bg(bg)));
             }
@@ -174,23 +200,18 @@ pub fn render_image_preview(
             y += 2;
         }
     } else {
-        const RAMP: &[u8] = b" .:-=+*#%@";
         for y in 0..target_h {
             let mut row = String::with_capacity(target_w as usize);
             for x in 0..target_w {
-                let p = resized.get_pixel(x, y).0;
-                let lum = (0.299 * p[0] as f64 + 0.587 * p[1] as f64 + 0.114 * p[2] as f64) / 255.0;
-                let idx = ((lum * (RAMP.len() - 1) as f64).round() as usize).min(RAMP.len() - 1);
-                row.push(RAMP[idx] as char);
+                row.push(luminance_glyph(resized.get_pixel(x, y).0));
             }
             lines.push(Line::from(row));
         }
     }
 
-    Ok((lines, (orig_w, orig_h)))
+    Ok((lines, dims))
 }
 
-/// Renders an ANSI string preview for CLI commands (`instalogger targets open`).
 pub fn render_image_ansi(
     bytes: &[u8],
     max_cols: u16,
@@ -198,20 +219,10 @@ pub fn render_image_ansi(
     unicode: bool,
     truecolor: bool,
 ) -> Result<(String, (u32, u32)), String> {
-    let img = image::load_from_memory(bytes).map_err(|e| format!("Image decode failed: {}", e))?;
-    let (orig_w, orig_h) = img.dimensions();
-    if orig_w == 0 || orig_h == 0 {
-        return Err("Empty image dimensions".to_string());
-    }
-    let cols = max_cols.clamp(12, 72) as u32;
-    let rows = max_rows.clamp(6, 26) as u32;
-    let max_px_h = if unicode { rows * 2 } else { rows };
-    let scale = (cols as f64 / orig_w as f64).min(max_px_h as f64 / orig_h as f64).min(1.0);
-    let target_w = ((orig_w as f64 * scale).round() as u32).clamp(4, cols);
-    let target_h = ((orig_h as f64 * scale).round() as u32).clamp(if unicode { 2 } else { 1 }, max_px_h);
-    let resized = img.resize_exact(target_w, target_h, FilterType::Triangle).to_rgb8();
-
+    let (resized, dims) = decode_and_scale(bytes, max_cols, max_rows, 72, 26, unicode)?;
+    let (target_w, target_h) = resized.dimensions();
     let mut out = String::new();
+
     if unicode && truecolor {
         let mut y = 0u32;
         while y < target_h {
@@ -232,19 +243,16 @@ pub fn render_image_ansi(
             y += 2;
         }
     } else {
-        const RAMP: &[u8] = b" .:-=+*#%@";
         for y in 0..target_h {
             out.push_str("  ");
             for x in 0..target_w {
-                let p = resized.get_pixel(x, y).0;
-                let lum = (0.299 * p[0] as f64 + 0.587 * p[1] as f64 + 0.114 * p[2] as f64) / 255.0;
-                let idx = ((lum * (RAMP.len() - 1) as f64).round() as usize).min(RAMP.len() - 1);
-                out.push(RAMP[idx] as char);
+                out.push(luminance_glyph(resized.get_pixel(x, y).0));
             }
             out.push('\n');
         }
     }
-    Ok((out, (orig_w, orig_h)))
+
+    Ok((out, dims))
 }
 
 fn rgb_to_ansi256(r: u8, g: u8, b: u8) -> Color {
@@ -254,7 +262,6 @@ fn rgb_to_ansi256(r: u8, g: u8, b: u8) -> Color {
     Color::Indexed(16 + 36 * r6 + 6 * g6 + b6)
 }
 
-/// Writes media to a shareable temp path when needed and opens it detached in OS/Termux viewer.
 pub fn open_in_native_viewer(
     local_path: Option<&Path>,
     bytes: Option<&[u8]>,
@@ -280,7 +287,8 @@ pub fn open_in_native_viewer(
         let dir = std::env::temp_dir().join("instalogger_viewer");
         let _ = std::fs::create_dir_all(&dir);
         let dest = dir.join(&safe_name);
-        std::fs::write(&dest, raw_bytes).map_err(|e| format!("Failed writing temp preview: {}", e))?;
+        std::fs::write(&dest, raw_bytes)
+            .map_err(|e| format!("Failed writing temp preview: {}", e))?;
         dest
     } else if let Some(lp) = local_path {
         if !lp.exists() {
@@ -302,8 +310,7 @@ pub fn open_in_native_viewer(
     for opener in openers {
         let mut cmd = if *opener == "cmd" {
             let mut c = Command::new("cmd");
-            c.args(["/C", "start", ""])
-                .arg(&target_path);
+            c.args(["/C", "start", ""]).arg(&target_path);
             c
         } else {
             let mut c = Command::new(opener);
@@ -364,8 +371,7 @@ pub fn render_media_viewer_modal(
         .constraints([Constraint::Min(4), Constraint::Length(1)])
         .split(inner);
 
-    let wide = rows[0].width >= 68;
-    let (preview_area, meta_area) = if wide {
+    let (preview_area, meta_area) = if rows[0].width >= 68 {
         let cols = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(56), Constraint::Percentage(44)])
@@ -379,19 +385,42 @@ pub fn render_media_viewer_modal(
         (v[0], v[1])
     };
 
-    // Left / Top: Image preview or Video card
+    render_preview_pane(f, preview_area, palette, state);
+    render_meta_pane(f, meta_area, palette, state);
+
+    let mut actions = vec!["[o] Open Native"];
+    if state.slides.len() > 1 {
+        actions.push("[←/→] Slide");
+    }
+    if state.shortcode.is_some() {
+        actions.push("[c] Comments");
+    }
+    if matches!(state.kind, MediaViewerKind::Media | MediaViewerKind::Avatar) {
+        actions.push("[d] Delete");
+    }
+    actions.push("[Esc] Close");
+    let footer_txt = truncate_display(&actions.join("   "), rows[1].width as usize);
+    f.render_widget(
+        Paragraph::new(Span::styled(format!(" {}", footer_txt), palette.style_muted())),
+        rows[1],
+    );
+}
+
+fn render_preview_pane(f: &mut Frame, area: Rect, palette: &Palette, state: &MediaViewerState) {
     let preview_block = Block::default()
         .borders(Borders::ALL)
         .border_style(palette.style_border(false))
         .title(if state.is_current_video() { " Video Media " } else { " Visual Preview " });
-    let preview_inner = preview_block.inner(preview_area);
-    f.render_widget(preview_block, preview_area);
+    let preview_inner = preview_block.inner(area);
+    f.render_widget(preview_block, area);
 
     if state.preview_loading {
-        let p = Paragraph::new("\n  Loading preview...")
-            .alignment(Alignment::Center)
-            .style(palette.style_muted());
-        f.render_widget(p, preview_inner);
+        f.render_widget(
+            Paragraph::new("\n  Loading preview...")
+                .alignment(Alignment::Center)
+                .style(palette.style_muted()),
+            preview_inner,
+        );
     } else if state.is_current_video() && state.preview_lines.is_empty() {
         let cur = state.current_slide();
         let size_s = cur
@@ -448,14 +477,15 @@ pub fn render_media_viewer_modal(
             preview_inner,
         );
     }
+}
 
-    // Right / Bottom: Metadata card
+fn render_meta_pane(f: &mut Frame, area: Rect, palette: &Palette, state: &MediaViewerState) {
     let meta_block = Block::default()
         .borders(Borders::ALL)
         .border_style(palette.style_border(false))
         .title(" Details ");
-    let meta_inner = meta_block.inner(meta_area);
-    f.render_widget(meta_block, meta_area);
+    let meta_inner = meta_block.inner(area);
+    f.render_widget(meta_block, area);
 
     let cur = state.current_slide();
     let size_bytes = cur.map(|s| s.file_size_bytes).unwrap_or(0);
@@ -563,22 +593,4 @@ pub fn render_media_viewer_modal(
     }
 
     f.render_widget(Paragraph::new(meta_lines).wrap(Wrap { trim: true }), meta_inner);
-
-    // Bottom hint bar
-    let mut actions = vec!["[o] Open Native"];
-    if state.slides.len() > 1 {
-        actions.push("[←/→] Slide");
-    }
-    if state.shortcode.is_some() {
-        actions.push("[c] Comments");
-    }
-    if matches!(state.kind, MediaViewerKind::Media | MediaViewerKind::Avatar) {
-        actions.push("[d] Delete");
-    }
-    actions.push("[Esc] Close");
-    let footer_txt = truncate_display(&actions.join("   "), rows[1].width as usize);
-    f.render_widget(
-        Paragraph::new(Span::styled(format!(" {}", footer_txt), palette.style_muted())),
-        rows[1],
-    );
 }
