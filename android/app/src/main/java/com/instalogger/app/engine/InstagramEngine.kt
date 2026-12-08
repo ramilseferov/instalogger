@@ -171,28 +171,29 @@ class InstagramEngine(
     @Volatile
     private var guestCookiesFetchedAt: Long = 0L
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .build()
+    private val client = com.instalogger.app.engine.network.NetworkTransportFactory.buildOrFallback(
+        category = com.instalogger.app.engine.network.TrafficCategory.INSTAGRAM_API,
+        connectTimeoutSeconds = 15,
+        readTimeoutSeconds = 20,
+        followRedirects = false
+    ).build()
 
-    private val clientWithRedirects = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val clientWithRedirects = com.instalogger.app.engine.network.NetworkTransportFactory.buildOrFallback(
+        category = com.instalogger.app.engine.network.TrafficCategory.INSTAGRAM_API,
+        connectTimeoutSeconds = 15,
+        readTimeoutSeconds = 20,
+        followRedirects = true
+    ).build()
 
     // Dedicated CDN media download client with generous timeouts to avoid highlight/story timeout storms
-    private val mediaDownloadClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+    private val mediaDownloadClient = com.instalogger.app.engine.network.NetworkTransportFactory.buildOrFallback(
+        category = com.instalogger.app.engine.network.TrafficCategory.MEDIA_DOWNLOAD,
+        connectTimeoutSeconds = 20,
+        readTimeoutSeconds = 45,
+        writeTimeoutSeconds = 20,
+        followRedirects = true
+    )
         .retryOnConnectionFailure(true)
-        .followRedirects(true)
-        .followSslRedirects(true)
         .build()
 
     private val gson = Gson()

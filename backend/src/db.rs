@@ -249,6 +249,25 @@ impl Database {
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS network_proxies (
+                id TEXT PRIMARY KEY,
+                label TEXT NOT NULL DEFAULT '',
+                protocol TEXT NOT NULL DEFAULT 'socks5h',
+                host TEXT NOT NULL,
+                port INTEGER NOT NULL,
+                username_enc TEXT,
+                password_enc TEXT,
+                enabled BOOLEAN NOT NULL DEFAULT 1,
+                status TEXT NOT NULL DEFAULT 'untested',
+                latency_ms INTEGER NOT NULL DEFAULT 0,
+                exit_ip TEXT,
+                exit_country TEXT,
+                consecutive_failures INTEGER NOT NULL DEFAULT 0,
+                cooldown_until INTEGER NOT NULL DEFAULT 0,
+                last_tested_at INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_change_logs_target ON change_logs(target_id, timestamp DESC);
             CREATE INDEX IF NOT EXISTS idx_archived_media_target ON archived_media(target_id, posted_at DESC);
             CREATE INDEX IF NOT EXISTS idx_archived_media_type ON archived_media(target_id, media_type);
@@ -1188,6 +1207,50 @@ impl Database {
              FROM post_comments WHERE post_id = ?1 ORDER BY is_deleted ASC, like_count DESC, created_at DESC",
         )?;
         let rows = stmt.query_map(params![post_id], |row| {
+            Ok(PostComment {
+                id: row.get(0)?,
+                post_id: row.get(1)?,
+                target_id: row.get(2)?,
+                parent_comment_id: row.get(3)?,
+                author_username: row.get(4)?,
+                author_full_name: row.get(5)?,
+                is_verified: row.get(6)?,
+                text: row.get(7)?,
+                like_count: row.get(8)?,
+                reply_count: row.get(9)?,
+                created_at: row.get(10)?,
+                collection_status: row.get(11)?,
+                media_key: row.get(12)?,
+                media_type: row.get(13)?,
+                media_url: row.get(14)?,
+                media_preview_url: row.get(15)?,
+                media_width: row.get(16)?,
+                media_height: row.get(17)?,
+                media_title: row.get(18)?,
+                is_deleted: row.get(19)?,
+                deleted_at: row.get(20)?,
+                first_seen_at: row.get(21)?,
+                last_seen_at: row.get(22)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_target_comments(&self, target_id: &str) -> Result<Vec<PostComment>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, post_id, target_id, parent_comment_id, author_username, author_full_name,
+                    is_verified, text, like_count, reply_count, created_at, collection_status,
+                    media_key, media_type, media_url, media_preview_url,
+                    COALESCE(media_width, 0), COALESCE(media_height, 0), media_title,
+                    COALESCE(is_deleted, 0), deleted_at, first_seen_at, last_seen_at
+             FROM post_comments WHERE target_id = ?1 ORDER BY is_deleted ASC, created_at DESC",
+        )?;
+        let rows = stmt.query_map(params![target_id], |row| {
             Ok(PostComment {
                 id: row.get(0)?,
                 post_id: row.get(1)?,

@@ -95,13 +95,13 @@ class RelayGatewayClient(
     @Volatile
     private var lastRequestAtMs: Long = 0L
 
-    private val client: OkHttpClient = httpClient ?: OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .build()
+    private val client: OkHttpClient = httpClient ?: com.instalogger.app.engine.network.NetworkTransportFactory.buildOrFallback(
+        category = com.instalogger.app.engine.network.TrafficCategory.GATEWAY_AND_UPDATES,
+        connectTimeoutSeconds = 20,
+        readTimeoutSeconds = 120,
+        writeTimeoutSeconds = 20,
+        followRedirects = false
+    ).build()
 
     @Suppress("UNCHECKED_CAST")
     private fun <T> getCached(cacheKey: String, ttlMs: Long): GatewayCallResult<T>? {

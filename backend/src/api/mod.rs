@@ -5,6 +5,7 @@ pub mod dev_logs;
 pub mod downloads;
 pub mod gateway;
 pub mod media;
+pub mod network;
 pub mod notifications;
 pub mod reposts;
 pub mod settings;
@@ -25,11 +26,13 @@ use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
 
 use crate::db::Database;
+use crate::network::NetworkShieldService;
 use crate::scheduler::Scheduler;
 
 pub struct AppState {
     pub db: Database,
     pub scheduler: Arc<Scheduler>,
+    pub network_shield: Arc<NetworkShieldService>,
     pub sessions: std::sync::Mutex<auth::Sessions>,
 }
 
@@ -45,8 +48,22 @@ pub async fn health_check() -> impl IntoResponse {
 }
 
 pub fn create_router(db: Database, scheduler: Arc<Scheduler>) -> Router {
+    let network_shield = Arc::new(NetworkShieldService::new(db.clone()));
+    create_router_with_shield(db, scheduler, network_shield)
+}
+
+pub fn create_router_with_shield(
+    db: Database,
+    scheduler: Arc<Scheduler>,
+    network_shield: Arc<NetworkShieldService>,
+) -> Router {
     dev_logs::register_event_bus(scheduler.events_tx.clone());
-    let state = Arc::new(AppState { db, scheduler, sessions: Default::default() });
+    let state = Arc::new(AppState {
+        db,
+        scheduler,
+        network_shield,
+        sessions: Default::default(),
+    });
 
     let api_routes = Router::new()
         .route("/system/update-check", get(system::check_updates))
@@ -75,6 +92,7 @@ pub fn create_router(db: Database, scheduler: Arc<Scheduler>) -> Router {
         .route("/targets/{id}/media", get(media::list_media))
         .route("/targets/{id}/media/{media_id}", axum::routing::delete(targets::delete_target_media_item))
         .route("/targets/{id}/media/{media_id}/assets", get(targets::get_media_assets))
+        .route("/targets/{id}/comments", get(comments::list_target_comments))
         .route("/targets/{id}/posts/{shortcode}/comments", get(comments::list_post_comments))
         .route("/targets/{id}/posts/{shortcode}/comments/sync", post(comments::sync_post_comments))
         .route("/targets/{id}/posts/{shortcode}/comments/export", get(comments::export_post_comments))
@@ -132,6 +150,26 @@ pub fn create_router(db: Database, scheduler: Arc<Scheduler>) -> Router {
             get(gateway::get_gateway).post(gateway::update_gateway),
         )
         .route("/gateway/test", post(gateway::test_gateway))
+        .route("/network/status", get(network::get_status))
+        .route(
+            "/network/config",
+            axum::routing::put(network::update_config).post(network::update_config),
+        )
+        .route("/network/rotate", post(network::rotate_ip))
+        .route("/network/test", post(network::test_route))
+        .route(
+            "/network/proxies",
+            get(network::list_proxies).post(network::add_proxies),
+        )
+        .route("/network/proxies/{id}/toggle", post(network::toggle_proxy))
+        .route("/network/proxies/{id}/select", post(network::select_proxy))
+        .route("/network/proxies/{id}/test", post(network::test_proxy))
+        .route(
+            "/network/proxies/{id}",
+            axum::routing::delete(network::delete_proxy),
+        )
+        .route("/network/tor/start", post(network::start_tor))
+        .route("/network/tor/stop", post(network::stop_tor))
         .route("/backup/export", get(backup::export_backup))
         .route("/backup/import", post(backup::import_backup))
         .route(
@@ -152,6 +190,7 @@ pub fn create_router(db: Database, scheduler: Arc<Scheduler>) -> Router {
         .allow_methods([
             Method::GET,
             Method::POST,
+            Method::PUT,
             Method::DELETE,
             Method::OPTIONS,
         ])

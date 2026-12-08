@@ -87,11 +87,12 @@ class RepostCacheManager(
 ) {
     private val appContext = context.applicationContext
 
-    private val downloadClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private val downloadClient = com.instalogger.app.engine.network.NetworkTransportFactory.buildOrFallback(
+        category = com.instalogger.app.engine.network.TrafficCategory.MEDIA_DOWNLOAD,
+        connectTimeoutSeconds = 15,
+        readTimeoutSeconds = 35,
+        followRedirects = true
+    ).build()
 
     private val backgroundCacheScope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + Dispatchers.IO

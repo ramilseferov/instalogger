@@ -76,6 +76,10 @@ _SENSITIVE_QUERY_RE = re.compile(
     r"(?i)([?&](?:oe|oh|_nc_sid|ccb|efg|signature|token|access_token)=)[^&\s\"']+"
 )
 
+_SENSITIVE_PROXY_RE = re.compile(
+    r"(?i)((?:socks5h?|socks4a?|https?)://)([^/\s@\"']+)@"
+)
+
 ALLOWED_HOST_SUFFIXES = (
     "instagram.com",
     "cdninstagram.com",
@@ -88,7 +92,8 @@ def sanitize_log(raw: Optional[str]) -> str:
     if not raw:
         return ""
     step1 = _SENSITIVE_COOKIE_RE.sub(lambda m: f"{m.group(1)}=[REDACTED]", raw)
-    return _SENSITIVE_QUERY_RE.sub(lambda m: f"{m.group(1)}[REDACTED]", step1)
+    step2 = _SENSITIVE_QUERY_RE.sub(lambda m: f"{m.group(1)}[REDACTED]", step1)
+    return _SENSITIVE_PROXY_RE.sub(r"\1[REDACTED]@", step2)
 
 
 def _is_forbidden_host(host: str) -> bool:

@@ -210,7 +210,12 @@ def sync_profile_avatar(profile: Dict[str, Any], session: Optional[requests.Sess
         sys.stderr.write("Avatar sync skipped: disallowed avatar URL host or scheme\n")
     else:
         try:
-            r = requests.get(
+            try:
+                from net_transport import build_requests_session
+            except ImportError:
+                from engine.net_transport import build_requests_session  # type: ignore
+            avatar_sess = build_requests_session(category="media_download", is_authenticated=False, source_tag="avatar")
+            r = avatar_sess.get(
                 url,
                 headers={
                     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -1102,11 +1107,19 @@ def action_fetch_reposts(target: str, session_path: Optional[str], limit: int = 
     meta_flags = {"has_more_pages": False, "saw_explicit_end": False}
 
     try:
+        try:
+            from net_transport import build_requests_session
+        except ImportError:
+            from engine.net_transport import build_requests_session  # type: ignore
         url = f"https://www.instagram.com/{clean_target}/reposts/"
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=18) as resp:
-            final_url = str(getattr(resp, "geturl", lambda: url)()).lower()
-            html = resp.read().decode("utf-8", errors="ignore")
+        repost_sess = build_requests_session(
+            category="instagram_api",
+            is_authenticated=bool(cookies.get("sessionid")),
+            source_tag="reposts",
+        )
+        resp = repost_sess.get(url, headers=headers, timeout=18, allow_redirects=True)
+        final_url = str(resp.url or url).lower()
+        html = resp.text or ""
 
         lower_html = html.lower()
         is_login_wall = (
@@ -1254,15 +1267,21 @@ def action_resolve_repost_media(
             file_size = os.path.getsize(local_path)
         elif media_url and is_allowed_media_url(media_url, extra_host=extra_host):
             try:
-                req = urllib.request.Request(
+                try:
+                    from net_transport import build_requests_session
+                except ImportError:
+                    from engine.net_transport import build_requests_session  # type: ignore
+                dl_sess = build_requests_session(category="media_download", is_authenticated=False, source_tag="repost_media")
+                resp = dl_sess.get(
                     media_url,
                     headers={"User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36"},
+                    timeout=30,
+                    allow_redirects=True,
                 )
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    final_url = str(getattr(resp, "geturl", lambda: media_url)())
-                    if not is_allowed_media_url(final_url, extra_host=extra_host):
-                        raise ValueError("Disallowed repost media redirect host")
-                    data_bytes = resp.read(250 * 1024 * 1024)
+                final_url = str(resp.url or media_url)
+                if not is_allowed_media_url(final_url, extra_host=extra_host):
+                    raise ValueError("Disallowed repost media redirect host")
+                data_bytes = resp.content[: 250 * 1024 * 1024]
                 with open(local_path, "wb") as out_f:
                     out_f.write(data_bytes)
                 if os.path.exists(local_path) and os.path.getsize(local_path) > 512:
@@ -1280,8 +1299,15 @@ def action_resolve_repost_media(
             tmp_cookie = build_netscape_cookie_tempfile(session_path)
             try:
                 import subprocess
+                try:
+                    from net_transport import get_cli_proxy_args
+                except ImportError:
+                    from engine.net_transport import get_cli_proxy_args  # type: ignore
                 post_url = f"https://www.instagram.com/reel/{safe_code}/" if resolved_type == "reel" else f"https://www.instagram.com/p/{safe_code}/"
                 cmd = ["yt-dlp", "-f", "best[ext=mp4]/best", "-o", local_path, "--no-playlist", "--quiet"]
+                proxy_args = get_cli_proxy_args("yt-dlp", category="media_download", is_authenticated=bool(tmp_cookie))
+                if proxy_args:
+                    cmd.extend(proxy_args)
                 if tmp_cookie:
                     cmd.extend(["--cookies", str(tmp_cookie)])
                 cmd.append(post_url)

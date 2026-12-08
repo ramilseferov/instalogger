@@ -19,10 +19,11 @@ class DaemonBridgeProvider(
 
     private val gson = Gson()
     private val cancelledProcesses = ConcurrentHashMap.newKeySet<String>()
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .build()
+    private val client = com.instalogger.app.engine.network.NetworkTransportFactory.buildOrFallback(
+        category = com.instalogger.app.engine.network.TrafficCategory.DIRECT_LOCAL,
+        connectTimeoutSeconds = 4,
+        readTimeoutSeconds = 25
+    ).build()
 
     override val id: String = PROVIDER_ID
     override val displayName: String = "Daemon Bridge (gallery-dl / yt-dlp)"

@@ -262,6 +262,11 @@ class YtDlpEmbeddedProvider(
             if (cookieFile != null && cookieFile.exists()) {
                 addOption("--cookies", cookieFile.absolutePath)
             }
+            val proxyUri = com.instalogger.app.engine.network.NetworkTransportFactory.global
+                ?.resolveYtDlpProxyUri(hasAuthenticatedSession = cookieFile != null)
+            if (!proxyUri.isNullOrBlank()) {
+                addOption("--proxy", proxyUri)
+            }
         }
     }
 

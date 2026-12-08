@@ -815,3 +815,190 @@ pub struct BackupImportReport {
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
 }
+
+// ─── Network Shield ──────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoutingScope {
+    #[serde(default = "default_true")]
+    pub instagram_api: bool,
+    #[serde(default = "default_true")]
+    pub webview: bool,
+    #[serde(default)]
+    pub media_downloads: bool,
+    #[serde(default)]
+    pub gateway_and_updates: bool,
+}
+
+impl Default for RoutingScope {
+    fn default() -> Self {
+        Self {
+            instagram_api: true,
+            webview: true,
+            media_downloads: false,
+            gateway_and_updates: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetworkShieldConfig {
+    #[serde(default = "default_direct_mode")]
+    pub mode: String,
+    #[serde(default = "default_true")]
+    pub kill_switch_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_rotate_on_rate_limit: bool,
+    #[serde(default = "default_true")]
+    pub sticky_session_protection: bool,
+    #[serde(default = "default_embedded")]
+    pub tor_engine_source: String,
+    #[serde(default = "default_loopback")]
+    pub external_tor_host: String,
+    #[serde(default = "default_tor_port")]
+    pub external_tor_port: u16,
+    #[serde(default = "default_none_bridge")]
+    pub tor_bridge_mode: String,
+    #[serde(default)]
+    pub custom_bridge_lines: Vec<String>,
+    #[serde(default)]
+    pub routing_scope: RoutingScope,
+    #[serde(default)]
+    pub mask_exit_ip: bool,
+}
+
+fn default_direct_mode() -> String {
+    "direct".to_string()
+}
+fn default_embedded() -> String {
+    "embedded".to_string()
+}
+fn default_loopback() -> String {
+    "127.0.0.1".to_string()
+}
+fn default_tor_port() -> u16 {
+    9050
+}
+fn default_none_bridge() -> String {
+    "none".to_string()
+}
+
+impl Default for NetworkShieldConfig {
+    fn default() -> Self {
+        Self {
+            mode: default_direct_mode(),
+            kill_switch_enabled: true,
+            auto_rotate_on_rate_limit: true,
+            sticky_session_protection: true,
+            tor_engine_source: default_embedded(),
+            external_tor_host: default_loopback(),
+            external_tor_port: default_tor_port(),
+            tor_bridge_mode: default_none_bridge(),
+            custom_bridge_lines: Vec::new(),
+            routing_scope: RoutingScope::default(),
+            mask_exit_ip: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProxyNodePublic {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub protocol: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub has_auth: bool,
+    #[serde(default)]
+    pub safe_uri: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub latency_ms: i64,
+    #[serde(default)]
+    pub exit_ip: Option<String>,
+    #[serde(default)]
+    pub exit_country: Option<String>,
+    #[serde(default)]
+    pub consecutive_failures: i64,
+    #[serde(default)]
+    pub cooldown_until: i64,
+    #[serde(default)]
+    pub last_tested_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TorStatusDto {
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub bootstrap_percent: u8,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub socks_host: String,
+    #[serde(default)]
+    pub socks_port: u16,
+    #[serde(default)]
+    pub control_port: u16,
+    #[serde(default)]
+    pub active_bridge_mode: String,
+    #[serde(default)]
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NetworkShieldStatus {
+    #[serde(default)]
+    pub config: NetworkShieldConfig,
+    #[serde(default)]
+    pub tor: TorStatusDto,
+    #[serde(default)]
+    pub proxies: Vec<ProxyNodePublic>,
+    #[serde(default)]
+    pub active_proxy_id: Option<String>,
+    #[serde(default)]
+    pub active_route_label: String,
+    #[serde(default)]
+    pub exit_ip: Option<String>,
+    #[serde(default)]
+    pub exit_country: Option<String>,
+    #[serde(default)]
+    pub latency_ms: i64,
+    #[serde(default)]
+    pub kill_switch_blocking: bool,
+    #[serde(default)]
+    pub healthy_proxy_count: usize,
+    #[serde(default)]
+    pub total_rotations: u64,
+    #[serde(default)]
+    pub tor_binary_installed: bool,
+    #[serde(default)]
+    pub snowflake_installed: bool,
+    #[serde(default)]
+    pub obfs4_installed: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RouteProbeResult {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub exit_ip: Option<String>,
+    #[serde(default)]
+    pub exit_country: Option<String>,
+    #[serde(default)]
+    pub latency_ms: i64,
+    #[serde(default)]
+    pub route_label: String,
+    #[serde(default)]
+    pub error_message: Option<String>,
+}

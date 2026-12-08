@@ -1016,7 +1016,24 @@ def extract_comments_with_meta(
     source = "none"
     saw_rate_limit = False
 
-    session = requests.Session()
+    try:
+        from net_transport import NetworkShieldBlockedError, build_requests_session
+    except ImportError:
+        from engine.net_transport import NetworkShieldBlockedError, build_requests_session  # type: ignore
+
+    try:
+        session = build_requests_session(
+            category="instagram_api",
+            is_authenticated=has_session,
+            source_tag="comments",
+        )
+    except NetworkShieldBlockedError as e:
+        return {
+            "comments": [],
+            "source": "blocked",
+            "diagnostics": ["network_shield_blocked"],
+            "error_message": str(e),
+        }
     session.headers.update({
         "User-Agent": DESKTOP_CHROME_UA,
         "Accept": "*/*",

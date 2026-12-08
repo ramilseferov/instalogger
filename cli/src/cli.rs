@@ -165,6 +165,12 @@ pub enum Command {
         #[command(subcommand)]
         action: GatewayCmd,
     },
+    /// Network Shield (App-Scoped Tor, Bridges & Encrypted Proxy Pool)
+    #[command(aliases = ["shield", "proxy"])]
+    Net {
+        #[command(subcommand)]
+        action: NetCmd,
+    },
     /// Storage usage, ZIP archive export, cleanup, and engine health
     #[command(alias = "st")]
     Storage {
@@ -644,6 +650,87 @@ pub enum GatewayKeysCmd {
     Clear {
         #[arg(short, long)]
         yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum NetCmd {
+    /// Show Network Shield status, active exit IP, Tor health, and proxy pool
+    Status,
+    /// Switch shield mode (direct, tor, proxy, smart)
+    Mode { mode: String },
+    /// Rotate active IP (Tor NEWNYM or next healthy proxy)
+    Rotate,
+    /// Probe active route latency and exit IP
+    Test,
+    /// Enable or disable fail-closed Kill-Switch
+    Killswitch { state: OnOff },
+    /// Configure traffic routing scope and protection flags
+    Scope {
+        #[arg(long)]
+        api: Option<bool>,
+        #[arg(long)]
+        media: Option<bool>,
+        #[arg(long)]
+        gateway: Option<bool>,
+        #[arg(long)]
+        sticky: Option<bool>,
+        #[arg(long)]
+        auto_rotate: Option<bool>,
+    },
+    /// Manage encrypted proxy pool (add, import, list, toggle, select, test, rm)
+    Proxy {
+        #[command(subcommand)]
+        action: NetProxyCmd,
+    },
+    /// Manage isolated Tor daemon, external Orbot/Termux source, and bridges
+    Tor {
+        #[command(subcommand)]
+        action: NetTorCmd,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum NetProxyCmd {
+    /// List configured proxy nodes
+    #[command(alias = "list")]
+    Ls,
+    /// Add a proxy URI (socks5h://[user:pass@]host:port or host:port)
+    Add { uri: String },
+    /// Bulk import proxy URIs from a text file
+    Import { file: PathBuf },
+    /// Enable or disable a proxy node
+    Toggle { id: String },
+    /// Set active proxy node
+    Select { id: String },
+    /// Test connectivity and latency for a proxy node
+    Test { id: String },
+    /// Delete a proxy node from the pool
+    #[command(alias = "remove")]
+    Rm { id: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum NetTorCmd {
+    /// Install Tor in Termux or show system setup instructions
+    Setup,
+    /// Start isolated Tor engine
+    Start,
+    /// Stop isolated Tor engine
+    Stop,
+    /// Select Tor engine source (embedded or external)
+    Source {
+        source: String,
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    /// Configure Tor bridge mode (none, snowflake, obfs4)
+    Bridges {
+        mode: String,
+        #[arg(long)]
+        line: Vec<String>,
     },
 }
 

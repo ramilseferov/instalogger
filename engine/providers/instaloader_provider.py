@@ -13,6 +13,16 @@ from .base import (
     sanitize_log,
     validate_media_file,
 )
+try:
+    from ..net_transport import (
+        NetworkShieldBlockedError,
+        apply_shield_to_session,
+    )
+except ImportError:
+    from net_transport import (  # type: ignore
+        NetworkShieldBlockedError,
+        apply_shield_to_session,
+    )
 
 
 class InstaloaderHttpProvider:
@@ -63,6 +73,12 @@ class InstaloaderHttpProvider:
         dest = staging_dir / f"{shortcode}.{ext}"
 
         try:
+            apply_shield_to_session(
+                self.session,
+                category="media_download",
+                is_authenticated=False,
+                source_tag="instaloader_http",
+            )
             r = self.session.get(cdn_url, timeout=self.timeout_seconds, stream=True)
             if r.status_code == 429:
                 return DownloadOutcome(

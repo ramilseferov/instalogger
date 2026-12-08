@@ -52,17 +52,19 @@ class CommentMediaCacheManager(
     private val silentScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val hydratedOembedKeys = ConcurrentHashMap.newKeySet<String>()
 
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private val httpClient = com.instalogger.app.engine.network.NetworkTransportFactory.buildOrFallback(
+        category = com.instalogger.app.engine.network.TrafficCategory.MEDIA_DOWNLOAD,
+        connectTimeoutSeconds = 12,
+        readTimeoutSeconds = 20,
+        followRedirects = true
+    ).build()
 
-    private val oembedClient = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private val oembedClient = com.instalogger.app.engine.network.NetworkTransportFactory.buildOrFallback(
+        category = com.instalogger.app.engine.network.TrafficCategory.INSTAGRAM_API,
+        connectTimeoutSeconds = 4,
+        readTimeoutSeconds = 5,
+        followRedirects = true
+    ).build()
 
     companion object {
         private const val CACHE_KEY_PREFIX = "cgif_"

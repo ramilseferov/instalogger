@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { NotificationRecord, Target } from './types';
+import { NetworkShieldStatus, NotificationRecord, Target } from './types';
 import { api } from './api/client';
 import { AppShell, NavSection } from './components/layout/AppShell';
 import { SkeletonTargetList } from './components/common/Skeleton';
@@ -11,6 +11,7 @@ import { DeveloperLogsView } from './components/logs/DeveloperLogsView';
 import { DownloadsView } from './components/downloads/DownloadsView';
 import { NotificationsView } from './components/notifications/NotificationsView';
 import { StorageManagerView } from './components/storage/StorageManagerView';
+import { NetworkShieldView } from './components/network/NetworkShieldView';
 import { AppLockOverlay } from './components/auth/AppLockOverlay';
 import { EventIconBadge } from './components/common/EventIconBadge';
 import { Button } from './components/common/Button';
@@ -38,7 +39,7 @@ export const App: React.FC = () => {
   const [targets, setTargets] = useState<Target[]>([]);
   const [recentNotifications, setRecentNotifications] = useState<NotificationRecord[]>([]);
   const [selectedTarget, setSelectedTarget] = useState<Target | null>(null);
-  const [profileInitialTab, setProfileInitialTab] = useState<'gallery' | 'reposts' | 'timeline'>('gallery');
+  const [profileInitialTab, setProfileInitialTab] = useState<'gallery' | 'comments' | 'reposts' | 'timeline'>('gallery');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [activeView, setActiveView] = useState<NavSection>('dashboard');
   const [loading, setLoading] = useState(true);
@@ -48,6 +49,7 @@ export const App: React.FC = () => {
   const [targetFilter, setTargetFilter] = useState<TargetFilter>('all');
   const [activeDownloadsCount, setActiveDownloadsCount] = useState(0);
   const [unreadNotifCount, setUnreadNotifCount] = useState(0);
+  const [shieldStatus, setShieldStatus] = useState<NetworkShieldStatus | null>(null);
   const [updateBadgeVersion, setUpdateBadgeVersion] = useState<string | null>(null);
   const [isLocked, setIsLocked] = useState(true);
   const [pinEnabled, setPinEnabled] = useState(false);
@@ -83,6 +85,10 @@ export const App: React.FC = () => {
         setUnreadNotifCount(res.unread_count || 0);
         setRecentNotifications((res.notifications || []).slice(0, 6));
       })
+      .catch(() => {});
+    api
+      .getNetworkStatus()
+      .then((st) => setShieldStatus(st))
       .catch(() => {});
   }, []);
 
@@ -183,6 +189,11 @@ export const App: React.FC = () => {
     } else if (msg.type === 'archive_completed') {
       fetchTargets();
       refreshCounts();
+    } else if (msg.type === 'network_shield_updated') {
+      api
+        .getNetworkStatus()
+        .then((st) => setShieldStatus(st))
+        .catch(() => {});
     }
   }, !isLocked);
 
@@ -277,7 +288,7 @@ export const App: React.FC = () => {
   };
 
   const openTargetByUsername = useCallback(
-    (username: string, tab: 'gallery' | 'reposts' | 'timeline' = 'timeline') => {
+    (username: string, tab: 'gallery' | 'comments' | 'reposts' | 'timeline' = 'timeline') => {
       const clean = username.replace(/^@/, '').trim().toLowerCase();
       const found = targets.find((item) => (item.username || '').toLowerCase() === clean);
       if (found) {
@@ -381,6 +392,18 @@ export const App: React.FC = () => {
       return (
         <div key="view-downloads" className="animate-view-enter">
           <DownloadsView onBack={() => handleNavigate('dashboard')} />
+        </div>
+      );
+    }
+
+    if (activeView === 'shield') {
+      return (
+        <div key="view-shield" className="animate-view-enter">
+          <NetworkShieldView
+            externalStatus={shieldStatus}
+            onStatusChanged={setShieldStatus}
+            onBack={() => handleNavigate('dashboard')}
+          />
         </div>
       );
     }
@@ -692,6 +715,15 @@ export const App: React.FC = () => {
       wsConnected={wsConnected}
       unreadNotificationsCount={unreadNotifCount}
       activeDownloadsCount={activeDownloadsCount}
+      shieldBadge={
+        shieldStatus
+          ? shieldStatus.kill_switch_blocking
+            ? { label: 'LOCK', tone: 'danger' }
+            : shieldStatus.config.mode === 'direct'
+            ? null
+            : { label: shieldStatus.config.mode.toUpperCase(), tone: 'emerald' }
+          : null
+      }
       updateBadgeVersion={updateBadgeVersion}
       pinEnabled={pinEnabled}
       onLockNow={handleLockNow}

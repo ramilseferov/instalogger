@@ -201,6 +201,7 @@ fn render_main_studio(f: &mut Frame, area: Rect, app: &App) {
         Workspace::Alerts => render_alerts(f, zones.main, app, zones.bp),
         Workspace::Trackers => render_trackers(f, zones.main, app, zones.bp),
         Workspace::Gateway => render_gateway(f, zones.main, app, zones.bp),
+        Workspace::Shield => render_shield(f, zones.main, app, zones.bp),
         Workspace::Account => render_account(f, zones.main, app),
         Workspace::Storage => render_storage(f, zones.main, app, zones.bp),
         Workspace::Backup => render_backup(f, zones.main, app),
@@ -248,6 +249,15 @@ fn render_nav_sidebar(f: &mut Frame, area: Rect, app: &App) {
                         String::new()
                     }
                 }
+                Workspace::Shield => {
+                    if app.shield.kill_switch_blocking {
+                        "[BLK]".to_string()
+                    } else if app.shield.config.mode != "direct" {
+                        format!("[{}]", app.shield.config.mode.to_uppercase())
+                    } else {
+                        String::new()
+                    }
+                }
                 Workspace::Storage => {
                     if app.storage.total_bytes > 0 {
                         format_bytes(app.storage.total_bytes)
@@ -258,7 +268,8 @@ fn render_nav_sidebar(f: &mut Frame, area: Rect, app: &App) {
                 _ => String::new(),
             };
             let prefix = if ws == app.workspace { ">" } else { " " };
-            let text = format!("{}{} {:<11} {}", prefix, i + 1, truncate_display(ws.label(app.lang), 11), badge);
+            let key_lbl = if i == 9 { "0".to_string() } else { (i + 1).to_string() };
+            let text = format!("{}{} {:<11} {}", prefix, key_lbl, truncate_display(ws.label(app.lang), 11), badge);
             let style = if ws == app.workspace {
                 app.palette.style_selected()
             } else {
@@ -325,7 +336,8 @@ fn render_nav_topbar(f: &mut Frame, area: Rect, app: &App) {
     let mut spans = Vec::new();
     for (i, &ws) in Workspace::ALL.iter().enumerate() {
         let is_cur = ws == app.workspace;
-        let label = format!(" {}:{} ", i + 1, truncate_display(ws.label(app.lang), 8));
+        let key_lbl = if i == 9 { "0".to_string() } else { (i + 1).to_string() };
+        let label = format!(" {}:{} ", key_lbl, truncate_display(ws.label(app.lang), 8));
         spans.push(Span::styled(
             label,
             if is_cur {
@@ -1534,6 +1546,167 @@ fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
     f.render_widget(Paragraph::new(Span::styled(hint, app.palette.style_muted())), chunks[2]);
 }
 
+fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
+    let st = &app.shield;
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(if bp == Breakpoint::Compact { 6 } else { 7 }),
+            Constraint::Min(6),
+        ])
+        .split(area);
+
+    let (status_lbl, status_color) = if st.kill_switch_blocking {
+        ("KILL-SWITCH BLOCKED", app.palette.danger)
+    } else if st.config.mode == "direct" {
+        ("DIRECT (UNPROXIED)", app.palette.text_muted)
+    } else {
+        ("PROTECTED", app.palette.success)
+    };
+
+    let exit_ip = st.exit_ip.as_deref().unwrap_or("—");
+    let exit_cc = st.exit_country.as_deref().unwrap_or("");
+    let lat_txt = if st.latency_ms > 0 {
+        format!("{} ms", st.latency_ms)
+    } else {
+        "—".into()
+    };
+
+    let hero_lines = vec![
+        Line::from(vec![
+            Span::styled(
+                format!(" {} ", status_lbl),
+                Style::default().fg(status_color).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" · ", app.palette.style_muted()),
+            Span::styled(
+                format!("Mode: {}", st.config.mode.to_uppercase()),
+                app.palette.style_accent(),
+            ),
+            Span::styled(" · ", app.palette.style_muted()),
+            Span::styled(
+                if st.active_route_label.is_empty() {
+                    "Direct".to_string()
+                } else {
+                    st.active_route_label.clone()
+                },
+                Style::default().fg(app.palette.text_primary),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(" Exit: ", app.palette.style_muted()),
+            Span::styled(
+                if exit_cc.is_empty() {
+                    exit_ip.to_string()
+                } else {
+                    format!("{} ({})", exit_ip, exit_cc)
+                },
+                Style::default().fg(app.palette.text_primary).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!("  ·  Latency: {}  ·  Rotations: {}", lat_txt, st.total_rotations), app.palette.style_muted()),
+        ]),
+        Line::from(vec![
+            Span::styled(" Tor: ", app.palette.style_muted()),
+            Span::styled(
+                format!(
+                    "{} ({}% · {} · Bridges: {})",
+                    if st.tor.state.is_empty() { "stopped" } else { st.tor.state.as_str() },
+                    st.tor.bootstrap_percent,
+                    st.config.tor_engine_source,
+                    st.config.tor_bridge_mode
+                ),
+                Style::default().fg(app.palette.text_primary),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(" Shields: ", app.palette.style_muted()),
+            Span::styled(
+                format!(
+                    "Kill-Switch[{}]  Auto-Rotate[{}]  Sticky[{}]  Media[{}]",
+                    if st.config.kill_switch_enabled { "ON" } else { "OFF" },
+                    if st.config.auto_rotate_on_rate_limit { "ON" } else { "OFF" },
+                    if st.config.sticky_session_protection { "ON" } else { "OFF" },
+                    if st.config.routing_scope.media_downloads { "Shield" } else { "Fast Direct" },
+                ),
+                app.palette.style_muted(),
+            ),
+        ]),
+    ];
+
+    let hero = Paragraph::new(hero_lines)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(app.palette.style_border(true))
+                .title(format!(" {} · [m] Mode  [r] New IP  [t] Test ", tr(app.lang, Key::NavShield))),
+        )
+        .wrap(Wrap { trim: true });
+    f.render_widget(hero, chunks[0]);
+
+    let pool_block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(app.palette.style_border(false))
+        .title(format!(
+            " Proxy Pool ({} healthy / {} total) · [a] Add  [Space] Toggle  [Enter] Select & Test  [d] Remove ",
+            st.healthy_proxy_count,
+            st.proxies.len()
+        ));
+    let pool_inner = pool_block.inner(chunks[1]);
+    f.render_widget(pool_block, chunks[1]);
+
+    if st.proxies.is_empty() {
+        let empty = Paragraph::new("No personal proxies configured. Press [a] to add a SOCKS5 / HTTP proxy URI, or press [m] for Tor Shield.")
+            .style(app.palette.style_muted())
+            .wrap(Wrap { trim: true });
+        f.render_widget(empty, pool_inner);
+    } else {
+        let items: Vec<ListItem> = st
+            .proxies
+            .iter()
+            .map(|p| {
+                let is_active = st.active_proxy_id.as_deref() == Some(p.id.as_str());
+                let badge_col = if !p.enabled {
+                    app.palette.text_muted
+                } else if p.status == "healthy" {
+                    app.palette.success
+                } else if p.status == "cooldown" || p.status == "degraded" {
+                    app.palette.warning
+                } else if p.status == "offline" {
+                    app.palette.danger
+                } else {
+                    app.palette.text_muted
+                };
+                let marker = if is_active { "★ " } else { "  " };
+                let lat = if p.latency_ms > 0 {
+                    format!("{}ms", p.latency_ms)
+                } else {
+                    "—".into()
+                };
+                let exit = p.exit_ip.as_deref().unwrap_or("—");
+                ListItem::new(Line::from(vec![
+                    Span::styled(marker, app.palette.style_accent()),
+                    Span::styled(
+                        format!("{:<26} ", truncate_display(&p.safe_uri, 26)),
+                        Style::default().fg(app.palette.text_primary).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("[{:<8}] ", if p.enabled { p.status.as_str() } else { "disabled" }),
+                        Style::default().fg(badge_col),
+                    ),
+                    Span::styled(format!("{:<7} {}", lat, exit), app.palette.style_muted()),
+                ]))
+            })
+            .collect();
+        let mut state = ListState::default();
+        state.select(Some(app.shield_selected.min(items.len().saturating_sub(1))));
+        f.render_stateful_widget(
+            List::new(items).highlight_style(app.palette.style_selected()),
+            pool_inner,
+            &mut state,
+        );
+    }
+}
+
 fn render_footer(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
     let hints = if bp == Breakpoint::Compact {
         match app.workspace {
@@ -1541,7 +1714,8 @@ fn render_footer(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
             Workspace::Downloads => "[p]Pause [P]All [r]Retry [c]Clear [Tab] [?]",
             Workspace::Alerts => "[m]Read [M]All [g]Rules [Tab]Next [?]",
             Workspace::Gateway => "[a]Key [m]Mode [t]Test [Tab]Next [?]",
-            _ => "[1-9/Tab]Views [:]Jump [L]Lock [?] [q]",
+            Workspace::Shield => "[m]Mode [r]IP [t]Test [K]Kill [a]Proxy [?]",
+            _ => "[1-0/Tab]Views [:]Jump [L]Lock [?] [q]",
         }
     } else {
         match app.workspace {
@@ -1550,6 +1724,7 @@ fn render_footer(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
             Workspace::Alerts => "[m] Read  [M] All Read  [u] Unread  [d] Delete  [C] Clear  [g] Rules Tree  [Ctrl+K] Jump  [?]",
             Workspace::Trackers => "[a] Add Tracker  [Space] Toggle  [d] Delete  [Ctrl+K] Jump  [?]",
             Workspace::Gateway => "[a] Add Key  [Space] Pause  [p] Plan  [z] Reset  [m] Mode  [u] URL  [t] Test  [S/C/P/O/A] Scopes  [?]",
+            Workspace::Shield => "[m] Mode  [r] New IP  [t] Test  [K] Kill-Switch  [o] Auto-Rot  [y] Sticky  [b] Bridge  [e] Tor Src  [s] Media  [a] Add Proxy  [?]",
             Workspace::Account => "[s] Link Session  [x] Unlink  [p] Setup/Change PIN  [t] Timeout  [d] Disable PIN  [L] Lock Now  [?]",
             Workspace::Storage => "[z] Export ZIP  [m] Clean Profile  [l] Clean Logs  [c] Clear Cache  [o] Prune Orphans  [?]",
             Workspace::Backup => "[↑/↓] Choose Export or Restore Mode  [Enter] Execute  [Ctrl+K] Jump  [?]",

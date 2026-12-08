@@ -5,6 +5,7 @@ pub mod downloads;
 pub mod followers;
 pub mod gateway;
 pub mod logs;
+pub mod net;
 pub mod notifications;
 pub mod reposts;
 pub mod session;

@@ -32,7 +32,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DataObject
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Terminal
@@ -45,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -58,9 +61,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
 import com.instalogger.app.ui.animation.bouncyClickable
+import com.instalogger.app.ui.components.AppModalBottomSheet
 import com.instalogger.app.ui.components.InstaLoggerTopBar
+import com.instalogger.app.ui.components.SheetCloseButton
+import com.instalogger.app.ui.components.UniformSheetShape
 import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.ShapeTokens
+import com.instalogger.app.ui.theme.StatusAmber
 import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.ui.theme.StatusRed
 import com.instalogger.app.util.AppLogger
@@ -259,46 +266,6 @@ fun DeveloperLogsScreen(
                                     contentDescription = stringResource(R.string.dev_logs_export_btn),
                                     tint = if (filteredLogs.isNotEmpty()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
                                     modifier = Modifier.size(17.dp)
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showExportMenu,
-                                onDismissRequest = { showExportMenu = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.dev_logs_export_txt)) },
-                                    onClick = {
-                                        showExportMenu = false
-                                        shareExport(asJsonl = false)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.dev_logs_export_jsonl)) },
-                                    onClick = {
-                                        showExportMenu = false
-                                        shareExport(asJsonl = true)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.dev_logs_copy_all)) },
-                                    leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    onClick = {
-                                        showExportMenu = false
-                                        copyToClipboard("InstaLogger Logs", AppLogger.formatDump(filteredLogs))
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.dev_logs_emit_diagnostics)) },
-                                    leadingIcon = { Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    onClick = {
-                                        showExportMenu = false
-                                        scope.launch(Dispatchers.IO) {
-                                            val header = AppLogger.buildDiagnosticHeader(context)
-                                            header.lineSequence().filter { it.isNotBlank() }.forEach { line ->
-                                                AppLogger.i("Diagnostics", line)
-                                            }
-                                        }
-                                    }
                                 )
                             }
                         }
@@ -815,6 +782,92 @@ fun DeveloperLogsScreen(
         }
     }
 
+    if (showExportMenu) {
+        AppModalBottomSheet(
+            onDismissRequest = { showExportMenu = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = UniformSheetShape
+        ) { dismissSheet ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.dev_logs_export_btn),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "${filteredLogs.size} / ${allLogs.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    SheetCloseButton(
+                        onClick = dismissSheet,
+                        contentDescription = stringResource(R.string.action_close)
+                    )
+                }
+
+                DevLogExportOptionRow(
+                    icon = Icons.Default.Description,
+                    tint = AccentBlue,
+                    title = stringResource(R.string.dev_logs_export_txt),
+                    subtitle = ".txt",
+                    onClick = {
+                        dismissSheet()
+                        shareExport(asJsonl = false)
+                    }
+                )
+                DevLogExportOptionRow(
+                    icon = Icons.Default.DataObject,
+                    tint = StatusGreen,
+                    title = stringResource(R.string.dev_logs_export_jsonl),
+                    subtitle = ".jsonl",
+                    onClick = {
+                        dismissSheet()
+                        shareExport(asJsonl = true)
+                    }
+                )
+                DevLogExportOptionRow(
+                    icon = Icons.Default.ContentCopy,
+                    tint = StatusAmber,
+                    title = stringResource(R.string.dev_logs_copy_all),
+                    subtitle = "${filteredLogs.size} lines",
+                    onClick = {
+                        dismissSheet()
+                        copyToClipboard("InstaLogger Logs", AppLogger.formatDump(filteredLogs))
+                    }
+                )
+                DevLogExportOptionRow(
+                    icon = Icons.Default.Terminal,
+                    tint = MaterialTheme.colorScheme.primary,
+                    title = stringResource(R.string.dev_logs_emit_diagnostics),
+                    subtitle = "App · Session · Gateway · Targets",
+                    onClick = {
+                        dismissSheet()
+                        scope.launch(Dispatchers.IO) {
+                            val header = AppLogger.buildDiagnosticHeader(context)
+                            header.lineSequence().filter { it.isNotBlank() }.forEach { line ->
+                                AppLogger.i("Diagnostics", line)
+                            }
+                        }
+                    }
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+        }
+    }
+
     if (showClearConfirmDialog) {
         AlertDialog(
             onDismissRequest = { showClearConfirmDialog = false },
@@ -854,6 +907,71 @@ fun DeveloperLogsScreen(
             shape = RoundedCornerShape(24.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
         )
+    }
+}
+
+@Composable
+private fun DevLogExportOptionRow(
+    icon: ImageVector,
+    tint: Color,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(tint.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.Default.Share,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                modifier = Modifier.size(16.dp)
+            )
+        }
     }
 }
 

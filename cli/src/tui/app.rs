@@ -27,19 +27,21 @@ pub enum Workspace {
     Alerts = 2,
     Trackers = 3,
     Gateway = 4,
-    Account = 5,
-    Storage = 6,
-    Backup = 7,
-    System = 8,
+    Shield = 5,
+    Account = 6,
+    Storage = 7,
+    Backup = 8,
+    System = 9,
 }
 
 impl Workspace {
-    pub const ALL: [Workspace; 9] = [
+    pub const ALL: [Workspace; 10] = [
         Self::Profiles,
         Self::Downloads,
         Self::Alerts,
         Self::Trackers,
         Self::Gateway,
+        Self::Shield,
         Self::Account,
         Self::Storage,
         Self::Backup,
@@ -65,6 +67,7 @@ impl Workspace {
             Self::Alerts => tr(lang, Key::NavAlerts),
             Self::Trackers => tr(lang, Key::NavTrackers),
             Self::Gateway => tr(lang, Key::NavGateway),
+            Self::Shield => tr(lang, Key::NavShield),
             Self::Account => tr(lang, Key::NavAccount),
             Self::Storage => tr(lang, Key::NavStorage),
             Self::Backup => tr(lang, Key::NavBackup),
@@ -218,6 +221,7 @@ pub enum InputAction {
     EditTelegramChatId,
     EditTelegramToken,
     SyncCommentShortcode(String),
+    AddShieldProxy,
 }
 
 #[derive(Debug, Clone)]
@@ -228,6 +232,7 @@ pub enum ConfirmAction {
     ClearNotifications,
     ClearSession,
     DeleteGatewayKey(String),
+    DeleteShieldProxy(String),
     ClearRepostCache,
     CleanupStorage { scope: String, target_id: Option<String> },
     ClearLogs,
@@ -287,6 +292,8 @@ pub enum BgResult {
     Trackers(Vec<CommentTracker>),
     Gateway(GatewaySnapshot),
     GatewayTested(GatewayTestResult, GatewaySnapshot),
+    Shield(NetworkShieldStatus),
+    ShieldProbed(RouteProbeResult, NetworkShieldStatus),
     Storage(StorageOverview),
     Providers(Vec<ProviderHealth>),
     Settings(SettingsSnapshot),
@@ -359,6 +366,10 @@ pub struct App {
     pub gateway: GatewaySnapshot,
     pub gateway_selected: usize,
     pub gateway_last_test: Option<GatewayTestResult>,
+
+    pub shield: NetworkShieldStatus,
+    pub shield_selected: usize,
+    pub shield_last_probe: Option<RouteProbeResult>,
 
     pub storage: StorageOverview,
     pub storage_selected: usize,
@@ -454,6 +465,9 @@ impl App {
             gateway: GatewaySnapshot::default(),
             gateway_selected: 0,
             gateway_last_test: None,
+            shield: NetworkShieldStatus::default(),
+            shield_selected: 0,
+            shield_last_probe: None,
             storage: StorageOverview::default(),
             storage_selected: 0,
             providers: Vec::new(),
@@ -559,6 +573,7 @@ impl App {
         self.refresh_workspace(Workspace::Downloads);
         self.refresh_workspace(Workspace::Alerts);
         self.refresh_workspace(Workspace::Gateway);
+        self.refresh_workspace(Workspace::Shield);
         self.refresh_workspace(Workspace::Storage);
         self.refresh_workspace(Workspace::System);
         self.refresh_workspace(Workspace::Trackers);
@@ -601,6 +616,11 @@ impl App {
                 Workspace::Gateway => {
                     if let Ok(gw) = api.get_gateway().await {
                         let _ = tx.send(BgResult::Gateway(gw)).await;
+                    }
+                }
+                Workspace::Shield => {
+                    if let Ok(st) = api.get_network_status().await {
+                        let _ = tx.send(BgResult::Shield(st)).await;
                     }
                 }
                 Workspace::Account => {
@@ -815,6 +835,12 @@ impl App {
                     self.logs_selected = self.logs.len() - 1;
                 }
             }
+            WsEvent::NetworkShieldUpdated(st) => {
+                self.shield = st;
+                if self.shield_selected >= self.shield.proxies.len() {
+                    self.shield_selected = self.shield.proxies.len().saturating_sub(1);
+                }
+            }
             WsEvent::Other(_) => {}
         }
     }
@@ -895,6 +921,29 @@ impl App {
                     );
                 }
                 self.gateway_last_test = Some(report);
+            }
+            BgResult::Shield(st) => {
+                self.shield = st;
+                if self.shield_selected >= self.shield.proxies.len() {
+                    self.shield_selected = self.shield.proxies.len().saturating_sub(1);
+                }
+            }
+            BgResult::ShieldProbed(probe, st) => {
+                self.shield = st;
+                if probe.ok {
+                    let ip = probe.exit_ip.clone().unwrap_or_else(|| "—".into());
+                    let cc = probe.exit_country.clone().unwrap_or_default();
+                    self.toast(
+                        ToastKind::Ok,
+                        format!("Shield OK: {} {} ({} ms)", ip, cc, probe.latency_ms),
+                    );
+                } else {
+                    self.toast(
+                        ToastKind::Err,
+                        probe.error_message.clone().unwrap_or_else(|| "Route probe failed".into()),
+                    );
+                }
+                self.shield_last_probe = Some(probe);
             }
             BgResult::Storage(st) => {
                 self.storage = st;
@@ -1193,6 +1242,13 @@ impl App {
                     return;
                 }
             }
+            KeyCode::Char('0') => {
+                if let Some(ws) = Workspace::from_num(10) {
+                    self.workspace = ws;
+                    self.refresh_workspace(ws);
+                    return;
+                }
+            }
             _ => {}
         }
 
@@ -1202,6 +1258,7 @@ impl App {
             Workspace::Alerts => self.key_alerts(key),
             Workspace::Trackers => self.key_trackers(key),
             Workspace::Gateway => self.key_gateway(key),
+            Workspace::Shield => self.key_shield(key),
             Workspace::Account => self.key_account(key),
             Workspace::Storage => self.key_storage(key),
             Workspace::Backup => self.key_backup(key),
@@ -1701,6 +1758,187 @@ impl App {
             match api.update_gateway(payload).await {
                 Ok(gw) => {
                     let _ = tx.send(BgResult::Gateway(gw)).await;
+                    let _ = tx.send(BgResult::Toast(ToastKind::Ok, ok_msg)).await;
+                }
+                Err(e) => {
+                    let _ = tx.send(BgResult::Toast(ToastKind::Err, e.to_string())).await;
+                }
+            }
+        });
+    }
+
+    fn key_shield(&mut self, key: KeyEvent) {
+        let len = self.shield.proxies.len();
+        match key.code {
+            KeyCode::Down | KeyCode::Char('j') => {
+                if len > 0 {
+                    self.shield_selected = (self.shield_selected + 1).min(len - 1);
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.shield_selected = self.shield_selected.saturating_sub(1);
+            }
+            KeyCode::Char('m') => {
+                let mut cfg = self.shield.config.clone();
+                cfg.mode = match cfg.mode.as_str() {
+                    "direct" => "tor".into(),
+                    "tor" => "proxy".into(),
+                    "proxy" => "smart".into(),
+                    _ => "direct".into(),
+                };
+                let label = format!("Shield mode: {}", cfg.mode);
+                self.spawn_shield_config(cfg, label);
+            }
+            KeyCode::Char('r') => {
+                self.toast(ToastKind::Info, "Rotating exit IP...");
+                let api = self.api.clone();
+                let tx = self.bg_tx.clone();
+                tokio::spawn(async move {
+                    match api.rotate_network_ip().await {
+                        Ok((p, st)) => {
+                            let _ = tx.send(BgResult::ShieldProbed(p, st)).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BgResult::Toast(ToastKind::Err, e.to_string())).await;
+                        }
+                    }
+                });
+            }
+            KeyCode::Char('t') => {
+                self.toast(ToastKind::Info, "Probing active route...");
+                let api = self.api.clone();
+                let tx = self.bg_tx.clone();
+                tokio::spawn(async move {
+                    match api.test_network_route().await {
+                        Ok((p, st)) => {
+                            let _ = tx.send(BgResult::ShieldProbed(p, st)).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BgResult::Toast(ToastKind::Err, e.to_string())).await;
+                        }
+                    }
+                });
+            }
+            KeyCode::Char('K') => {
+                let mut cfg = self.shield.config.clone();
+                cfg.kill_switch_enabled = !cfg.kill_switch_enabled;
+                let msg = format!(
+                    "Kill-Switch: {}",
+                    if cfg.kill_switch_enabled { "ON" } else { "OFF" }
+                );
+                self.spawn_shield_config(cfg, msg);
+            }
+            KeyCode::Char('o') => {
+                let mut cfg = self.shield.config.clone();
+                cfg.auto_rotate_on_rate_limit = !cfg.auto_rotate_on_rate_limit;
+                let msg = format!(
+                    "Auto-Rotate: {}",
+                    if cfg.auto_rotate_on_rate_limit { "ON" } else { "OFF" }
+                );
+                self.spawn_shield_config(cfg, msg);
+            }
+            KeyCode::Char('y') => {
+                let mut cfg = self.shield.config.clone();
+                cfg.sticky_session_protection = !cfg.sticky_session_protection;
+                let msg = format!(
+                    "Sticky Session: {}",
+                    if cfg.sticky_session_protection { "ON" } else { "OFF" }
+                );
+                self.spawn_shield_config(cfg, msg);
+            }
+            KeyCode::Char('b') => {
+                let mut cfg = self.shield.config.clone();
+                cfg.tor_bridge_mode = match cfg.tor_bridge_mode.as_str() {
+                    "none" => "snowflake".into(),
+                    "snowflake" => "obfs4".into(),
+                    _ => "none".into(),
+                };
+                let msg = format!("Tor bridge mode: {}", cfg.tor_bridge_mode);
+                self.spawn_shield_config(cfg, msg);
+            }
+            KeyCode::Char('e') => {
+                let mut cfg = self.shield.config.clone();
+                cfg.tor_engine_source = if cfg.tor_engine_source == "external" {
+                    "embedded".into()
+                } else {
+                    "external".into()
+                };
+                let msg = format!("Tor engine: {}", cfg.tor_engine_source);
+                self.spawn_shield_config(cfg, msg);
+            }
+            KeyCode::Char('s') => {
+                let mut cfg = self.shield.config.clone();
+                cfg.routing_scope.media_downloads = !cfg.routing_scope.media_downloads;
+                let msg = format!(
+                    "Media via Shield: {}",
+                    if cfg.routing_scope.media_downloads { "ON" } else { "OFF (Direct Fast)" }
+                );
+                self.spawn_shield_config(cfg, msg);
+            }
+            KeyCode::Char('a') => {
+                self.modal = Some(Modal::Input {
+                    title: "Add Proxy to Pool".into(),
+                    hint: "socks5h://[user:pass@]host:port or http://host:port".into(),
+                    value: String::new(),
+                    masked: false,
+                    action: InputAction::AddShieldProxy,
+                });
+            }
+            KeyCode::Char(' ') => {
+                if let Some(p) = self.shield.proxies.get(self.shield_selected).cloned() {
+                    let api = self.api.clone();
+                    let tx = self.bg_tx.clone();
+                    tokio::spawn(async move {
+                        match api.toggle_network_proxy(&p.id).await {
+                            Ok(st) => {
+                                let _ = tx.send(BgResult::Shield(st)).await;
+                                let _ = tx.send(BgResult::Toast(ToastKind::Ok, "Proxy toggled".into())).await;
+                            }
+                            Err(e) => {
+                                let _ = tx.send(BgResult::Toast(ToastKind::Err, e.to_string())).await;
+                            }
+                        }
+                    });
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(p) = self.shield.proxies.get(self.shield_selected).cloned() {
+                    self.toast(ToastKind::Info, format!("Testing {}...", p.safe_uri));
+                    let api = self.api.clone();
+                    let tx = self.bg_tx.clone();
+                    tokio::spawn(async move {
+                        let _ = api.select_network_proxy(&p.id).await;
+                        match api.test_network_proxy(&p.id).await {
+                            Ok((pr, st)) => {
+                                let _ = tx.send(BgResult::ShieldProbed(pr, st)).await;
+                            }
+                            Err(e) => {
+                                let _ = tx.send(BgResult::Toast(ToastKind::Err, e.to_string())).await;
+                            }
+                        }
+                    });
+                }
+            }
+            KeyCode::Char('d') => {
+                if let Some(p) = self.shield.proxies.get(self.shield_selected).cloned() {
+                    self.modal = Some(Modal::Confirm {
+                        title: tr(self.lang, Key::ConfirmDeleteTitle).into(),
+                        message: format!("Remove proxy {}?", p.safe_uri),
+                        action: ConfirmAction::DeleteShieldProxy(p.id),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn spawn_shield_config(&self, cfg: NetworkShieldConfig, ok_msg: String) {
+        let api = self.api.clone();
+        let tx = self.bg_tx.clone();
+        tokio::spawn(async move {
+            match api.update_network_config(&cfg).await {
+                Ok(st) => {
+                    let _ = tx.send(BgResult::Shield(st)).await;
                     let _ = tx.send(BgResult::Toast(ToastKind::Ok, ok_msg)).await;
                 }
                 Err(e) => {
@@ -2663,6 +2901,19 @@ impl App {
                     }
                 });
             }
+            ConfirmAction::DeleteShieldProxy(pid) => {
+                tokio::spawn(async move {
+                    match api.delete_network_proxy(&pid).await {
+                        Ok(st) => {
+                            let _ = tx.send(BgResult::Shield(st)).await;
+                            let _ = tx.send(BgResult::Toast(ToastKind::Ok, "Proxy removed".into())).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BgResult::Toast(ToastKind::Err, e.to_string())).await;
+                        }
+                    }
+                });
+            }
             ConfirmAction::ClearRepostCache => {
                 tokio::spawn(async move {
                     if api.clear_repost_cache().await.is_ok() {
@@ -2744,6 +2995,25 @@ impl App {
                         Ok(gw) => {
                             let _ = tx.send(BgResult::Gateway(gw)).await;
                             let _ = tx.send(BgResult::Toast(ToastKind::Ok, "API key added".into())).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BgResult::Toast(ToastKind::Err, e.to_string())).await;
+                        }
+                    }
+                });
+            }
+            InputAction::AddShieldProxy => {
+                if val.is_empty() { return; }
+                tokio::spawn(async move {
+                    match api.add_network_proxies(&val).await {
+                        Ok(res) => {
+                            let added = res.get("added_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                            if added > 0 {
+                                let _ = tx.send(BgResult::Toast(ToastKind::Ok, format!("Added {} proxy node(s)", added))).await;
+                            } else {
+                                let _ = tx.send(BgResult::Toast(ToastKind::Err, "Invalid proxy URI format".into())).await;
+                            }
+                            let _ = tx.send(BgResult::NeedRefresh(Workspace::Shield)).await;
                         }
                         Err(e) => {
                             let _ = tx.send(BgResult::Toast(ToastKind::Err, e.to_string())).await;

@@ -537,15 +537,32 @@ class RelayGatewayClient:
 
     def _single_http_post(self, url: str, api_key: str, body_str: str) -> Tuple[int, str, int, Optional[str]]:
         started = time.monotonic()
+        try:
+            from net_transport import (
+                NetworkShieldBlockedError,
+                build_requests_session,
+                get_cli_proxy_args,
+                redact_proxy_uri,
+            )
+        except ImportError:
+            from engine.net_transport import (  # type: ignore
+                NetworkShieldBlockedError,
+                build_requests_session,
+                get_cli_proxy_args,
+                redact_proxy_uri,
+            )
+
         curl_bin = shutil.which("curl")
         try:
             if curl_bin:
+                proxy_args = get_cli_proxy_args("curl", category="gateway_and_updates")
                 # Pass Authorization header via stdin (`-H @-`) so the token never shows in process args
                 cmd = [
                     curl_bin,
                     "-sS",
                     "--connect-timeout", "20",
                     "--max-time", "120",
+                    *proxy_args,
                     "-X", "POST",
                     "-H", "@-",
                     "-H", "Content-Type: application/json",
@@ -564,15 +581,15 @@ class RelayGatewayClient:
                 )
                 latency_ms = max(1, int((time.monotonic() - started) * 1000))
                 if proc.returncode != 0 and not proc.stdout:
-                    err = (proc.stderr or f"curl exit {proc.returncode}").strip()[:180]
+                    err = redact_proxy_uri((proc.stderr or f"curl exit {proc.returncode}").strip())[:180]
                     return 0, "", latency_ms, err
                 out_lines = proc.stdout.rsplit("\n", 1)
                 if len(out_lines) == 2 and out_lines[1].strip().isdigit():
                     return int(out_lines[1].strip()), out_lines[0], latency_ms, None
                 return (200 if proc.returncode == 0 else 0), proc.stdout, latency_ms, None
             else:
-                import requests
-                resp = requests.post(
+                sess = build_requests_session(category="gateway_and_updates", source_tag="relay_gateway")
+                resp = sess.post(
                     url,
                     headers={
                         "Authorization": f"Bearer {api_key}",
@@ -586,9 +603,12 @@ class RelayGatewayClient:
                 )
                 latency_ms = max(1, int((time.monotonic() - started) * 1000))
                 return resp.status_code, resp.text or "", latency_ms, None
+        except NetworkShieldBlockedError as exc:
+            latency_ms = max(1, int((time.monotonic() - started) * 1000))
+            return 0, "", latency_ms, str(exc)[:160]
         except Exception as exc:
             latency_ms = max(1, int((time.monotonic() - started) * 1000))
-            return 0, "", latency_ms, f"{type(exc).__name__}: {str(exc)[:140]}"
+            return 0, "", latency_ms, redact_proxy_uri(f"{type(exc).__name__}: {str(exc)}")[:160]
 
     def _post(
         self,

@@ -34,6 +34,14 @@
 -keep class com.yausername.** { *; }
 -dontwarn com.yausername.**
 
+# Embedded Tor & IPtProxy (Go/JNI Pluggable Transports)
+-keep class org.torproject.** { *; }
+-dontwarn org.torproject.**
+-keep class IPtProxy.** { *; }
+-dontwarn IPtProxy.**
+-keep class go.** { *; }
+-dontwarn go.**
+
 # Retrofit & OkHttp
 -keepattributes RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations
 -keep,allowobfuscation,allowshrinking interface retrofit2.Call

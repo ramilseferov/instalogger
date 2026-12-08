@@ -19,12 +19,12 @@ data class DownloadProgress(
 )
 
 class ResumableApkDownloader(
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val client: OkHttpClient = com.instalogger.app.engine.network.NetworkTransportFactory.buildOrFallback(
+        category = com.instalogger.app.engine.network.TrafficCategory.GATEWAY_AND_UPDATES,
+        connectTimeoutSeconds = 20,
+        readTimeoutSeconds = 45,
+        followRedirects = true
+    ).build()
 ) {
 
     suspend fun downloadWithResume(

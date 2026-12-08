@@ -97,6 +97,7 @@ async fn dispatch(ctx: &AppCtx, cmd: Command) -> Result<(), api::ApiError> {
         Command::Trackers { action } => commands::trackers::run(ctx, action).await,
         Command::Reposts { action } => commands::reposts::run(ctx, action).await,
         Command::Gateway { action } => commands::gateway::run(ctx, action).await,
+        Command::Net { action } => commands::net::run(ctx, action).await,
         Command::Storage { action } => commands::storage::run(ctx, action).await,
         Command::Backup { action } => commands::backup::run(ctx, action).await,
         Command::Settings { action } => commands::settings::run(ctx, action).await,

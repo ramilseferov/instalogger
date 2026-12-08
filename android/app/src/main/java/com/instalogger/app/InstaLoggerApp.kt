@@ -24,6 +24,9 @@ import com.instalogger.app.engine.media.MediaDownloadOrchestrator
 import com.instalogger.app.engine.media.NativeGraphProvider
 import com.instalogger.app.engine.media.ProviderHealthTracker
 import com.instalogger.app.engine.media.YtDlpEmbeddedProvider
+import com.instalogger.app.engine.network.NetworkShieldManager
+import com.instalogger.app.engine.network.NetworkTransportFactory
+import com.instalogger.app.engine.network.TrafficCategory
 import com.instalogger.app.settings.AppSettingsManager
 import com.instalogger.app.settings.NotificationCategory
 import com.instalogger.app.update.AppUpdateManager
@@ -68,6 +71,9 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
         private set
 
     lateinit var relayGatewayManager: RelayGatewayManager
+        private set
+
+    lateinit var networkShieldManager: NetworkShieldManager
         private set
 
     lateinit var relayGatewayClient: RelayGatewayClient
@@ -116,9 +122,11 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
         private set
 
     override fun newImageLoader(): ImageLoader {
-        val coilClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+        val coilClient = NetworkTransportFactory.buildOrFallback(
+            category = TrafficCategory.MEDIA_DOWNLOAD,
+            connectTimeoutSeconds = 15,
+            readTimeoutSeconds = 20
+        )
             .addInterceptor { chain ->
                 val req = chain.request()
                 val host = req.url.host.lowercase()
@@ -180,6 +188,7 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
         vaultStorageManager = VaultStorageManager.getInstance(this)
         database = AppDatabase.getInstance(this)
         sessionManager = SessionManager(this)
+        networkShieldManager = NetworkShieldManager(this)
         relayGatewayManager = RelayGatewayManager(this)
         relayGatewayClient = RelayGatewayClient(relayGatewayManager)
         instagramEngine = InstagramEngine(this, relayGatewayClient)

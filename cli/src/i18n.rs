@@ -14,6 +14,7 @@ pub enum Key {
     NavAlerts,
     NavTrackers,
     NavGateway,
+    NavShield,
     NavAccount,
     NavStorage,
     NavBackup,
@@ -127,6 +128,11 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         (Lang::En, Key::NavGateway) => "Cloud API",
         (Lang::Ru, Key::NavGateway) => "Облачный API",
         (Lang::Tr, Key::NavGateway) => "Bulut API",
+
+        (Lang::Az, Key::NavShield) => "Şəbəkə Qalxanı",
+        (Lang::En, Key::NavShield) => "Network Shield",
+        (Lang::Ru, Key::NavShield) => "Сетевой Щит",
+        (Lang::Tr, Key::NavShield) => "Ağ Kalkanı",
 
         (Lang::Az, Key::NavAccount) => "Hesab və PIN",
         (Lang::En, Key::NavAccount) => "Account & PIN",

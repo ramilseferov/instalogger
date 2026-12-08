@@ -3,6 +3,8 @@ import logging
 import os
 import random
 import re
+import shutil
+import subprocess
 import time
 from typing import Any, Dict, List, Optional
 import requests
@@ -529,6 +531,23 @@ class InstagramClient:
             compress_json=False,
         )
         self._load_session()
+        try:
+            from net_transport import apply_shield_to_session
+        except ImportError:
+            from engine.net_transport import apply_shield_to_session  # type: ignore
+        apply_shield_to_session(
+            self.session,
+            category="instagram_api",
+            is_authenticated=self.has_session,
+            source_tag="ig_client",
+        )
+        if hasattr(self.il, "context") and hasattr(self.il.context, "_session"):
+            apply_shield_to_session(
+                self.il.context._session,
+                category="instagram_api",
+                is_authenticated=self.has_session,
+                source_tag="instaloader_ctx",
+            )
 
     def _apply_cookies(self, cookies: Dict[str, str]):
         if not cookies:
@@ -572,7 +591,16 @@ class InstagramClient:
         if self.session.cookies.get("csrftoken"):
             return
         try:
-            resp = requests.get(
+            try:
+                from net_transport import build_requests_session
+            except ImportError:
+                from engine.net_transport import build_requests_session  # type: ignore
+            guest_sess = build_requests_session(
+                category="instagram_api",
+                is_authenticated=False,
+                source_tag="ig_guest",
+            )
+            resp = guest_sess.get(
                 "https://www.instagram.com/",
                 headers={
                     "User-Agent": DESKTOP_UA,
@@ -593,6 +621,168 @@ class InstagramClient:
         except Exception as e:
             logger.debug(f"Guest cookie handshake failed: {e}")
 
+    def _fetch_via_curl_html(self, url: str, timeout: int = 15) -> Optional[str]:
+        """Fallback HTTP/2 GET via native curl to bypass Python TLS-fingerprint login redirects."""
+        if not shutil.which("curl"):
+            return None
+        try:
+            try:
+                from net_transport import get_cli_proxy_args
+            except ImportError:
+                from engine.net_transport import get_cli_proxy_args  # type: ignore
+            proxy_args = get_cli_proxy_args("curl", category="instagram_api", is_authenticated=False)
+            cmd = [
+                "curl",
+                "-sS",
+                "--http2",
+                "--compressed",
+                "--max-time",
+                str(timeout),
+                *proxy_args,
+                "-H",
+                f"User-Agent: {DESKTOP_UA}",
+                "-H",
+                "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+                "-H",
+                "Accept-Language: en-US,en;q=0.9",
+                "-H",
+                "Sec-Fetch-Dest: document",
+                "-H",
+                "Sec-Fetch-Mode: navigate",
+                "-H",
+                "Sec-Fetch-Site: none",
+                "-H",
+                "Upgrade-Insecure-Requests: 1",
+                url,
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 2)
+            if proc.returncode == 0 and proc.stdout and len(proc.stdout) > 512:
+                return proc.stdout
+        except Exception as e:
+            logger.debug(f"curl HTML fallback failed for {url}: {e}")
+        return None
+
+    def _fetch_embed_profile(self, username: str) -> Optional[Dict[str, Any]]:
+        """Sessionless fallback using Instagram's public /embed/ profile endpoint."""
+        url = f"https://www.instagram.com/{username}/embed/"
+        headers = {
+            "User-Agent": DESKTOP_UA,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Referer": "https://www.google.com/",
+        }
+        html = None
+        try:
+            try:
+                from net_transport import build_requests_session
+            except ImportError:
+                from engine.net_transport import build_requests_session  # type: ignore
+            embed_sess = build_requests_session(
+                category="instagram_api",
+                is_authenticated=False,
+                source_tag="ig_embed",
+            )
+            resp = embed_sess.get(url, headers=headers, timeout=15, allow_redirects=True)
+            if resp.status_code == 200 and len(resp.text) > 500:
+                html = resp.text
+        except Exception as e:
+            logger.debug(f"Embed profile requests fetch failed for @{username}: {e}")
+
+        if not html:
+            html = self._fetch_via_curl_html(url, timeout=15)
+        if not html:
+            return None
+
+        # First try structured SSR parser (some embed responses embed Relay JSON)
+        parsed = parse_profile_and_posts_from_ssr_html(html, username)
+        if parsed:
+            return {"status": "ok", "data": {"user": parsed}}
+
+        # Parse embedded profile JSON / HTML markers from /embed/
+        clean_target = username.strip().lstrip("@").lower()
+        if clean_target not in html.lower():
+            return None
+
+        followers = 0
+        following = 0
+        media_count = 0
+        full_name = ""
+        bio = ""
+        pic_url = ""
+        uid = ""
+        is_private = False
+        posts_edges: List[Dict[str, Any]] = []
+
+        # Extract JSON context embedded inside window.__additionalDataLoaded or contextJSON
+        ctx_match = re.search(r'"contextJSON"\s*:\s*"((?:\\.|[^"\\])*)"', html)
+        if ctx_match:
+            try:
+                unescaped = json.loads(f'"{ctx_match.group(1)}"')
+                ctx = json.loads(unescaped)
+                ctx_data = ctx.get("context") if isinstance(ctx, dict) else None
+                if isinstance(ctx_data, dict):
+                    owner = ctx_data.get("owner") or ctx_data
+                    if isinstance(owner, dict):
+                        u_name = str(owner.get("username") or "").strip().lower()
+                        if not u_name or u_name == clean_target:
+                            uid = str(owner.get("id") or owner.get("pk") or "")
+                            full_name = str(owner.get("full_name") or "")
+                            bio = str(owner.get("biography") or "")
+                            pic_url = str(owner.get("profile_pic_url") or "")
+                            is_private = bool(owner.get("is_private", False))
+                            followers = int(owner.get("followers_count") or owner.get("follower_count") or 0)
+                            following = int(owner.get("following_count") or 0)
+                            media_count = int(owner.get("media_count") or 0)
+                    graphql_media = ctx_data.get("graphql_media") or []
+                    if isinstance(graphql_media, list):
+                        for item in graphql_media:
+                            node = item.get("shortcode_media") if isinstance(item, dict) else None
+                            if isinstance(node, dict) and node.get("shortcode"):
+                                posts_edges.append({"node": node})
+            except Exception as e:
+                logger.debug(f"Embed contextJSON parse error for @{username}: {e}")
+
+        if not followers:
+            m_f = re.search(r'"followers_count"\s*:\s*(\d+)', html)
+            if m_f:
+                followers = int(m_f.group(1))
+        if not media_count:
+            m_p = re.search(r'"media_count"\s*:\s*(\d+)', html)
+            if m_p:
+                media_count = int(m_p.group(1))
+        if not pic_url:
+            m_pic = re.search(r'<img[^>]+class="[^"]*Avatar[^"]*"[^>]+src="([^"]+)"', html, re.I)
+            if m_pic:
+                pic_url = m_pic.group(1).replace("&amp;", "&")
+        if not uid:
+            m_id = re.search(r'"(?:owner_id|profile_id|pk)"\s*:\s*"?(\d{4,})"?', html)
+            if m_id:
+                uid = m_id.group(1)
+
+        if uid or followers > 0 or media_count > 0 or pic_url or posts_edges:
+            return {
+                "status": "ok",
+                "data": {
+                    "user": {
+                        "id": uid or f"usr_{clean_target}",
+                        "username": clean_target,
+                        "full_name": full_name,
+                        "biography": bio,
+                        "is_private": is_private,
+                        "followed_by_viewer": False,
+                        "edge_followed_by": {"count": followers},
+                        "edge_follow": {"count": following},
+                        "edge_owner_to_timeline_media": {
+                            "count": max(media_count, len(posts_edges)),
+                            "edges": posts_edges,
+                        },
+                        "profile_pic_url_hd": pic_url,
+                        "latest_reel_media": 0,
+                    }
+                },
+            }
+        return None
+
     def _fetch_ssr_profile(self, username: str, authenticated: bool = False) -> Optional[Dict[str, Any]]:
         url = f"https://www.instagram.com/{username}/"
         headers = {
@@ -607,14 +797,29 @@ class InstagramClient:
             if authenticated and self.has_session:
                 resp = self.session.get(url, headers=headers, timeout=15, allow_redirects=False)
             else:
-                resp = requests.get(url, headers=headers, timeout=15, allow_redirects=False)
-            if resp.status_code != 200:
-                return None
-            user = parse_profile_and_posts_from_ssr_html(resp.text, username)
-            if user:
-                return {"status": "ok", "data": {"user": user}}
+                try:
+                    from net_transport import build_requests_session
+                except ImportError:
+                    from engine.net_transport import build_requests_session  # type: ignore
+                ssr_sess = build_requests_session(
+                    category="instagram_api",
+                    is_authenticated=False,
+                    source_tag="ig_ssr",
+                )
+                resp = ssr_sess.get(url, headers=headers, timeout=15, allow_redirects=False)
+            if resp.status_code == 200:
+                user = parse_profile_and_posts_from_ssr_html(resp.text, username)
+                if user:
+                    return {"status": "ok", "data": {"user": user}}
         except Exception as e:
             logger.debug(f"SSR profile fetch failed for @{username} (auth={authenticated}): {e}")
+
+        if not authenticated:
+            curl_html = self._fetch_via_curl_html(url, timeout=15)
+            if curl_html:
+                user = parse_profile_and_posts_from_ssr_html(curl_html, username)
+                if user:
+                    return {"status": "ok", "data": {"user": user}}
         return None
 
     def _fetch_mobile_usernameinfo(self, username: str) -> Optional[Dict[str, Any]]:
@@ -901,6 +1106,11 @@ class InstagramClient:
         hash_res = self.fetch_via_graphql_hash(clean_user)
         if hash_res:
             return hash_res
+
+        # Tier 5.5: Public /embed/ fallback (works sessionless even when main profile URL redirects to login)
+        embed_res = self._fetch_embed_profile(clean_user)
+        if embed_res:
+            return embed_res
 
         # Tier 6: Instaloader fallback (with loaded session cookies)
         try:

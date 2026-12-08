@@ -120,6 +120,10 @@ dependencies {
     implementation("io.github.junkfood02.youtubedl-android:library:$youtubedlVersion")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$youtubedlVersion")
 
+    // Embedded App-Scoped Tor & Pluggable Transports (Snowflake / obfs4)
+    implementation("info.guardianproject:tor-android:0.4.8.18")
+    implementation("com.netzarchitekten:IPtProxy:5.10.0")
+
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 

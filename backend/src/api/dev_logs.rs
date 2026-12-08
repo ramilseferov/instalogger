@@ -236,7 +236,7 @@ pub fn redact_secrets(raw: &str) -> String {
             }
         }
     }
-    out
+    crate::network::redact_proxy_secrets(&out)
 }
 
 pub fn push_dev_log(level: &str, tag: &str, message: &str) {
@@ -386,6 +386,26 @@ impl<S: Subscriber> Layer<S> for DevLogTracingLayer {
     }
 }
 
+fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if matches!(chars.peek(), Some('[')) {
+                chars.next();
+                while let Some(nc) = chars.next() {
+                    if nc.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn parse_line_timestamp(line: &str) -> Option<String> {
     let first = line.split_whitespace().next()?;
     if first.len() >= 19 && first.contains('T') && first.as_bytes().get(4) == Some(&b'-') {
@@ -414,7 +434,8 @@ fn collect_filtered_entries(
             .unwrap_or_else(|| Utc::now().to_rfc3339());
         let mut disk_id = 10_000_000u64;
         for line in content.lines().rev().take(250).collect::<Vec<_>>().into_iter().rev() {
-            let trimmed = line.trim();
+            let cleaned_line = strip_ansi(line);
+            let trimmed = cleaned_line.trim();
             if trimmed.is_empty() {
                 continue;
             }

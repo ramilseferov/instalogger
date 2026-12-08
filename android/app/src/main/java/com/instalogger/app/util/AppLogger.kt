@@ -335,6 +335,13 @@ object AppLogger {
                 .append(" | SpeedPreset: ").append(speed.key)
                 .append(" | Downloads: active=").append(dlActive).append(", queued=").append(dlQueued)
                 .append(", paused=").append(dlPaused).append("\n")
+            val shield = app.networkShieldManager.state.value
+            sb.append("NetworkShield: mode=").append(shield.config.mode.key)
+                .append(", route=").append(shield.activeRouteLabel)
+                .append(", killSwitch=").append(shield.config.killSwitchEnabled)
+                .append(", tor=").append(shield.torStatus.state.key).append("(").append(shield.torStatus.bootstrapPercent).append("%)")
+                .append(", proxies=").append(shield.healthyProxyCount).append("/").append(shield.proxies.size)
+                .append(", bridge=").append(shield.config.torBridgeMode.key).append("\n")
             sb.append("CloudGateway: keys=").append(gw.activeKeyCount).append("/").append(gw.keys.size)
                 .append(" (exhausted=").append(gw.exhaustedKeyCount)
                 .append(", invalid=").append(gw.invalidKeyCount)

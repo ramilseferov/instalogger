@@ -19,12 +19,12 @@ data class FetchReleaseResult(
 )
 
 class GitHubReleaseClient(
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val client: OkHttpClient = com.instalogger.app.engine.network.NetworkTransportFactory.buildOrFallback(
+        category = com.instalogger.app.engine.network.TrafficCategory.GATEWAY_AND_UPDATES,
+        connectTimeoutSeconds = 12,
+        readTimeoutSeconds = 20,
+        followRedirects = true
+    ).build()
 ) {
     private val gson = Gson()
 

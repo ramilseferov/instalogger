@@ -6,7 +6,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::api::dto::{DevLogEntry, DownloadSummary, NotificationRecord};
+use crate::api::dto::{DevLogEntry, DownloadSummary, NetworkShieldStatus, NotificationRecord};
 use crate::api::ApiClient;
 
 #[derive(Debug, Clone)]
@@ -33,6 +33,7 @@ pub enum WsEvent {
     },
     Notification(NotificationRecord),
     DevLog(DevLogEntry),
+    NetworkShieldUpdated(NetworkShieldStatus),
     Other(Value),
 }
 
@@ -100,6 +101,11 @@ pub fn parse_ws_frame(text: &str) -> Option<WsEvent> {
             .cloned()
             .and_then(|e| serde_json::from_value::<DevLogEntry>(e).ok())
             .map(WsEvent::DevLog),
+        "network_shield_updated" => val
+            .get("status")
+            .cloned()
+            .and_then(|s| serde_json::from_value::<NetworkShieldStatus>(s).ok())
+            .map(WsEvent::NetworkShieldUpdated),
         _ => Some(WsEvent::Other(val)),
     }
 }

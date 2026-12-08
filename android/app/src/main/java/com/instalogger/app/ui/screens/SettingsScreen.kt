@@ -113,7 +113,8 @@ import java.util.*
 fun SettingsScreen(
     isActiveTab: Boolean = true,
     onOpenDeveloperLogs: () -> Unit = {},
-    onOpenRelayGateway: () -> Unit = {}
+    onOpenRelayGateway: () -> Unit = {},
+    onOpenNetworkShield: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as InstaLoggerApp
@@ -144,6 +145,7 @@ fun SettingsScreen(
     val updateChannel by app.settingsManager.updateChannel.collectAsStateWithLifecycle()
     val updateState by app.updateManager.state.collectAsStateWithLifecycle()
     val relayGatewayState by app.relayGatewayManager.state.collectAsStateWithLifecycle()
+    val networkShieldState by app.networkShieldManager.state.collectAsStateWithLifecycle()
     val availableUpdate by app.updateManager.availableRelease.collectAsStateWithLifecycle()
     val lastUpdateCheckMs by app.updateManager.lastCheckedAtMs.collectAsStateWithLifecycle()
     val allLogs by app.database.changeLogDao().getAllLogs().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -917,10 +919,11 @@ fun SettingsScreen(
                                                             if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
                                                                 return@withContext false
                                                             }
-                                                            val client = okhttp3.OkHttpClient.Builder()
-                                                                .connectTimeout(2, java.util.concurrent.TimeUnit.SECONDS)
-                                                                .readTimeout(2, java.util.concurrent.TimeUnit.SECONDS)
-                                                                .build()
+                                                            val client = com.instalogger.app.engine.network.NetworkTransportFactory.buildOrFallback(
+                                                                category = com.instalogger.app.engine.network.TrafficCategory.DIRECT_LOCAL,
+                                                                connectTimeoutSeconds = 2,
+                                                                readTimeoutSeconds = 2
+                                                            ).build()
                                                             val req = okhttp3.Request.Builder().url("$normalized/api/targets").get().build()
                                                             client.newCall(req).execute().use { it.isSuccessful }
                                                         } catch (_: Exception) {
@@ -1468,6 +1471,38 @@ fun SettingsScreen(
                             badgeText = gatewayBadgeText,
                             badgeColor = gatewayBadgeColor,
                             onClick = onOpenRelayGateway
+                        )
+
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 62.dp, end = 16.dp),
+                            thickness = 0.7.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        )
+
+                        // Network Shield (App-Scoped Tor & Proxy) Hub Row
+                        val shieldBadgeText = when {
+                            networkShieldState.killSwitchBlocking -> stringResource(R.string.shield_status_blocked)
+                            networkShieldState.config.mode == com.instalogger.app.engine.network.NetworkShieldMode.DIRECT ->
+                                stringResource(R.string.shield_mode_direct)
+                            networkShieldState.config.mode == com.instalogger.app.engine.network.NetworkShieldMode.TOR ->
+                                if (networkShieldState.torStatus.isReady) "TOR" else "${networkShieldState.torStatus.bootstrapPercent}%"
+                            networkShieldState.config.mode == com.instalogger.app.engine.network.NetworkShieldMode.PROXY -> "PROXY"
+                            else -> "SMART"
+                        }
+                        val shieldBadgeColor = when {
+                            networkShieldState.killSwitchBlocking -> StatusRed
+                            networkShieldState.config.mode == com.instalogger.app.engine.network.NetworkShieldMode.DIRECT ->
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            else -> StatusGreen
+                        }
+                        SettingsHubRow(
+                            icon = Icons.Default.Shield,
+                            iconTint = if (networkShieldState.config.mode != com.instalogger.app.engine.network.NetworkShieldMode.DIRECT) StatusGreen else AccentBlue,
+                            title = stringResource(R.string.shield_title),
+                            subtitle = stringResource(R.string.shield_subtitle),
+                            badgeText = shieldBadgeText,
+                            badgeColor = shieldBadgeColor,
+                            onClick = onOpenNetworkShield
                         )
 
                         HorizontalDivider(

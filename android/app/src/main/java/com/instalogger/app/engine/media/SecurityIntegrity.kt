@@ -25,9 +25,16 @@ object LogSanitizer {
         "(?i)([?&](?:oe|oh|_nc_sid|ccb|efg|signature|token|access_token|api_key)=)[^&\\s\"']+"
     )
 
+    private val SENSITIVE_PROXY_AUTH_REGEX = Regex(
+        "(?i)((?:socks5h?|socks4a?|https?)://)([^\\s/@:]+(?::[^\\s/@]*)?)@"
+    )
+
     fun redact(raw: String?): String {
         if (raw.isNullOrBlank()) return ""
-        val bearerRedacted = SENSITIVE_BEARER_REGEX.replace(raw, "Bearer [REDACTED]")
+        val proxyRedacted = SENSITIVE_PROXY_AUTH_REGEX.replace(raw) { match ->
+            "${match.groupValues[1]}[REDACTED]@"
+        }
+        val bearerRedacted = SENSITIVE_BEARER_REGEX.replace(proxyRedacted, "Bearer [REDACTED]")
         val cookiesRedacted = SENSITIVE_COOKIE_REGEX.replace(bearerRedacted) { match ->
             "${match.groupValues[1]}=[REDACTED]"
         }

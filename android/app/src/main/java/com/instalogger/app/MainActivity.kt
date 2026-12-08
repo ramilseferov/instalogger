@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -73,6 +74,7 @@ sealed class Screen(val route: String, @StringRes val titleRes: Int, val icon: I
     object Settings : Screen("settings", R.string.nav_settings, Icons.Default.Settings)
     object DeveloperLogs : Screen("developer_logs", R.string.dev_logs_title, Icons.Default.Terminal)
     object RelayGateway : Screen("relay_gateway", R.string.gateway_title, Icons.Default.CloudDone)
+    object NetworkShield : Screen("network_shield", R.string.shield_title, Icons.Default.Shield)
     object TargetDetail : Screen("target/{username}?tab={tab}", R.string.target_detail_title, Icons.Default.Dashboard) {
         fun createRoute(username: String, initialTab: Int = 0) = "target/$username?tab=$initialTab"
     }
@@ -384,6 +386,9 @@ class MainActivity : FragmentActivity() {
                                                             },
                                                             onOpenRelayGateway = {
                                                                 navController.navigate(Screen.RelayGateway.route)
+                                                            },
+                                                            onOpenNetworkShield = {
+                                                                navController.navigate(Screen.NetworkShield.route)
                                                             }
                                                         )
                                                     }
@@ -398,6 +403,11 @@ class MainActivity : FragmentActivity() {
                                         }
                                         composable(Screen.RelayGateway.route) {
                                             RelayGatewayScreen(
+                                                onBack = { navController.popBackStack() }
+                                            )
+                                        }
+                                        composable(Screen.NetworkShield.route) {
+                                            NetworkShieldScreen(
                                                 onBack = { navController.popBackStack() }
                                             )
                                         }

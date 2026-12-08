@@ -14,6 +14,18 @@ from .base import (
     sanitize_log,
     validate_media_file,
 )
+try:
+    from ..net_transport import (
+        NetworkShieldBlockedError,
+        emit_rate_limit_signal,
+        get_cli_proxy_args,
+    )
+except ImportError:
+    from net_transport import (  # type: ignore
+        NetworkShieldBlockedError,
+        emit_rate_limit_signal,
+        get_cli_proxy_args,
+    )
 
 
 class GalleryDlProvider:
@@ -65,7 +77,22 @@ class GalleryDlProvider:
             "--write-metadata",
             "--no-mtime",
         ]
-        if cookie_file and cookie_file.exists():
+        is_auth = bool(cookie_file and cookie_file.exists())
+        try:
+            proxy_args = get_cli_proxy_args(
+                "gallery-dl",
+                category="media_download",
+                is_authenticated=is_auth,
+            )
+        except NetworkShieldBlockedError as e:
+            return DownloadOutcome(
+                status=DownloadStatus.ERROR,
+                provider_id=self.provider_id,
+                message=sanitize_log(str(e)),
+            )
+        if proxy_args:
+            cmd.extend(proxy_args)
+        if is_auth:
             cmd.extend(["--cookies", str(cookie_file)])
         cmd.append(url)
 
@@ -94,6 +121,7 @@ class GalleryDlProvider:
             err = (proc.stderr or proc.stdout or "").lower()
             safe = sanitize_log(proc.stderr or proc.stdout)[:260]
             if "429" in err or "too many requests" in err:
+                emit_rate_limit_signal("gallery-dl:429")
                 return DownloadOutcome(
                     status=DownloadStatus.RATE_LIMITED,
                     provider_id=self.provider_id,

@@ -60,12 +60,12 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 private val SharedStreamingHttpClient: OkHttpClient by lazy {
-    OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    com.instalogger.app.engine.network.NetworkTransportFactory.buildOrFallback(
+        category = com.instalogger.app.engine.network.TrafficCategory.MEDIA_DOWNLOAD,
+        connectTimeoutSeconds = 12,
+        readTimeoutSeconds = 25,
+        followRedirects = true
+    ).build()
 }
 
 /**

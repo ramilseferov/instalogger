@@ -1,10 +1,12 @@
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::Arc;
 use tokio::process::Command;
 use tracing::info;
 
 use crate::models::RelationshipUser;
+use crate::network::NetworkShieldService;
 use crate::scheduler::ProfileSnapshot;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -203,6 +205,7 @@ pub struct ResolveRepostMediaResult {
 pub struct WorkerBridge {
     pub python_bin: String,
     pub script_path: PathBuf,
+    pub network_shield: Option<Arc<NetworkShieldService>>,
 }
 
 impl WorkerBridge {
@@ -210,7 +213,13 @@ impl WorkerBridge {
         Self {
             python_bin: "python3".to_string(),
             script_path,
+            network_shield: None,
         }
+    }
+
+    pub fn with_network_shield(mut self, shield: Arc<NetworkShieldService>) -> Self {
+        self.network_shield = Some(shield);
+        self
     }
 
     fn python_cmd(&self) -> Command {
@@ -226,7 +235,27 @@ impl WorkerBridge {
                 cmd.env("INSTALOGGER_TARGET_GATEWAY_POLICY", clean);
             }
         }
+        if let Some(ref shield) = self.network_shield {
+            for (k, v) in shield.python_env_vars() {
+                cmd.env(k, v);
+            }
+        }
         cmd
+    }
+
+    fn notify_rate_limit_if_detected(&self, action: &str, stdout: &str, stderr: &str) {
+        let Some(ref shield) = self.network_shield else {
+            return;
+        };
+        let lower_out = stdout.to_ascii_lowercase();
+        let lower_err = stderr.to_ascii_lowercase();
+        if lower_out.contains("\"rate_limited_route\":true")
+            || lower_out.contains("\"rate_limited_route\": true")
+            || lower_err.contains("[shield_rate_limit]")
+            || lower_err.contains("is_from_rle")
+        {
+            shield.report_rate_limit(action);
+        }
     }
 
     fn forward_worker_stderr(action: &str, stderr: &str) {
@@ -278,6 +307,7 @@ impl WorkerBridge {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         Self::forward_worker_stderr("check_profile", &stderr);
+        self.notify_rate_limit_if_detected("check_profile", &stdout, &stderr);
 
         if !output.status.success() || stdout.trim().is_empty() {
             return Err(anyhow!(
@@ -332,6 +362,7 @@ impl WorkerBridge {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         Self::forward_worker_stderr("archive_blitz", &stderr);
+        self.notify_rate_limit_if_detected("archive_blitz", &stdout, &stderr);
 
         if !output.status.success() || stdout.trim().is_empty() {
             return Err(anyhow!(
@@ -395,6 +426,7 @@ impl WorkerBridge {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         Self::forward_worker_stderr("hydrate_single", &stderr);
+        self.notify_rate_limit_if_detected("hydrate_single", &stdout, &stderr);
         let last_line = stdout.lines().rev().find(|l| l.trim().starts_with('{')).unwrap_or("");
 
         if !output.status.success() || last_line.is_empty() {
@@ -477,6 +509,7 @@ impl WorkerBridge {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         Self::forward_worker_stderr("fetch_relationships", &stderr);
+        self.notify_rate_limit_if_detected("fetch_relationships", &stdout, &stderr);
         let last_line = stdout.lines().rev().find(|l| l.trim().starts_with('{')).unwrap_or("");
 
         if !output.status.success() || last_line.is_empty() {
@@ -513,6 +546,7 @@ impl WorkerBridge {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         Self::forward_worker_stderr("fetch_comments", &stderr);
+        self.notify_rate_limit_if_detected("fetch_comments", &stdout, &stderr);
         let last_line = stdout.lines().rev().find(|l| l.trim().starts_with('{')).unwrap_or("");
         if !output.status.success() || last_line.is_empty() {
             return Err(anyhow!(
@@ -587,6 +621,7 @@ impl WorkerBridge {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         Self::forward_worker_stderr("fetch_reposts", &stderr);
+        self.notify_rate_limit_if_detected("fetch_reposts", &stdout, &stderr);
         let last_line = stdout.lines().rev().find(|l| l.trim().starts_with('{')).unwrap_or("");
         if !output.status.success() || last_line.is_empty() {
             return Err(anyhow!(

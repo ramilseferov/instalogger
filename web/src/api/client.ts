@@ -13,6 +13,9 @@ import {
   MediaAsset,
   PostComment,
   PostCommentsSyncResponse,
+  CommentTracker,
+  CommentArchiveJobStatus,
+  BatchCommentArchiveRequest,
   ProviderHealth,
   NotificationRecord,
   NotificationRule,
@@ -28,6 +31,10 @@ import {
   RelayGatewayConfig,
   RelayGatewayTestResult,
   RelayGatewayUpdatePayload,
+  NetworkShieldConfig,
+  NetworkShieldStatus,
+  NetworkRouteProbe,
+  NetworkProxyNode,
 } from '../types';
 
 const BASE_URL = '/api';
@@ -429,6 +436,93 @@ export const api = {
     };
   },
 
+  async getTargetComments(targetId: string): Promise<PostComment[]> {
+    const res = await fetch(`${BASE_URL}/targets/${encodeURIComponent(targetId)}/comments`);
+    const data = await parseJsonOrThrow(res);
+    return data.comments || [];
+  },
+
+  async startBatchCommentArchive(
+    targetId: string,
+    payload?: BatchCommentArchiveRequest
+  ): Promise<CommentArchiveJobStatus> {
+    const res = await fetch(
+      `${BASE_URL}/targets/${encodeURIComponent(targetId)}/comments/archive-all`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload || {}),
+      }
+    );
+    const data = await parseJsonOrThrow(res);
+    return data.job;
+  },
+
+  async getCommentArchiveStatus(targetId: string): Promise<CommentArchiveJobStatus> {
+    const res = await fetch(
+      `${BASE_URL}/targets/${encodeURIComponent(targetId)}/comments/archive-status`
+    );
+    const data = await parseJsonOrThrow(res);
+    return data.job;
+  },
+
+  async cancelCommentArchive(targetId: string): Promise<boolean> {
+    const res = await fetch(
+      `${BASE_URL}/targets/${encodeURIComponent(targetId)}/comments/archive-cancel`,
+      { method: 'POST' }
+    );
+    const data = await parseJsonOrThrow(res);
+    return Boolean(data.cancelled);
+  },
+
+  async getCommentTrackers(): Promise<CommentTracker[]> {
+    const res = await fetch(`${BASE_URL}/comment-trackers`);
+    const data = await parseJsonOrThrow(res);
+    return data.trackers || [];
+  },
+
+  async addCommentTracker(payload: {
+    target_id?: string | null;
+    tracked_username: string;
+    note?: string;
+  }): Promise<CommentTracker> {
+    const res = await fetch(`${BASE_URL}/comment-trackers`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await parseJsonOrThrow(res);
+    return data.tracker;
+  },
+
+  async toggleCommentTracker(id: number, enabled: boolean): Promise<void> {
+    const res = await fetch(`${BASE_URL}/comment-trackers/${id}/toggle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+    await parseJsonOrThrow(res);
+  },
+
+  async deleteCommentTracker(id: number): Promise<void> {
+    const res = await fetch(`${BASE_URL}/comment-trackers/${id}`, { method: 'DELETE' });
+    await parseJsonOrThrow(res);
+  },
+
+  getPostCommentsExportUrl(
+    targetId: string,
+    shortcode: string,
+    format: 'json' | 'csv' | 'txt' | 'md'
+  ): string {
+    return `${BASE_URL}/targets/${encodeURIComponent(targetId)}/posts/${encodeURIComponent(
+      shortcode
+    )}/comments/export?format=${encodeURIComponent(format)}`;
+  },
+
+  getCommentMediaUrl(dedupKey: string): string {
+    return `${BASE_URL}/comment-media/${encodeURIComponent(dedupKey)}`;
+  },
+
   async getNotifications(): Promise<{ notifications: NotificationRecord[]; unread_count: number }> {
     const res = await fetch(`${BASE_URL}/notifications`);
     const data = await parseJsonOrThrow(res);
@@ -659,5 +753,100 @@ export const api = {
       total_bytes: data.total_bytes ?? 0,
       item_count: data.item_count ?? 0,
     };
+  },
+
+  async getNetworkStatus(): Promise<NetworkShieldStatus> {
+    const res = await fetch(`${BASE_URL}/network/status`);
+    return await parseJsonOrThrow(res);
+  },
+
+  async updateNetworkConfig(config: NetworkShieldConfig): Promise<NetworkShieldStatus> {
+    const res = await fetch(`${BASE_URL}/network/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+    });
+    const data = await parseJsonOrThrow(res);
+    return data.status;
+  },
+
+  async rotateNetworkIp(): Promise<{ ok: boolean; probe: NetworkRouteProbe; status: NetworkShieldStatus }> {
+    const res = await fetch(`${BASE_URL}/network/rotate`, { method: 'POST' });
+    const data = await parseJsonOrThrow(res);
+    return { ok: Boolean(data.ok), probe: data.probe, status: data.status };
+  },
+
+  async testNetworkRoute(): Promise<{ ok: boolean; probe: NetworkRouteProbe; status: NetworkShieldStatus }> {
+    const res = await fetch(`${BASE_URL}/network/test`, { method: 'POST' });
+    const data = await parseJsonOrThrow(res);
+    return { ok: Boolean(data.ok), probe: data.probe, status: data.status };
+  },
+
+  async addNetworkProxies(input: string): Promise<{
+    ok: boolean;
+    added: NetworkProxyNode[];
+    added_count: number;
+    errors: string[];
+    status: NetworkShieldStatus;
+  }> {
+    const res = await fetch(`${BASE_URL}/network/proxies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ input }),
+    });
+    const data = await parseJsonOrThrow(res);
+    return {
+      ok: Boolean(data.ok),
+      added: data.added || [],
+      added_count: Number(data.added_count || 0),
+      errors: Array.isArray(data.errors) ? data.errors : [],
+      status: data.status,
+    };
+  },
+
+  async toggleNetworkProxy(id: string): Promise<{ enabled: boolean; status: NetworkShieldStatus }> {
+    const res = await fetch(`${BASE_URL}/network/proxies/${encodeURIComponent(id)}/toggle`, {
+      method: 'POST',
+    });
+    const data = await parseJsonOrThrow(res);
+    return { enabled: Boolean(data.enabled), status: data.status };
+  },
+
+  async selectNetworkProxy(id: string): Promise<NetworkShieldStatus> {
+    const res = await fetch(`${BASE_URL}/network/proxies/${encodeURIComponent(id)}/select`, {
+      method: 'POST',
+    });
+    const data = await parseJsonOrThrow(res);
+    return data.status;
+  },
+
+  async testNetworkProxy(
+    id: string
+  ): Promise<{ ok: boolean; probe: NetworkRouteProbe; status: NetworkShieldStatus }> {
+    const res = await fetch(`${BASE_URL}/network/proxies/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+    });
+    const data = await parseJsonOrThrow(res);
+    return { ok: Boolean(data.ok), probe: data.probe, status: data.status };
+  },
+
+  async deleteNetworkProxy(id: string): Promise<NetworkShieldStatus> {
+    const res = await fetch(`${BASE_URL}/network/proxies/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    const data = await parseJsonOrThrow(res);
+    return data.status;
+  },
+
+  async startNetworkTor(): Promise<NetworkShieldStatus> {
+    const res = await fetch(`${BASE_URL}/network/tor/start`, { method: 'POST' });
+    const data = await parseJsonOrThrow(res);
+    return data.status;
+  },
+
+  async stopNetworkTor(): Promise<NetworkShieldStatus> {
+    const res = await fetch(`${BASE_URL}/network/tor/stop`, { method: 'POST' });
+    const data = await parseJsonOrThrow(res);
+    return data.status;
   },
 };

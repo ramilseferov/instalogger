@@ -1,6 +1,7 @@
 use anyhow::Result;
-use instalogger_backend::api::create_router;
+use instalogger_backend::api::create_router_with_shield;
 use instalogger_backend::db::Database;
+use instalogger_backend::network::NetworkShieldService;
 use instalogger_backend::notify::Notifier;
 use instalogger_backend::scheduler::Scheduler;
 use instalogger_backend::worker::WorkerBridge;
@@ -61,9 +62,24 @@ async fn main() -> Result<()> {
         }
     }
 
+    let network_shield = Arc::new(NetworkShieldService::new(db.clone()));
+    {
+        let shield_boot = network_shield.clone();
+        let st = shield_boot.status();
+        if st.config.mode == "tor"
+            || (st.config.mode == "smart" && st.healthy_proxy_count == 0)
+        {
+            tokio::spawn(async move {
+                let _ = shield_boot.start_tor().await;
+            });
+        }
+    }
+
     let notify = Arc::new(Notifier::new(db.clone()));
     let worker_script = PathBuf::from("engine/worker.py");
-    let worker = Arc::new(WorkerBridge::new(worker_script));
+    let worker = Arc::new(
+        WorkerBridge::new(worker_script).with_network_shield(network_shield.clone()),
+    );
 
     let (scheduler_raw, _) = Scheduler::new(db.clone(), notify, worker);
     let scheduler = Arc::new(scheduler_raw);
@@ -71,7 +87,7 @@ async fn main() -> Result<()> {
     scheduler.clone().start_loop();
 
     // Axum router
-    let app = create_router(db, scheduler);
+    let app = create_router_with_shield(db, scheduler, network_shield);
 
     let host_str = std::env::var("INSTALOGGER_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
     let port: u16 = std::env::var("INSTALOGGER_PORT")

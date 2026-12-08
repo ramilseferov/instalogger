@@ -16,12 +16,14 @@ import {
   Lock,
   User,
   UserPlus,
+  Shield,
 } from 'lucide-react';
 
 export type NavSection =
   | 'dashboard'
   | 'notifications'
   | 'downloads'
+  | 'shield'
   | 'storage'
   | 'dev_logs'
   | 'settings';
@@ -33,6 +35,7 @@ interface AppShellProps {
   wsConnected: boolean;
   unreadNotificationsCount: number;
   activeDownloadsCount: number;
+  shieldBadge?: { label: string; tone: 'accent' | 'danger' | 'emerald' | 'neutral' } | null;
   updateBadgeVersion: string | null;
   pinEnabled?: boolean;
   onLockNow?: () => void;
@@ -49,6 +52,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   wsConnected,
   unreadNotificationsCount,
   activeDownloadsCount,
+  shieldBadge = null,
   updateBadgeVersion,
   pinEnabled = false,
   onLockNow,
@@ -59,6 +63,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 }) => {
   const { t, language, setLanguage, themeMode, setThemeMode } = useI18n();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [brokenAvatars, setBrokenAvatars] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (!mobileMenuOpen) return;
@@ -96,6 +101,20 @@ export const AppShell: React.FC<AppShellProps> = ({
       icon: Download,
       badge: activeDownloadsCount > 0 ? activeDownloadsCount : null,
       badgeTone: 'accent',
+    },
+    {
+      id: 'shield',
+      label:
+        language === 'az'
+          ? 'Şəbəkə Qalxanı'
+          : language === 'ru'
+          ? 'Сетевой Щит'
+          : language === 'tr'
+          ? 'Ağ Kalkanı'
+          : 'Network Shield',
+      icon: Shield,
+      badge: shieldBadge?.label ?? null,
+      badgeTone: shieldBadge?.tone ?? 'neutral',
     },
     {
       id: 'storage',
@@ -274,10 +293,15 @@ export const AppShell: React.FC<AppShellProps> = ({
                           hasActiveStory ? 'ring-[1.5px] ring-pink-500 ring-offset-1 ring-offset-[var(--bg-sidebar)]' : 'border border-[var(--border-strong)]'
                         }`}
                       >
-                        {tgt.profile_pic_path ? (
+                        {tgt.profile_pic_path && !brokenAvatars[tgt.id] ? (
                           <img
                             src={tgt.profile_pic_path.startsWith('/') ? tgt.profile_pic_path : `/${tgt.profile_pic_path}`}
                             alt=""
+                            onError={() =>
+                              setBrokenAvatars((prev) =>
+                                prev[tgt.id] ? prev : { ...prev, [tgt.id]: true }
+                              )
+                            }
                             className="w-full h-full object-cover"
                           />
                         ) : (
@@ -378,7 +402,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 lg:pl-64">
         {/* Mobile Top Navigation Bar */}
-        <header className="lg:hidden sticky top-0 z-30 h-14 px-4 bg-[var(--bg-canvas)]/92 backdrop-blur-md border-b border-[var(--border-subtle)] flex items-center justify-between gap-3">
+        <header className="lg:hidden sticky top-0 z-30 h-14 px-4 bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"

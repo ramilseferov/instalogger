@@ -1058,4 +1058,141 @@ impl ApiClient {
         self.req_json(Method::GET, "/api/system/update-check", None, &q)
             .await
     }
+
+    // ─── Network Shield ──────────────────────────────────────────────
+
+    pub async fn get_network_status(&self) -> Result<NetworkShieldStatus, ApiError> {
+        self.req_json(Method::GET, "/api/network/status", None, &[])
+            .await
+    }
+
+    pub async fn update_network_config(
+        &self,
+        cfg: &NetworkShieldConfig,
+    ) -> Result<NetworkShieldStatus, ApiError> {
+        let body = serde_json::to_value(cfg).map_err(|e| ApiError::Server(e.to_string()))?;
+        let v = self
+            .req_value(Method::PUT, "/api/network/config", Some(body), &[])
+            .await?;
+        let st = v.get("status").cloned().unwrap_or_else(|| json!({}));
+        serde_json::from_value(st).map_err(|e| ApiError::Server(e.to_string()))
+    }
+
+    pub async fn rotate_network_ip(&self) -> Result<(RouteProbeResult, NetworkShieldStatus), ApiError> {
+        let v = self
+            .req_value(Method::POST, "/api/network/rotate", None, &[])
+            .await?;
+        let probe: RouteProbeResult = serde_json::from_value(
+            v.get("probe").cloned().unwrap_or_else(|| json!({})),
+        )
+        .unwrap_or_default();
+        let st: NetworkShieldStatus = serde_json::from_value(
+            v.get("status").cloned().unwrap_or_else(|| json!({})),
+        )
+        .unwrap_or_default();
+        Ok((probe, st))
+    }
+
+    pub async fn test_network_route(&self) -> Result<(RouteProbeResult, NetworkShieldStatus), ApiError> {
+        let v = self
+            .req_value(Method::POST, "/api/network/test", None, &[])
+            .await?;
+        let probe: RouteProbeResult = serde_json::from_value(
+            v.get("probe").cloned().unwrap_or_else(|| json!({})),
+        )
+        .unwrap_or_default();
+        let st: NetworkShieldStatus = serde_json::from_value(
+            v.get("status").cloned().unwrap_or_else(|| json!({})),
+        )
+        .unwrap_or_default();
+        Ok((probe, st))
+    }
+
+    pub async fn add_network_proxies(&self, input: &str) -> Result<Value, ApiError> {
+        self.req_value(
+            Method::POST,
+            "/api/network/proxies",
+            Some(json!({ "input": input })),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn toggle_network_proxy(&self, id: &str) -> Result<NetworkShieldStatus, ApiError> {
+        let v = self
+            .req_value(
+                Method::POST,
+                &format!("/api/network/proxies/{}/toggle", id),
+                None,
+                &[],
+            )
+            .await?;
+        let st = v.get("status").cloned().unwrap_or_else(|| json!({}));
+        serde_json::from_value(st).map_err(|e| ApiError::Server(e.to_string()))
+    }
+
+    pub async fn select_network_proxy(&self, id: &str) -> Result<NetworkShieldStatus, ApiError> {
+        let v = self
+            .req_value(
+                Method::POST,
+                &format!("/api/network/proxies/{}/select", id),
+                None,
+                &[],
+            )
+            .await?;
+        let st = v.get("status").cloned().unwrap_or_else(|| json!({}));
+        serde_json::from_value(st).map_err(|e| ApiError::Server(e.to_string()))
+    }
+
+    pub async fn test_network_proxy(
+        &self,
+        id: &str,
+    ) -> Result<(RouteProbeResult, NetworkShieldStatus), ApiError> {
+        let v = self
+            .req_value(
+                Method::POST,
+                &format!("/api/network/proxies/{}/test", id),
+                None,
+                &[],
+            )
+            .await?;
+        let probe: RouteProbeResult = serde_json::from_value(
+            v.get("probe").cloned().unwrap_or_else(|| json!({})),
+        )
+        .unwrap_or_default();
+        let st: NetworkShieldStatus = serde_json::from_value(
+            v.get("status").cloned().unwrap_or_else(|| json!({})),
+        )
+        .unwrap_or_default();
+        Ok((probe, st))
+    }
+
+    pub async fn delete_network_proxy(&self, id: &str) -> Result<NetworkShieldStatus, ApiError> {
+        let v = self
+            .req_value(
+                Method::DELETE,
+                &format!("/api/network/proxies/{}", id),
+                None,
+                &[],
+            )
+            .await?;
+        let st = v.get("status").cloned().unwrap_or_else(|| json!({}));
+        serde_json::from_value(st).map_err(|e| ApiError::Server(e.to_string()))
+    }
+
+    pub async fn start_network_tor(&self) -> Result<NetworkShieldStatus, ApiError> {
+        let v = self
+            .req_value(Method::POST, "/api/network/tor/start", None, &[])
+            .await?;
+        let st = v.get("status").cloned().unwrap_or_else(|| json!({}));
+        serde_json::from_value(st).map_err(|e| ApiError::Server(e.to_string()))
+    }
+
+    pub async fn stop_network_tor(&self) -> Result<NetworkShieldStatus, ApiError> {
+        let v = self
+            .req_value(Method::POST, "/api/network/tor/stop", None, &[])
+            .await?;
+        let st = v.get("status").cloned().unwrap_or_else(|| json!({}));
+        serde_json::from_value(st).map_err(|e| ApiError::Server(e.to_string()))
+    }
 }

@@ -234,6 +234,36 @@ export interface PostCommentsSyncResponse {
   error_message?: string | null;
 }
 
+export interface CommentTracker {
+  id: number;
+  target_id: string | null;
+  tracked_username: string;
+  note: string;
+  enabled: boolean;
+  created_at: string;
+}
+
+export interface CommentArchiveJobStatus {
+  target_id: string;
+  running: boolean;
+  cancelled: boolean;
+  total_posts: number;
+  processed_posts: number;
+  succeeded_posts: number;
+  failed_posts: number;
+  total_comments_collected: number;
+  current_shortcode: string | null;
+  last_error: string | null;
+  updated_at: string;
+}
+
+export interface BatchCommentArchiveRequest {
+  limit_per_post?: number;
+  max_posts?: number;
+  shortcodes?: string[];
+  concurrency?: number;
+}
+
 export interface ProviderHealth {
   provider_id: string;
   status: 'healthy' | 'degraded' | 'cooldown' | string;
@@ -497,6 +527,86 @@ export interface RelayGatewayUpdatePayload {
   base_url?: string;
   features?: Partial<RelayGatewayFeatures>;
   reset_usage?: boolean;
+}
+
+export type NetworkShieldMode = 'direct' | 'tor' | 'proxy' | 'smart';
+export type TorEngineSource = 'embedded' | 'external';
+export type TorBridgeMode = 'none' | 'snowflake' | 'obfs4';
+
+export interface NetworkRoutingScope {
+  instagram_api: boolean;
+  webview: boolean;
+  media_downloads: boolean;
+  gateway_and_updates: boolean;
+}
+
+export interface NetworkShieldConfig {
+  mode: NetworkShieldMode;
+  kill_switch_enabled: boolean;
+  auto_rotate_on_rate_limit: boolean;
+  sticky_session_protection: boolean;
+  tor_engine_source: TorEngineSource;
+  external_tor_host: string;
+  external_tor_port: number;
+  tor_bridge_mode: TorBridgeMode;
+  custom_bridge_lines: string[];
+  routing_scope: NetworkRoutingScope;
+  mask_exit_ip: boolean;
+}
+
+export interface NetworkProxyNode {
+  id: string;
+  label: string;
+  protocol: string;
+  host: string;
+  port: number;
+  has_auth: boolean;
+  safe_uri: string;
+  enabled: boolean;
+  status: string;
+  latency_ms: number;
+  exit_ip: string | null;
+  exit_country: string | null;
+  consecutive_failures: number;
+  cooldown_until: number;
+  last_tested_at: number;
+}
+
+export interface NetworkTorStatus {
+  state: 'stopped' | 'starting' | 'bootstrapping' | 'ready' | 'error' | string;
+  bootstrap_percent: number;
+  summary: string;
+  socks_host: string;
+  socks_port: number;
+  control_port: number;
+  active_bridge_mode: string;
+  error_message: string | null;
+}
+
+export interface NetworkShieldStatus {
+  config: NetworkShieldConfig;
+  tor: NetworkTorStatus;
+  proxies: NetworkProxyNode[];
+  active_proxy_id: string | null;
+  active_route_label: string;
+  exit_ip: string | null;
+  exit_country: string | null;
+  latency_ms: number;
+  kill_switch_blocking: boolean;
+  healthy_proxy_count: number;
+  total_rotations: number;
+  tor_binary_installed: boolean;
+  snowflake_installed: boolean;
+  obfs4_installed: boolean;
+}
+
+export interface NetworkRouteProbe {
+  ok: boolean;
+  exit_ip: string | null;
+  exit_country: string | null;
+  latency_ms: number;
+  route_label: string;
+  error_message: string | null;
 }
 
 
