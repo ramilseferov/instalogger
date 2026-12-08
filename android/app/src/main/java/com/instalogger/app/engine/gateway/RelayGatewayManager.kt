@@ -1108,20 +1108,42 @@ class RelayGatewayManager(context: Context) {
             if (httpCode == 402) return true
             val low = rawMessage?.lowercase(Locale.ROOT).orEmpty()
             if (low.isBlank()) return false
-            val quotaHints = listOf(
+
+            val explicitMonthlyOrBillingHints = listOf(
+                "monthly",
                 "quota",
-                "limit reached",
-                "limit exceeded",
-                "monthly limit",
-                "plan limit",
-                "request limit",
                 "credits",
                 "credit",
-                "insufficient",
+                "billing",
+                "upgrade your plan",
+                "plan limit",
                 "allowance",
                 "out of requests",
-                "upgrade your plan",
-                "billing",
+                "insufficient"
+            )
+            val isExplicitMonthlyOrBilling = explicitMonthlyOrBillingHints.any { low.contains(it) }
+
+            // Guard against transient per-second burst throttles such as:
+            // "Rate limit exceeded! You reached the limit of 2 requests per 1 seconds"
+            val transientBurstHints = listOf(
+                "rate limit",
+                "per second",
+                "per 1 second",
+                "requests per",
+                "req/s",
+                "too many requests",
+                "slow down",
+                "try again in",
+                "burst"
+            )
+            if (!isExplicitMonthlyOrBilling && transientBurstHints.any { low.contains(it) }) {
+                return false
+            }
+
+            val quotaHints = explicitMonthlyOrBillingHints + listOf(
+                "limit reached",
+                "limit exceeded",
+                "request limit",
                 "exhausted"
             )
             return quotaHints.any { low.contains(it) }

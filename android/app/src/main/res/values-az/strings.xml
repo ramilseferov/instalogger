@@ -1361,7 +1361,7 @@
     <string name="shield_advanced_desc">Proxy hovuzu, Tor körpüləri, trafik əhatəsi və xarici Tor</string>
     <string name="shield_proxy_pool_title">Proxy Hovuzu</string>
     <string name="shield_proxy_test_all">Hamısını yoxla</string>
-    <string name="shield_proxy_input_label">1 və ya bir neçə proxy yapışdırın (avtomatik tanınır)</string>
+    <string name="shield_proxy_input_label">Proxy ünvanı</string>
     <string name="shield_proxy_add_action">Proxy əlavə et</string>
     <string name="shield_proxy_empty_hint">ip:port, user:pass@ip:port, http://, https:// və socks5:// formatları (hər sətirdə bir ədəd).</string>
     <string name="shield_bridges_title">Tor Körpüləri (Senzura Aşımı)</string>
@@ -1386,4 +1386,16 @@
     <string name="shield_msg_proxies_added">%1$d proxy əlavə edildi</string>
     <string name="shield_msg_proxy_invalid">Proxy formatı yanlışdır</string>
     <string name="shield_msg_bridges_saved">Körpü ayarları yadda saxlandı</string>
+    <string name="shield_action_save">Yadda saxla</string>
+    <string name="shield_msg_saved">Şəbəkə Qalxanı ayarları yadda saxlanıldı</string>
+    <string name="shield_scope_api_desc">Profil yoxlamaları, hekayə və rəy sorğuları</string>
+    <string name="shield_scope_webview_desc">Arxa plan və daxili brauzer trafiki</string>
+    <string name="shield_scope_media_desc">Foto, reels və hekayə video endirmələri</string>
+    <string name="shield_scope_gateway_desc">Bulud API keçidi və yeniləmə yoxlamaları</string>
+    <string name="dev_logs_cat_network_proxy">Şəbəkə / Proxy</string>
+    <string name="comment_archive_status_blocked">Məhdudlaşdırıldı · Sessiyasız rəy girişi bloklandı (%1$d post)</string>
+    <string name="comment_archive_status_failed">Alınmadı · Rəylər oxunmadı (%1$d post)</string>
+    <string name="comment_archive_blocked_hint">Instagram sessiyası qoşun və ya Bulud API açarlarını yoxlayın.</string>
+    <string name="comment_archive_notif_blocked_title">Rəy girişi məhdudlaşdırıldı (@%1$s)</string>
+    <string name="comments_select_all_count">Hamısını seç (%1$d)</string>
 </resources>

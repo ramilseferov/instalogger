@@ -254,12 +254,8 @@ fun NotificationCenterScreen(
                 title = stringResource(R.string.notifications_title),
                 subtitle = stringResource(R.string.unread_notifications_format, unreadCount),
                 logoResId = R.drawable.ic_header_notifications,
-                badgeContent = {
-                    AnimatedVisibility(
-                        visible = unreadCount > 0,
-                        enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.85f),
-                        exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.85f)
-                    ) {
+                badgeContent = if (unreadCount > 0) {
+                    {
                         StatusBadge(
                             text = stringResource(R.string.badge_unread_format, unreadCount),
                             containerColor = AccentBlue.copy(alpha = 0.14f),
@@ -267,7 +263,7 @@ fun NotificationCenterScreen(
                             borderColor = AccentBlue.copy(alpha = 0.3f)
                         )
                     }
-                },
+                } else null,
                 actions = {
                     HeaderActionButton(onClick = { showSettingsSheet = true }) {
                         Icon(

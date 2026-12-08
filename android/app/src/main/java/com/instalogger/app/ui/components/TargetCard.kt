@@ -220,23 +220,6 @@ fun TargetCard(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            if (target.hasActiveStory) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(ShapeTokens.PillShape)
-                                        .background(Color(0xFFDD2A7B).copy(alpha = 0.16f))
-                                        .border(0.75.dp, Color(0xFFDD2A7B).copy(alpha = 0.5f), ShapeTokens.PillShape)
-                                        .padding(horizontal = 6.dp, vertical = 1.dp)
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.badge_active_story),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFFDD2A7B),
-                                        maxLines = 1
-                                    )
-                                }
-                            }
                         }
 
                         if (target.fullName.isNotBlank()) {
@@ -256,6 +239,9 @@ fun TargetCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             PrivacyBadge(isPrivate = target.isPrivate)
+                            if (target.hasActiveStory) {
+                                ActiveStoryBadge()
+                            }
                             AnimatedVisibility(
                                 visible = target.isTurbo,
                                 enter = fadeIn(tween(200)) + scaleIn(

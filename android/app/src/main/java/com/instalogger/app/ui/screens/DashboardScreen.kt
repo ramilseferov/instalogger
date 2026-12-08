@@ -189,8 +189,8 @@ fun DashboardScreen(
             ReachabilityHeader(
                 title = stringResource(R.string.dashboard_title),
                 subtitle = stringResource(R.string.dashboard_subtitle),
-                badgeContent = {
-                    if (targets.isNotEmpty()) {
+                badgeContent = if (targets.isNotEmpty()) {
+                    {
                         val turboCount = targets.count { it.isTurbo }
                         StatusBadge(
                             text = stringResource(R.string.badge_active_count_format, targets.size) + if (turboCount > 0) " • $turboCount ${stringResource(R.string.badge_turbo)}" else "",
@@ -199,7 +199,7 @@ fun DashboardScreen(
                             borderColor = AccentBlue.copy(alpha = 0.28f)
                         )
                     }
-                },
+                } else null,
                 actions = {
                     DownloadQueueHeaderButton(
                         onClick = { showDownloadQueueSheet = true }

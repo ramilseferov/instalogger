@@ -2688,20 +2688,9 @@ private fun ProfileHeroSection(
                     ) {
                         PrivacyBadge(isPrivate = target.isPrivate)
                         if (hasActiveStory) {
-                            Surface(
-                                shape = ShapeTokens.PillShape,
-                                color = Color(0xFFDD2A7B).copy(alpha = 0.16f),
-                                border = BorderStroke(0.75.dp, Color(0xFFDD2A7B).copy(alpha = 0.55f)),
+                            ActiveStoryBadge(
                                 modifier = Modifier.bouncyClickable(pressScale = 0.92f, onClick = onStoryBadgeClick)
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.badge_active_story),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFDD2A7B),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
+                            )
                         }
                         AnimatedVisibility(visible = target.isTurbo) {
                             TurboBadge(isTurbo = true)

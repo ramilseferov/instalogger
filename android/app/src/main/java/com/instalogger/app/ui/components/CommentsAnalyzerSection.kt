@@ -525,8 +525,10 @@ private fun CommentsAnalyzerHeaderCard(
                 if (archiveJob != null) {
                     val accentColor = when {
                         archiveJob.isRunning -> AccentBlue
+                        archiveJob.allFailedOrBlocked -> StatusRed
                         archiveJob.wasCancelled -> StatusAmber
                         archiveJob.rateLimited -> StatusAmber
+                        archiveJob.failedPosts > 0 -> StatusAmber
                         else -> StatusGreen
                     }
                     Surface(
@@ -546,41 +548,63 @@ private fun CommentsAnalyzerHeaderCard(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(
-                                    text = when {
-                                        archiveJob.isCancelling -> stringResource(R.string.comment_archive_status_stopping)
-                                        archiveJob.isRunning -> stringResource(
-                                            R.string.comment_archive_status_running,
-                                            archiveJob.completedPosts,
-                                            maxOf(archiveJob.totalPosts, 1),
-                                            archiveJob.commentsFound,
-                                            archiveJob.concurrency
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = when {
+                                            archiveJob.isCancelling -> stringResource(R.string.comment_archive_status_stopping)
+                                            archiveJob.isRunning -> stringResource(
+                                                R.string.comment_archive_status_running,
+                                                archiveJob.completedPosts,
+                                                maxOf(archiveJob.totalPosts, 1),
+                                                archiveJob.commentsFound,
+                                                archiveJob.concurrency
+                                            )
+                                            archiveJob.wasCancelled -> stringResource(
+                                                R.string.comment_archive_status_stopped,
+                                                archiveJob.completedPosts,
+                                                archiveJob.totalPosts,
+                                                archiveJob.commentsFound
+                                            )
+                                            archiveJob.rateLimited -> stringResource(
+                                                R.string.comment_archive_status_ratelimited,
+                                                archiveJob.completedPosts,
+                                                archiveJob.totalPosts,
+                                                archiveJob.commentsFound
+                                            )
+                                            archiveJob.allFailedOrBlocked && archiveJob.blockedPosts > 0 -> stringResource(
+                                                R.string.comment_archive_status_blocked,
+                                                archiveJob.blockedPosts
+                                            )
+                                            archiveJob.allFailedOrBlocked -> stringResource(
+                                                R.string.comment_archive_status_failed,
+                                                archiveJob.failedPosts
+                                            )
+                                            else -> stringResource(
+                                                R.string.comment_archive_status_done,
+                                                archiveJob.completedPosts,
+                                                archiveJob.commentsFound
+                                            )
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = accentColor,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (archiveJob.allFailedOrBlocked) {
+                                        Text(
+                                            text = stringResource(R.string.comment_archive_blocked_hint),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 11.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                        archiveJob.wasCancelled -> stringResource(
-                                            R.string.comment_archive_status_stopped,
-                                            archiveJob.completedPosts,
-                                            archiveJob.totalPosts,
-                                            archiveJob.commentsFound
-                                        )
-                                        archiveJob.rateLimited -> stringResource(
-                                            R.string.comment_archive_status_ratelimited,
-                                            archiveJob.completedPosts,
-                                            archiveJob.totalPosts,
-                                            archiveJob.commentsFound
-                                        )
-                                        else -> stringResource(
-                                            R.string.comment_archive_status_done,
-                                            archiveJob.completedPosts,
-                                            archiveJob.commentsFound
-                                        )
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = accentColor,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                    }
+                                }
                                 if (!archiveJob.isRunning) {
                                     IconButton(
                                         onClick = onDismissArchiveBanner,
@@ -2031,19 +2055,35 @@ private fun LosslessExportStudioCard(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(
-                        onClick = { state.selectedExportPostIds = posts.map { it.id }.toSet() },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text(stringResource(R.string.comments_export_select_all), fontSize = 12.sp)
-                    }
-                    TextButton(
-                        onClick = { state.selectedExportPostIds = emptySet() },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text(stringResource(R.string.comments_export_clear_selection), fontSize = 12.sp)
-                    }
+                val allExportSelected = posts.isNotEmpty() && state.selectedExportPostIds.size == posts.size
+                FilledTonalButton(
+                    onClick = {
+                        state.selectedExportPostIds = if (allExportSelected) {
+                            emptySet()
+                        } else {
+                            posts.map { it.id }.toSet()
+                        }
+                    },
+                    shape = ShapeTokens.PillShape,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .height(32.dp)
+                        .testTag("comments_export_select_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (allExportSelected) Icons.Default.Deselect else Icons.Default.SelectAll,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = stringResource(
+                            if (allExportSelected) R.string.comments_export_clear_selection else R.string.comments_export_select_all
+                        ),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
                 }
             }
 

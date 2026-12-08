@@ -247,7 +247,7 @@ fun RelayGatewayScreen(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -263,20 +263,10 @@ fun RelayGatewayScreen(
                                 Text(
                                     text = stringResource(R.string.gateway_pool_title),
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = (if (state.activeKeyCount > 0) StatusGreen else StatusAmber).copy(alpha = 0.14f)
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.gateway_pool_active_count, state.activeKeyCount, state.keys.size),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (state.activeKeyCount > 0) StatusGreen else StatusAmber,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                    )
-                                }
                             }
 
                             if (state.keys.size < RelayGatewayManager.MAX_KEYS) {
@@ -286,11 +276,16 @@ fun RelayGatewayScreen(
                                         showAddKeyForm = !showAddKeyForm
                                         addKeyError = null
                                     },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     modifier = Modifier.testTag("gateway_toggle_add_key")
                                 ) {
                                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(stringResource(R.string.gateway_pool_add_btn), fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = stringResource(R.string.gateway_pool_add_btn),
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
                                 }
                             }
                         }

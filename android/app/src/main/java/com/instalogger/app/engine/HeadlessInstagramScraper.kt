@@ -1539,7 +1539,8 @@ class HeadlessInstagramScraper(context: Context) {
                                 lastCount = curCount
                                 staleSteps = 0
                             }
-                            if (staleSteps >= 5) {
+                            val maxStale = if (curCount == 0) 7 else 5
+                            if (staleSteps >= maxStale) {
                                 finish("end_of_comments")
                                 return
                             }

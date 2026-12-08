@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerticalAlignBottom
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
+import com.instalogger.app.engine.network.NetworkShieldMode
 import com.instalogger.app.ui.animation.bouncyClickable
 import com.instalogger.app.ui.components.AppModalBottomSheet
 import com.instalogger.app.ui.components.InstaLoggerTopBar
@@ -100,6 +102,7 @@ fun DeveloperLogsScreen(
 
     var selectedLevel by remember { mutableStateOf<LogLevel?>(null) }
     var problemsOnly by remember { mutableStateOf(false) }
+    var networkProxyOnly by remember { mutableStateOf(false) }
     var selectedTag by remember { mutableStateOf<String?>(null) }
     var selectedTarget by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
@@ -109,6 +112,7 @@ fun DeveloperLogsScreen(
     var showClearConfirmDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val gatewayState by app.relayGatewayManager.state.collectAsStateWithLifecycle()
+    val shieldState by app.networkShieldManager.state.collectAsStateWithLifecycle()
     val hasSession = remember(allLogs.size) { app.sessionManager.hasSession() }
 
     val availableTags = remember(allLogs) {
@@ -118,7 +122,11 @@ fun DeveloperLogsScreen(
         allLogs.mapNotNull { it.targetUsername }.distinct().sorted()
     }
 
-    val filteredLogs = remember(allLogs, selectedLevel, problemsOnly, selectedTag, selectedTarget, searchQuery) {
+    val networkProxyCount = remember(allLogs) {
+        allLogs.count { isNetworkProxyLog(it) }
+    }
+
+    val filteredLogs = remember(allLogs, selectedLevel, problemsOnly, networkProxyOnly, selectedTag, selectedTarget, searchQuery) {
         val q = searchQuery.trim()
         allLogs.filter { entry ->
             val levelOk = when {
@@ -126,6 +134,7 @@ fun DeveloperLogsScreen(
                 selectedLevel != null -> entry.level == selectedLevel
                 else -> true
             }
+            val netOk = !networkProxyOnly || isNetworkProxyLog(entry)
             val tagOk = selectedTag == null || entry.tag == selectedTag
             val targetOk = selectedTarget == null || entry.targetUsername.equals(selectedTarget, ignoreCase = true)
             val queryOk = q.isEmpty() ||
@@ -133,7 +142,7 @@ fun DeveloperLogsScreen(
                 entry.message.contains(q, ignoreCase = true) ||
                 (entry.targetUsername?.contains(q, ignoreCase = true) == true) ||
                 (entry.stackTrace?.contains(q, ignoreCase = true) == true)
-            levelOk && tagOk && targetOk && queryOk
+            levelOk && netOk && tagOk && targetOk && queryOk
         }
     }
 
@@ -141,7 +150,7 @@ fun DeveloperLogsScreen(
     val warnCount = remember(allLogs) { allLogs.count { it.level == LogLevel.WARN } }
     val problemCount = errorCount + warnCount
 
-    LaunchedEffect(selectedLevel, problemsOnly, selectedTag, selectedTarget, searchQuery) {
+    LaunchedEffect(selectedLevel, problemsOnly, networkProxyOnly, selectedTag, selectedTarget, searchQuery) {
         if (filteredLogs.isNotEmpty()) {
             listState.scrollToItem(if (autoScroll) filteredLogs.lastIndex else 0)
         }
@@ -465,6 +474,27 @@ fun DeveloperLogsScreen(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
+                        val shieldColor = when {
+                            shieldState.killSwitchBlocking -> errorTint
+                            shieldState.config.mode == NetworkShieldMode.DIRECT -> debugTint
+                            else -> infoTint
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = shieldColor.copy(alpha = 0.12f),
+                            border = BorderStroke(0.75.dp, shieldColor.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { networkProxyOnly = !networkProxyOnly }
+                        ) {
+                            Text(
+                                text = "Shield: ${shieldState.config.mode.key.uppercase()}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = shieldColor,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
                     }
 
                     OutlinedTextField(
@@ -548,6 +578,47 @@ fun DeveloperLogsScreen(
                                 maxLines = 1,
                                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
                             )
+                        }
+
+                        // Dedicated Network / Proxy / Tor category chip
+                        val netAccent = Color(0xFF06B6D4)
+                        val netBg by animateColorAsState(
+                            targetValue = if (networkProxyOnly) netAccent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
+                            animationSpec = tween(180, easing = FastOutSlowInEasing),
+                            label = "log_net_bg"
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = netBg,
+                            border = BorderStroke(
+                                if (networkProxyOnly) 1.5.dp else 0.75.dp,
+                                if (networkProxyOnly) netAccent else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .bouncyClickable(pressScale = 0.94f) {
+                                    networkProxyOnly = !networkProxyOnly
+                                }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Shield,
+                                    contentDescription = null,
+                                    tint = if (networkProxyOnly) netAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "${stringResource(R.string.dev_logs_cat_network_proxy)} ($networkProxyCount)",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (networkProxyOnly) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (networkProxyOnly) netAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
                         }
 
                         val chips = listOf(
@@ -757,7 +828,7 @@ fun DeveloperLogsScreen(
                         }
                     }
                 } else {
-                    key(selectedLevel, problemsOnly, selectedTag, selectedTarget) {
+                    key(selectedLevel, problemsOnly, networkProxyOnly, selectedTag, selectedTarget) {
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
@@ -1085,3 +1156,30 @@ private fun CleanLogEntryCard(
         }
     }
 }
+
+private fun isNetworkProxyLog(entry: DevLogEntry): Boolean {
+    val tag = entry.tag.lowercase(Locale.US)
+    if (tag.contains("networkshield") ||
+        tag.contains("embeddedtor") ||
+        tag.contains("nettransport") ||
+        tag.contains("networktransport") ||
+        tag.contains("webviewproxy") ||
+        tag.contains("socks") ||
+        tag.contains("proxy") ||
+        tag == "tor" ||
+        tag.startsWith("tor") ||
+        tag.contains("relaygateway")
+    ) {
+        return true
+    }
+    val msg = entry.message.lowercase(Locale.US)
+    return msg.contains("network shield") ||
+        msg.contains("socks5") ||
+        msg.contains("proxy ") ||
+        msg.contains("tor bootstrap") ||
+        msg.contains("tor circuit") ||
+        msg.contains("snowflake") ||
+        msg.contains("obfs4") ||
+        msg.contains("kill-switch")
+}
+

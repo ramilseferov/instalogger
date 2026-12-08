@@ -1284,8 +1284,11 @@ internal object HeadlessScraperScripts {
                         const txt = s.textContent || '';
                         if (txt.indexOf('comments__connection') !== -1 ||
                             txt.indexOf('edge_media_to_parent_comment') !== -1 ||
+                            txt.indexOf('edge_media_to_comment') !== -1 ||
                             txt.indexOf('edge_media_preview_comment') !== -1 ||
+                            txt.indexOf('preview_comments') !== -1 ||
                             txt.indexOf('xdt_shortcode_media') !== -1 ||
+                            txt.indexOf('shortcode_media') !== -1 ||
                             txt.indexOf('comment_like_count') !== -1) {
                             try {
                                 const root = JSON.parse(txt);
@@ -1369,7 +1372,17 @@ internal object HeadlessScraperScripts {
                                             n[k].edges.forEach(function(e) { if (e && e.node) addNode(e.node, ''); });
                                         }
                                     });
-                                    Object.keys(n).forEach(function(k) { walk(n[k]); });
+                                    ['comments', 'preview_comments'].forEach(function(k) {
+                                        if (Array.isArray(n[k])) {
+                                            n[k].forEach(function(c) { addNode(c, ''); });
+                                        }
+                                    });
+                                    Object.keys(n).forEach(function(k) {
+                                        if (k.toLowerCase().indexOf('comment') !== -1 && n[k] && typeof n[k] === 'object' && Array.isArray(n[k].edges)) {
+                                            n[k].edges.forEach(function(e) { if (e && e.node) addNode(e.node, ''); });
+                                        }
+                                        walk(n[k]);
+                                    });
                                 }
                                 walk(root);
                                 if (out.length > 0 && window.CommentsBridge) {
@@ -1408,7 +1421,14 @@ internal object HeadlessScraperScripts {
                     const domItems = [];
                     const domSeen = new Set();
                     const reserved = new Set(['p', 'reel', 'reels', 'explore', 'accounts', 'direct', 'stories', 'tv', 'about', 'legal']);
-                    const candidates = document.querySelectorAll('article ul li, main ul li, div[role="presentation"] ul li');
+                    const candidates = Array.from(document.querySelectorAll('article ul li, main ul li, div[role="presentation"] ul li, div[role="main"] ul li'));
+                    // Modern Instagram desktop web also renders comments as div blocks containing a <time datetime> + profile link
+                    document.querySelectorAll('article time[datetime], main time[datetime]').forEach(function(tEl) {
+                        const container = tEl.closest('li') || (tEl.parentElement && tEl.parentElement.parentElement && tEl.parentElement.parentElement.parentElement);
+                        if (container && candidates.indexOf(container) === -1 && container.tagName !== 'ARTICLE' && container.tagName !== 'MAIN') {
+                            candidates.push(container);
+                        }
+                    });
                     candidates.forEach(function(li) {
                         try {
                             const timeEl = li.querySelector('time[datetime]');
@@ -1428,7 +1448,7 @@ internal object HeadlessScraperScripts {
                                 const s = spans[k];
                                 if (s.closest('a') || s.closest('button')) continue;
                                 const t = (s.innerText || '').trim();
-                                if (t.length > bestText.length && t.toLowerCase() !== author.toLowerCase() && !/^\d+[smhdw]$/.test(t) && !/^reply$/i.test(t) && !/^\d+\s+likes?$/i.test(t)) {
+                                if (t.length > bestText.length && t.toLowerCase() !== author.toLowerCase() && !/^\d+[smhdw]$/.test(t) && !/^reply$/i.test(t) && !/^\d+\s+likes?$/i.test(t) && !/^see translation$/i.test(t)) {
                                     bestText = t;
                                 }
                             }
@@ -1438,7 +1458,6 @@ internal object HeadlessScraperScripts {
                             const sig = author.toLowerCase() + '|' + bestText.slice(0, 64) + '|' + ts;
                             if (domSeen.has(sig)) return;
                             domSeen.add(sig);
-                            // Stable synthetic hash ID
                             let h = 2166136261;
                             for (let c = 0; c < sig.length; c++) {
                                 h ^= sig.charCodeAt(c);

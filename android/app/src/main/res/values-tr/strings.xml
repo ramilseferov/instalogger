@@ -1255,7 +1255,7 @@
     <string name="shield_advanced_desc">Proxy havuzu, Tor köprüleri, trafik kapsamı ve harici Tor</string>
     <string name="shield_proxy_pool_title">Proxy Havuzu</string>
     <string name="shield_proxy_test_all">Tümünü Test Et</string>
-    <string name="shield_proxy_input_label">1 veya birden fazla proxy yapıştırın (otomatik algılar)</string>
+    <string name="shield_proxy_input_label">Proxy adresi</string>
     <string name="shield_proxy_add_action">Proxy Ekle</string>
     <string name="shield_proxy_empty_hint">ip:port, user:pass@ip:port, http://, https:// ve socks5:// desteklenir.</string>
     <string name="shield_bridges_title">Tor Köprüleri (Sansür Aşımı)</string>
@@ -1280,4 +1280,16 @@
     <string name="shield_msg_proxies_added">%1$d proxy eklendi</string>
     <string name="shield_msg_proxy_invalid">Geçersiz proxy biçimi</string>
     <string name="shield_msg_bridges_saved">Köprü ayarları kaydedildi</string>
+    <string name="shield_action_save">Ayarları Kaydet</string>
+    <string name="shield_msg_saved">Ağ Kalkanı ayarları kaydedildi</string>
+    <string name="shield_scope_api_desc">Profil kontrolleri, hikaye ve yorum istekleri</string>
+    <string name="shield_scope_webview_desc">Arka plan ve dahili tarayıcı trafiği</string>
+    <string name="shield_scope_media_desc">Fotoğraf, reels ve hikaye video indirmeleri</string>
+    <string name="shield_scope_gateway_desc">Bulut API geçidi ve güncelleme kontrolleri</string>
+    <string name="dev_logs_cat_network_proxy">Ağ / Proxy</string>
+    <string name="comment_archive_status_blocked">Kısıtlandı · Oturumsuz yorum erişimi engellendi (%1$d gönderi)</string>
+    <string name="comment_archive_status_failed">Başarısız · Yorumlar yüklenemedi (%1$d gönderi)</string>
+    <string name="comment_archive_blocked_hint">Instagram oturumu bağlayın veya Bulut API anahtarlarını kontrol edin.</string>
+    <string name="comment_archive_notif_blocked_title">Yorum erişimi engellendi (@%1$s)</string>
+    <string name="comments_select_all_count">Tümünü seç (%1$d)</string>
 </resources>

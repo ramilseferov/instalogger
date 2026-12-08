@@ -419,7 +419,7 @@ class RelayGatewayClient(
         for ((index, candidate) in candidates.withIndex()) {
             val (slot, apiKey) = candidate
             val hasNextKey = index + 1 < candidates.size
-            paceRequest(slot.plan.minIntervalMs)
+            paceRequest(maxOf(slot.plan.minIntervalMs, 600L))
 
             val request = Request.Builder()
                 .url(targetUrl)
@@ -481,7 +481,7 @@ class RelayGatewayClient(
                             cooldownMs = BURST_COOLDOWN_MS
                         )
                         val rotNote = if (hasNextKey) " -> rotating to next active key" else ""
-                        AppLogger.w(TAG, "Key '${slot.label}' (${slot.maskedKey}) rate-limited (HTTP 429) -> 60s cooldown$rotNote")
+                        AppLogger.w(TAG, "Key '${slot.label}' (${slot.maskedKey}) burst rate-limited (HTTP 429: $msg) -> ${BURST_COOLDOWN_MS / 1000}s cooldown$rotNote")
                         lastFailure = RawResponse(false, GatewayCallStatus.RATE_LIMITED, httpCode = code, latencyMs = latency, errorMessage = msg)
                         null // rotate
                     } else if (code == 404) {
@@ -606,7 +606,7 @@ class RelayGatewayClient(
     companion object {
         private const val TAG = "RelayGateway"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-        private const val BURST_COOLDOWN_MS = 60_000L
+        private const val BURST_COOLDOWN_MS = 12_000L
         private const val USER_INFO_CACHE_TTL_MS = 45_000L
         private const val STORIES_CACHE_TTL_MS = 45_000L
         private const val HIGHLIGHTS_CACHE_TTL_MS = 3L * 60_000L

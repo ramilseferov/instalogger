@@ -1255,7 +1255,7 @@
     <string name="shield_advanced_desc">Пул прокси, мосты Tor, охват трафика и внешний Tor</string>
     <string name="shield_proxy_pool_title">Пул прокси</string>
     <string name="shield_proxy_test_all">Проверить все</string>
-    <string name="shield_proxy_input_label">Вставьте 1 или несколько прокси (авто-определение)</string>
+    <string name="shield_proxy_input_label">Адрес прокси</string>
     <string name="shield_proxy_add_action">Добавить прокси</string>
     <string name="shield_proxy_empty_hint">Поддержка ip:port, user:pass@ip:port, http://, https:// и socks5://.</string>
     <string name="shield_bridges_title">Мосты Tor (Обход блокировок)</string>
@@ -1280,4 +1280,16 @@
     <string name="shield_msg_proxies_added">Добавлено прокси: %1$d</string>
     <string name="shield_msg_proxy_invalid">Неверный формат прокси</string>
     <string name="shield_msg_bridges_saved">Настройки мостов сохранены</string>
+    <string name="shield_action_save">Сохранить</string>
+    <string name="shield_msg_saved">Настройки Сетевого Щита сохранены</string>
+    <string name="shield_scope_api_desc">Проверки профилей, истории и комментарии</string>
+    <string name="shield_scope_webview_desc">Фоновый и встроенный трафик браузера</string>
+    <string name="shield_scope_media_desc">Загрузка фото, reels и историй</string>
+    <string name="shield_scope_gateway_desc">Облачный API шлюз и проверки обновлений</string>
+    <string name="dev_logs_cat_network_proxy">Сеть / Прокси</string>
+    <string name="comment_archive_status_blocked">Ограничено · Доступ к комментариям без сессии закрыт (%1$d публ.)</string>
+    <string name="comment_archive_status_failed">Ошибка · Не удалось загрузить комментарии (%1$d публ.)</string>
+    <string name="comment_archive_blocked_hint">Подключите сессию Instagram или проверьте ключи Облачного API.</string>
+    <string name="comment_archive_notif_blocked_title">Доступ к комментариям ограничен (@%1$s)</string>
+    <string name="comments_select_all_count">Выбрать все (%1$d)</string>
 </resources>

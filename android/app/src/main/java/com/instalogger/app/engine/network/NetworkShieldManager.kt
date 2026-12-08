@@ -240,6 +240,52 @@ class NetworkShieldManager(context: Context) {
         }
     }
 
+    /**
+     * Explicitly commits any pending bridge/external-Tor edits, persists full config + proxy pool
+     * to encrypted storage, refreshes WebView/OkHttp pools, and ensures Tor lifecycle matches.
+     */
+    fun saveAndApplySettings(
+        customBridgeLines: List<String>? = null,
+        externalTorHost: String? = null,
+        externalTorPort: Int? = null
+    ) {
+        val prevCfg = _state.value.config
+        val normalizedBridges = customBridgeLines
+            ?.mapNotNull { TorControlParser.normalizeBridgeLine(it) }
+            ?.distinct()
+        updateConfig { cfg ->
+            cfg.copy(
+                customBridgeLines = normalizedBridges ?: cfg.customBridgeLines,
+                externalTorHost = externalTorHost?.trim()?.ifBlank { cfg.externalTorHost } ?: cfg.externalTorHost,
+                externalTorPort = externalTorPort?.coerceIn(1, 65535) ?: cfg.externalTorPort
+            )
+        }
+        val snap = _state.value
+        persistConfig(snap.config)
+        persistProxies(snap.proxies)
+        persistActiveProxyId(snap.activeProxyId)
+        syncWebViewAndPools(evict = true)
+
+        val torParamsChanged = prevCfg.torEngineSource != snap.config.torEngineSource ||
+            prevCfg.externalTorHost != snap.config.externalTorHost ||
+            prevCfg.externalTorPort != snap.config.externalTorPort ||
+            prevCfg.torBridgeMode != snap.config.torBridgeMode ||
+            prevCfg.customBridgeLines != snap.config.customBridgeLines
+
+        AppLogger.i(
+            TAG,
+            "Network Shield settings saved (mode=${snap.config.mode.key.uppercase()}, " +
+                "proxies=${snap.proxies.size}, bridges=${snap.config.torBridgeMode.key}, " +
+                "killSwitch=${snap.config.killSwitchEnabled})"
+        )
+        scope.launch {
+            if (torParamsChanged) {
+                torController.stop()
+            }
+            ensureTorLifecycleForConfig(snap.config)
+        }
+    }
+
     fun addProxiesFromInput(rawInput: String): Pair<Int, List<String>> {
         val (parsed, errors) = ProxyUriParser.parseBulk(rawInput)
         if (parsed.isEmpty()) return 0 to errors

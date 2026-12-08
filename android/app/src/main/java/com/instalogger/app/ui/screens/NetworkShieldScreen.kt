@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tune
@@ -84,6 +85,16 @@ fun NetworkShieldScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var advancedExpanded by rememberSaveable { mutableStateOf(false) }
+    var proxyInput by remember { mutableStateOf("") }
+    var bridgeLinesInput by remember(state.config.customBridgeLines) {
+        mutableStateOf(state.config.customBridgeLines.joinToString("\n"))
+    }
+    var externalHostInput by remember(state.config.externalTorHost) {
+        mutableStateOf(state.config.externalTorHost)
+    }
+    var externalPortInput by remember(state.config.externalTorPort) {
+        mutableStateOf(state.config.externalTorPort.toString())
+    }
 
     BackHandler(onBack = onBack)
 
@@ -262,7 +273,7 @@ fun NetworkShieldScreen(
 
             // 3. Three Simple Protection Toggles
             item(key = "protections") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = stringResource(R.string.shield_section_protection),
                         style = MaterialTheme.typography.labelLarge,
@@ -278,7 +289,7 @@ fun NetworkShieldScreen(
                         Column(modifier = Modifier.fillMaxWidth()) {
                             ShieldProtectionToggleRow(
                                 icon = Icons.Default.Lock,
-                                iconTint = if (state.config.killSwitchEnabled) StatusRed else MaterialTheme.colorScheme.onSurfaceVariant,
+                                accent = StatusRed,
                                 title = stringResource(R.string.shield_killswitch_title),
                                 subtitle = stringResource(R.string.shield_killswitch_desc),
                                 checked = state.config.killSwitchEnabled,
@@ -295,7 +306,7 @@ fun NetworkShieldScreen(
                             )
                             ShieldProtectionToggleRow(
                                 icon = Icons.Default.Autorenew,
-                                iconTint = if (state.config.autoRotateOnRateLimit) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                accent = StatusGreen,
                                 title = stringResource(R.string.shield_autorotate_title),
                                 subtitle = stringResource(R.string.shield_autorotate_desc),
                                 checked = state.config.autoRotateOnRateLimit,
@@ -312,7 +323,7 @@ fun NetworkShieldScreen(
                             )
                             ShieldProtectionToggleRow(
                                 icon = Icons.Default.VpnKey,
-                                iconTint = if (state.config.stickySessionProtection) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                accent = AccentBlue,
                                 title = stringResource(R.string.shield_sticky_title),
                                 subtitle = stringResource(R.string.shield_sticky_desc),
                                 checked = state.config.stickySessionProtection,
@@ -332,41 +343,71 @@ fun NetworkShieldScreen(
                 Surface(
                     shape = ShapeTokens.LargeShape,
                     color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    border = BorderStroke(
+                        width = if (advancedExpanded) 1.dp else 0.8.dp,
+                        color = if (advancedExpanded) AccentBlue.copy(alpha = 0.35f)
+                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                    )
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { advancedExpanded = !advancedExpanded }
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    advancedExpanded = !advancedExpanded
+                                }
                                 .padding(horizontal = 16.dp, vertical = 14.dp)
                                 .testTag("shield_advanced_toggle"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Tune,
-                                contentDescription = null,
-                                tint = AccentBlue,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(AccentBlue.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = null,
+                                    tint = AccentBlue,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = stringResource(R.string.shield_advanced_title),
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = stringResource(R.string.shield_advanced_desc),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Icon(
-                                imageVector = if (advancedExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (advancedExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
 
                         AnimatedVisibility(
@@ -377,10 +418,66 @@ fun NetworkShieldScreen(
                             NetworkShieldAdvancedPanel(
                                 state = state,
                                 manager = manager,
-                                snackbarHostState = snackbarHostState
+                                snackbarHostState = snackbarHostState,
+                                proxyInput = proxyInput,
+                                onProxyInputChange = { proxyInput = it },
+                                bridgeLinesInput = bridgeLinesInput,
+                                onBridgeLinesChange = { bridgeLinesInput = it },
+                                externalHostInput = externalHostInput,
+                                onExternalHostChange = { externalHostInput = it },
+                                externalPortInput = externalPortInput,
+                                onExternalPortChange = { externalPortInput = it }
                             )
                         }
                     }
+                }
+            }
+
+            // 5. Explicit Save & Apply Button
+            item(key = "save_settings") {
+                Button(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (proxyInput.isNotBlank()) {
+                            val (added, _) = manager.addProxiesFromInput(proxyInput)
+                            if (added > 0) proxyInput = ""
+                        }
+                        val parsedBridges = bridgeLinesInput
+                            .lines()
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() }
+                        manager.saveAndApplySettings(
+                            customBridgeLines = parsedBridges,
+                            externalTorHost = externalHostInput,
+                            externalTorPort = externalPortInput.toIntOrNull()
+                        )
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                context.getString(R.string.shield_msg_saved)
+                            )
+                        }
+                    },
+                    shape = ShapeTokens.MediumShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AccentBlue,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("shield_save_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Save,
+                        contentDescription = null,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.shield_action_save),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
 
@@ -772,7 +869,7 @@ private fun ShieldModeCard(
 @Composable
 private fun ShieldProtectionToggleRow(
     icon: ImageVector,
-    iconTint: Color,
+    accent: Color,
     title: String,
     subtitle: String,
     checked: Boolean,
@@ -783,30 +880,44 @@ private fun ShieldProtectionToggleRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = iconTint,
-            modifier = Modifier.size(20.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(
+                    if (checked) accent.copy(alpha = 0.14f)
+                    else MaterialTheme.colorScheme.surfaceContainerHigh
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (checked) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(19.dp)
+            )
+        }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 12.sp
+                fontSize = 12.sp,
+                lineHeight = 16.sp
             )
         }
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(10.dp))
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,

@@ -1255,7 +1255,7 @@
     <string name="shield_advanced_desc">代理池、Tor 网桥、流量范围与外部 Tor</string>
     <string name="shield_proxy_pool_title">代理池</string>
     <string name="shield_proxy_test_all">全部测试</string>
-    <string name="shield_proxy_input_label">粘贴单个或多个代理（自动识别协议）</string>
+    <string name="shield_proxy_input_label">代理地址</string>
     <string name="shield_proxy_add_action">添加代理</string>
     <string name="shield_proxy_empty_hint">支持 ip:port、user:pass@ip:port、http://、https:// 和 socks5://。</string>
     <string name="shield_bridges_title">Tor 网桥（绕过封锁）</string>
@@ -1280,4 +1280,16 @@
     <string name="shield_msg_proxies_added">已添加 %1$d 个代理节点</string>
     <string name="shield_msg_proxy_invalid">代理格式无效</string>
     <string name="shield_msg_bridges_saved">网桥设置已保存</string>
+    <string name="shield_action_save">保存设置</string>
+    <string name="shield_msg_saved">网络护盾设置已保存</string>
+    <string name="shield_scope_api_desc">主页检测、快拍与评论请求</string>
+    <string name="shield_scope_webview_desc">后台与内置浏览器流量</string>
+    <string name="shield_scope_media_desc">照片、Reels 与快拍视频下载</string>
+    <string name="shield_scope_gateway_desc">云端 API 网关与更新检测</string>
+    <string name="dev_logs_cat_network_proxy">网络 / 代理</string>
+    <string name="comment_archive_status_blocked">已受限 · 无会话访客评论访问被拦截（%1$d 篇帖子）</string>
+    <string name="comment_archive_status_failed">失败 · 无法加载评论（%1$d 篇帖子）</string>
+    <string name="comment_archive_blocked_hint">请关联 Instagram 会话或检查云端 API 密钥。</string>
+    <string name="comment_archive_notif_blocked_title">评论访问受限（@%1$s）</string>
+    <string name="comments_select_all_count">全选 (%1$d)</string>
 </resources>

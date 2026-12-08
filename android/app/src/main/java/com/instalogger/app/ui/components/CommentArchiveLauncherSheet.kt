@@ -200,7 +200,9 @@ fun CommentArchiveLauncherSheet(
                     }
                 }
 
-                // Quick selection presets (Unlimited!)
+                // Quick selection presets + combined Select All / Clear toggle
+                val allPostIds = remember(activePosts) { activePosts.map { it.id }.toSet() }
+                val isAllSelected = activePosts.isNotEmpty() && selectedIds.size == allPostIds.size
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -208,16 +210,30 @@ fun CommentArchiveLauncherSheet(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     FilterChip(
-                        selected = selectedIds == activePosts.map { it.id }.toSet() && activePosts.isNotEmpty(),
-                        onClick = { selectedIds = activePosts.map { it.id }.toSet() },
+                        selected = isAllSelected,
+                        onClick = {
+                            selectedIds = if (isAllSelected) emptySet() else allPostIds
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (isAllSelected) Icons.Default.Deselect else Icons.Default.SelectAll,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        },
                         label = {
                             Text(
-                                stringResource(R.string.comment_archive_preset_all, activePosts.size),
+                                text = if (isAllSelected) {
+                                    stringResource(R.string.comments_export_clear_selection)
+                                } else {
+                                    stringResource(R.string.comments_select_all_count, activePosts.size)
+                                },
                                 fontSize = 11.5.sp
                             )
-                        }
+                        },
+                        modifier = Modifier.testTag("comment_archive_select_toggle")
                     )
-                    if (unscannedPostIds.isNotEmpty()) {
+                    if (unscannedPostIds.isNotEmpty() && unscannedPostIds.size < activePosts.size) {
                         FilterChip(
                             selected = selectedIds == unscannedPostIds,
                             onClick = { selectedIds = unscannedPostIds },
@@ -245,11 +261,6 @@ fun CommentArchiveLauncherSheet(
                             label = { Text(stringResource(R.string.comment_archive_preset_last_n, 50), fontSize = 11.5.sp) }
                         )
                     }
-                    FilterChip(
-                        selected = selectedIds.isEmpty(),
-                        onClick = { selectedIds = emptySet() },
-                        label = { Text(stringResource(R.string.comments_export_clear_selection), fontSize = 11.5.sp) }
-                    )
                 }
 
                 // Search posts

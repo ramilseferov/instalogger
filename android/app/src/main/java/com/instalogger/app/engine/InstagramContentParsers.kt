@@ -288,6 +288,24 @@ internal object InstagramContentParsers {
     }
 
 
+    private fun JsonObject.safeObj(key: String): JsonObject? =
+        get(key)?.takeIf { it.isJsonObject }?.asJsonObject
+
+    private fun JsonObject.safeArr(key: String): com.google.gson.JsonArray? =
+        get(key)?.takeIf { it.isJsonArray }?.asJsonArray
+
+    private fun JsonObject.safeStr(key: String): String? =
+        get(key)?.takeIf { it.isJsonPrimitive }?.asString
+
+    private fun JsonObject.safeInt(key: String): Int? =
+        runCatching { get(key)?.takeIf { it.isJsonPrimitive }?.asInt }.getOrNull()
+
+    private fun JsonObject.safeLong(key: String): Long? =
+        runCatching { get(key)?.takeIf { it.isJsonPrimitive }?.asLong }.getOrNull()
+
+    private fun JsonObject.safeBool(key: String): Boolean? =
+        runCatching { get(key)?.takeIf { it.isJsonPrimitive }?.asBoolean }.getOrNull()
+
     fun parseCommentsFromGenericJson(jsonBody: String): List<InstagramCommentItem> {
         val out = LinkedHashMap<String, InstagramCommentItem>()
         fun collect(node: JsonObject, fallbackParentId: String?) {
@@ -296,6 +314,26 @@ internal object InstagramContentParsers {
             parseInlineChildComments(node, parsed.id).forEach { child ->
                 out.putIfAbsent(child.id, child)
             }
+        }
+        fun looksLikeStandaloneCommentNode(obj: JsonObject): Boolean {
+            // Reject media/post/user containers
+            if (obj.has("shortcode") || obj.has("code") || obj.has("display_url") ||
+                obj.has("image_versions2") || obj.has("video_versions") || obj.has("carousel_media")
+            ) return false
+            val hasId = !obj.safeStr("pk").isNullOrBlank() || !obj.safeStr("id").isNullOrBlank()
+            if (!hasId) return false
+            val hasAuthor = obj.safeObj("user") != null || obj.safeObj("owner") != null
+            if (!hasAuthor) return false
+            val hasText = obj.safeStr("text") != null
+            val hasCommentSignal = obj.has("comment_like_count") ||
+                obj.has("edge_liked_by") ||
+                obj.has("child_comment_count") ||
+                obj.has("parent_comment_id") ||
+                obj.has("edge_threaded_comments") ||
+                obj.has("giphy_media_info") ||
+                obj.has("gif_media_id") ||
+                (hasText && (obj.has("created_at_utc") || obj.has("created_at")))
+            return hasCommentSignal && (hasText || obj.has("giphy_media_info") || obj.has("gif_media_id"))
         }
         fun walk(elem: JsonElement?) {
             if (elem == null || elem.isJsonNull) return
@@ -307,17 +345,35 @@ internal object InstagramContentParsers {
                         "xdt_api__v1__media__media_id__comments__parent_comment_id__child_comments__connection",
                         "edge_media_to_parent_comment",
                         "edge_media_to_comment",
-                        "edge_media_preview_comment"
+                        "edge_media_preview_comment",
+                        "edge_media_to_hoisted_comment"
                     )
                     for (k in connKeys) {
-                        obj.getAsJsonObject(k)?.getAsJsonArray("edges")?.forEach { edgeEl ->
-                            edgeEl.asJsonObject?.getAsJsonObject("node")?.let { collect(it, null) }
+                        obj.safeObj(k)?.safeArr("edges")?.forEach { edgeEl ->
+                            edgeEl?.takeIf { it.isJsonObject }?.asJsonObject
+                                ?.safeObj("node")?.let { collect(it, null) }
                         }
                     }
-                    listOf("comments", "preview_comments").forEach { k ->
-                        obj.getAsJsonArray(k)?.forEach { cEl ->
-                            cEl.asJsonObject?.let { collect(it, null) }
+                    // Also check any dynamic Relay connection keys containing "comment" + "edges"
+                    for ((k, v) in obj.entrySet()) {
+                        if (v != null && v.isJsonObject && k.contains("comment", ignoreCase = true)) {
+                            val sub = v.asJsonObject
+                            sub.safeArr("edges")?.forEach { edgeEl ->
+                                edgeEl?.takeIf { it.isJsonObject }?.asJsonObject
+                                    ?.safeObj("node")?.let { collect(it, null) }
+                            }
+                            sub.safeArr("nodes")?.forEach { nodeEl ->
+                                nodeEl?.takeIf { it.isJsonObject }?.asJsonObject?.let { collect(it, null) }
+                            }
                         }
+                    }
+                    listOf("comments", "preview_comments", "top_likers_comments", "child_comments").forEach { k ->
+                        obj.safeArr(k)?.forEach { cEl ->
+                            cEl?.takeIf { it.isJsonObject }?.asJsonObject?.let { collect(it, null) }
+                        }
+                    }
+                    if (looksLikeStandaloneCommentNode(obj)) {
+                        collect(obj, null)
                     }
                     for ((_, v) in obj.entrySet()) walk(v)
                 }
@@ -326,9 +382,23 @@ internal object InstagramContentParsers {
                 }
             }
         }
-        try {
-            walk(gson.fromJson(jsonBody, JsonElement::class.java))
+        val cleaned = jsonBody.trim().removePrefix("for (;;);").trim()
+        if (cleaned.isEmpty()) return emptyList()
+        val parsedWhole = try {
+            walk(gson.fromJson(cleaned, JsonElement::class.java))
+            true
         } catch (_: Exception) {
+            false
+        }
+        if (!parsedWhole) {
+            for (line in cleaned.lineSequence()) {
+                val trimmed = line.trim()
+                if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) continue
+                try {
+                    walk(gson.fromJson(trimmed, JsonElement::class.java))
+                } catch (_: Exception) {
+                }
+            }
         }
         return out.values.toList()
     }
@@ -340,6 +410,15 @@ internal object InstagramContentParsers {
             val raw = addMatcher.group(1) ?: continue
             parseCommentsFromGenericJson(raw).forEach { out.putIfAbsent(it.id, it) }
         }
+        // Modern Instagram /embed/captioned/ stores post & preview comments inside escaped "contextJSON":"{...}"
+        if (out.isEmpty()) {
+            val ctxMatcher = Pattern.compile("\"contextJSON\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"", Pattern.DOTALL).matcher(html)
+            while (ctxMatcher.find()) {
+                val escaped = ctxMatcher.group(1) ?: continue
+                val unescaped = runCatching { gson.fromJson("\"$escaped\"", String::class.java) }.getOrNull() ?: continue
+                parseCommentsFromGenericJson(unescaped).forEach { out.putIfAbsent(it.id, it) }
+            }
+        }
         if (out.isEmpty()) {
             val gqlMatcher = Pattern.compile("\"gql_data\"\\s*:\\s*(\\{.*?\"shortcode_media\".*?\\})\\s*,\\s*\"[a-z_]+\"", Pattern.DOTALL).matcher(html)
             if (gqlMatcher.find()) {
@@ -348,19 +427,27 @@ internal object InstagramContentParsers {
                 }
             }
         }
+        if (out.isEmpty()) {
+            parseCommentsFromSsrHtml(html).forEach { out.putIfAbsent(it.id, it) }
+        }
         return out.values.toList()
     }
 
     fun parseCommentsFromSsrHtml(html: String): List<InstagramCommentItem> {
         val out = LinkedHashMap<String, InstagramCommentItem>()
-        val scriptPattern = Pattern.compile("<script[^>]*type=\"application/json\"[^>]*>(.*?)</script>", Pattern.DOTALL)
+        val scriptPattern = Pattern.compile("<script[^>]*type=[\"']application/json[\"'][^>]*>(.*?)</script>", Pattern.DOTALL)
         val matcher = scriptPattern.matcher(html)
 
         while (matcher.find()) {
             val raw = matcher.group(1) ?: continue
             if (!raw.contains("comments__connection") &&
                 !raw.contains("edge_media_to_parent_comment") &&
-                !raw.contains("comment_like_count")
+                !raw.contains("edge_media_to_comment") &&
+                !raw.contains("edge_media_preview_comment") &&
+                !raw.contains("preview_comments") &&
+                !raw.contains("comment_like_count") &&
+                !raw.contains("xdt_shortcode_media") &&
+                !raw.contains("shortcode_media")
             ) continue
             parseCommentsFromGenericJson(raw).forEach { out.putIfAbsent(it.id, it) }
         }
@@ -378,9 +465,8 @@ internal object InstagramContentParsers {
     )
 
     private fun extractCommentMediaAttachment(obj: JsonObject): ExtractedCommentMedia? {
-        var gifId = obj.get("gif_media_id")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim().orEmpty()
-        val giphyObj = obj.get("giphy_media_info")?.takeIf { it.isJsonObject }?.asJsonObject
-            ?: obj.get("giphy_media")?.takeIf { it.isJsonObject }?.asJsonObject
+        var gifId = obj.safeStr("gif_media_id")?.trim().orEmpty()
+        val giphyObj = obj.safeObj("giphy_media_info") ?: obj.safeObj("giphy_media")
 
         var mediaUrl: String? = null
         var previewUrl: String? = null
@@ -392,26 +478,25 @@ internal object InstagramContentParsers {
         if (giphyObj != null) {
             mediaType = "gif"
             if (gifId.isBlank()) {
-                gifId = giphyObj.get("id")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                gifId = giphyObj.safeStr("id")?.trim().orEmpty()
             }
-            title = giphyObj.get("title")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()?.ifBlank { null }
-                ?: giphyObj.get("username")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()?.ifBlank { null }
-            val images = giphyObj.get("images")?.takeIf { it.isJsonObject }?.asJsonObject
+            title = giphyObj.safeStr("title")?.trim()?.ifBlank { null }
+                ?: giphyObj.safeStr("username")?.trim()?.ifBlank { null }
+            val images = giphyObj.safeObj("images")
             if (images != null) {
                 for (variantKey in listOf("fixed_height", "fixed_width", "downsized_medium", "downsized", "original", "preview_gif")) {
-                    val v = images.get(variantKey)?.takeIf { it.isJsonObject }?.asJsonObject ?: continue
-                    val cand = v.get("url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
-                        ?: v.get("webp")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
+                    val v = images.safeObj(variantKey) ?: continue
+                    val cand = v.safeStr("url")?.trim() ?: v.safeStr("webp")?.trim()
                     if (!cand.isNullOrBlank() && cand.startsWith("http")) {
                         mediaUrl = cand
-                        width = v.get("width")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.toIntOrNull() ?: 0
-                        height = v.get("height")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.toIntOrNull() ?: 0
+                        width = v.safeStr("width")?.toIntOrNull() ?: 0
+                        height = v.safeStr("height")?.toIntOrNull() ?: 0
                         break
                     }
                 }
                 for (stillKey in listOf("fixed_height_still", "fixed_width_still", "original_still", "480w_still")) {
-                    val v = images.get(stillKey)?.takeIf { it.isJsonObject }?.asJsonObject ?: continue
-                    val cand = v.get("url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
+                    val v = images.safeObj(stillKey) ?: continue
+                    val cand = v.safeStr("url")?.trim()
                     if (!cand.isNullOrBlank() && cand.startsWith("http")) {
                         previewUrl = cand
                         break
@@ -419,8 +504,7 @@ internal object InstagramContentParsers {
                 }
             }
             if (mediaUrl.isNullOrBlank()) {
-                val direct = giphyObj.get("url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
-                    ?: giphyObj.get("gif_url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
+                val direct = giphyObj.safeStr("url")?.trim() ?: giphyObj.safeStr("gif_url")?.trim()
                 if (!direct.isNullOrBlank() && direct.startsWith("http") &&
                     (direct.contains("giphy", ignoreCase = true) || direct.endsWith(".gif", true) || direct.endsWith(".webp", true))
                 ) {
@@ -439,15 +523,16 @@ internal object InstagramContentParsers {
 
         if (mediaUrl.isNullOrBlank()) {
             for (fieldKey in listOf("comment_media", "media_info", "sticker", "attachment")) {
-                val att = obj.get(fieldKey)?.takeIf { it.isJsonObject }?.asJsonObject ?: continue
-                var cand = att.get("url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
-                    ?: att.get("image_url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
-                    ?: att.get("display_url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
+                val att = obj.safeObj(fieldKey) ?: continue
+                var cand = att.safeStr("url")?.trim()
+                    ?: att.safeStr("image_url")?.trim()
+                    ?: att.safeStr("display_url")?.trim()
                 if (cand.isNullOrBlank()) {
-                    val firstCand = att.getAsJsonObject("image_versions2")?.getAsJsonArray("candidates")?.firstOrNull()?.asJsonObject
-                    cand = firstCand?.get("url")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()
-                    width = firstCand?.get("width")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asInt ?: width
-                    height = firstCand?.get("height")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asInt ?: height
+                    val firstCand = att.safeObj("image_versions2")?.safeArr("candidates")?.firstOrNull()
+                        ?.takeIf { it.isJsonObject }?.asJsonObject
+                    cand = firstCand?.safeStr("url")?.trim()
+                    width = firstCand?.safeInt("width") ?: width
+                    height = firstCand?.safeInt("height") ?: height
                 }
                 if (!cand.isNullOrBlank() && cand.startsWith("http")) {
                     mediaUrl = cand
@@ -457,7 +542,7 @@ internal object InstagramContentParsers {
                         fieldKey == "sticker" -> "sticker"
                         else -> "image"
                     }
-                    title = title ?: att.get("title")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()?.ifBlank { null }
+                    title = title ?: att.safeStr("title")?.trim()?.ifBlank { null }
                     break
                 }
             }
@@ -477,30 +562,30 @@ internal object InstagramContentParsers {
     }
 
     fun parseCommentNode(obj: JsonObject, fallbackParentId: String?): InstagramCommentItem? {
-        val id = obj.get("pk")?.takeIf { !it.isJsonNull }?.asString
-            ?: obj.get("id")?.takeIf { !it.isJsonNull }?.asString
+        val id = obj.safeStr("pk")?.trim()?.takeIf { it.isNotBlank() }
+            ?: obj.safeStr("id")?.trim()?.takeIf { it.isNotBlank() }
             ?: return null
-        val text = obj.get("text")?.takeIf { !it.isJsonNull }?.asString?.cleanDisplayText().orEmpty()
-        val userObj = obj.getAsJsonObject("user") ?: obj.getAsJsonObject("owner")
-        val authorUsername = userObj?.get("username")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+        val text = obj.safeStr("text")?.cleanDisplayText().orEmpty()
+        val userObj = obj.safeObj("user") ?: obj.safeObj("owner")
+        val authorUsername = userObj?.safeStr("username")?.trim().orEmpty()
         val mediaAttachment = extractCommentMediaAttachment(obj)
         if (text.isBlank() && authorUsername.isBlank() && mediaAttachment == null) return null
 
-        val parentId = obj.get("parent_comment_id")?.takeIf { !it.isJsonNull }?.asString?.trim()?.ifBlank { null }
+        val parentId = obj.safeStr("parent_comment_id")?.trim()?.ifBlank { null }
             ?: fallbackParentId
-        val authorId = userObj?.get("pk")?.takeIf { !it.isJsonNull }?.asString
-            ?: userObj?.get("id")?.takeIf { !it.isJsonNull }?.asString
-        val authorFullName = userObj?.get("full_name")?.takeIf { !it.isJsonNull }?.asString?.cleanDisplayText().orEmpty()
-        val authorAvatar = userObj?.get("profile_pic_url")?.takeIf { !it.isJsonNull }?.asString
-        val isVerified = userObj?.get("is_verified")?.takeIf { !it.isJsonNull }?.asBoolean ?: false
-        val likes = obj.get("comment_like_count")?.takeIf { !it.isJsonNull }?.asInt
-            ?: obj.getAsJsonObject("edge_liked_by")?.get("count")?.takeIf { !it.isJsonNull }?.asInt
+        val authorId = userObj?.safeStr("pk")?.trim()?.ifBlank { null }
+            ?: userObj?.safeStr("id")?.trim()?.ifBlank { null }
+        val authorFullName = userObj?.safeStr("full_name")?.cleanDisplayText().orEmpty()
+        val authorAvatar = userObj?.safeStr("profile_pic_url")?.trim()?.ifBlank { null }
+        val isVerified = userObj?.safeBool("is_verified") ?: false
+        val likes = obj.safeInt("comment_like_count")
+            ?: obj.safeObj("edge_liked_by")?.safeInt("count")
             ?: 0
-        val replyCount = obj.get("child_comment_count")?.takeIf { !it.isJsonNull }?.asInt
-            ?: obj.getAsJsonObject("edge_threaded_comments")?.get("count")?.takeIf { !it.isJsonNull }?.asInt
+        val replyCount = obj.safeInt("child_comment_count")
+            ?: obj.safeObj("edge_threaded_comments")?.safeInt("count")
             ?: 0
-        val createdRaw = obj.get("created_at_utc")?.takeIf { !it.isJsonNull }?.asLong
-            ?: obj.get("created_at")?.takeIf { !it.isJsonNull }?.asLong
+        val createdRaw = obj.safeLong("created_at_utc")
+            ?: obj.safeLong("created_at")
             ?: 0L
         val createdAtMs = when {
             createdRaw > 10_000_000_000L -> createdRaw
@@ -508,12 +593,12 @@ internal object InstagramContentParsers {
             else -> System.currentTimeMillis()
         }
         val hasGif = mediaAttachment != null ||
-            (obj.has("giphy_media_info") && !obj.get("giphy_media_info").isJsonNull) ||
-            (obj.has("gif_media_id") && !obj.get("gif_media_id").isJsonNull)
-        val isPinned = obj.get("is_pinned")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asBoolean
-            ?: obj.get("pinned")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asBoolean
+            obj.safeObj("giphy_media_info") != null ||
+            !obj.safeStr("gif_media_id").isNullOrBlank()
+        val isPinned = obj.safeBool("is_pinned")
+            ?: obj.safeBool("pinned")
             ?: false
-        val explicitReplyToUser = obj.getAsJsonObject("replied_to_user")?.get("username")?.takeIf { !it.isJsonNull }?.asString?.trim()
+        val explicitReplyToUser = obj.safeObj("replied_to_user")?.safeStr("username")?.trim()
             ?.removePrefix("@")?.takeIf { it.isNotBlank() }
         val leadingMentionReplyTo = if (!parentId.isNullOrBlank()) {
             Regex("^@([A-Za-z0-9._]{1,30})\\b").find(text.trim())?.groupValues?.getOrNull(1)
@@ -571,12 +656,15 @@ internal object InstagramContentParsers {
 
     fun parseInlineChildComments(obj: JsonObject, parentId: String): List<InstagramCommentItem> {
         val children = mutableListOf<InstagramCommentItem>()
-        val previewArr = obj.getAsJsonArray("preview_child_comments") ?: obj.getAsJsonArray("child_comments")
+        val previewArr = obj.safeArr("preview_child_comments") ?: obj.safeArr("child_comments")
         previewArr?.forEach { el ->
-            el.asJsonObject?.let { parseCommentNode(it, fallbackParentId = parentId)?.let(children::add) }
+            el?.takeIf { it.isJsonObject }?.asJsonObject
+                ?.let { parseCommentNode(it, fallbackParentId = parentId)?.let(children::add) }
         }
-        obj.getAsJsonObject("edge_threaded_comments")?.getAsJsonArray("edges")?.forEach { edgeEl ->
-            edgeEl.asJsonObject?.getAsJsonObject("node")?.let { parseCommentNode(it, fallbackParentId = parentId)?.let(children::add) }
+        obj.safeObj("edge_threaded_comments")?.safeArr("edges")?.forEach { edgeEl ->
+            edgeEl?.takeIf { it.isJsonObject }?.asJsonObject
+                ?.safeObj("node")
+                ?.let { parseCommentNode(it, fallbackParentId = parentId)?.let(children::add) }
         }
         return children
     }

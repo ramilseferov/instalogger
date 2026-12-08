@@ -40,6 +40,7 @@ data class CommentArchiveJobState(
     val totalPosts: Int,
     val completedPosts: Int = 0,
     val failedPosts: Int = 0,
+    val blockedPosts: Int = 0,
     val commentsFound: Int = 0,
     val activeShortcodes: List<String> = emptyList(),
     val concurrency: Int = 3,
@@ -48,11 +49,15 @@ data class CommentArchiveJobState(
     val isCancelling: Boolean = false,
     val wasCancelled: Boolean = false,
     val rateLimited: Boolean = false,
+    val lastErrorMessage: String? = null,
     val startedAt: Long = System.currentTimeMillis(),
     val finishedAt: Long? = null
 ) {
     val progressFraction: Float
         get() = if (totalPosts <= 0) 0f else (completedPosts.toFloat() / totalPosts.toFloat()).coerceIn(0f, 1f)
+
+    val allFailedOrBlocked: Boolean
+        get() = !isRunning && commentsFound == 0 && (failedPosts > 0 || blockedPosts > 0)
 }
 
 /**
@@ -127,8 +132,10 @@ class CommentArchiveManager(
         val job = scope.launch {
             val completedCounter = AtomicInteger(0)
             val failedCounter = AtomicInteger(0)
+            val blockedCounter = AtomicInteger(0)
             val commentsCounter = AtomicInteger(0)
             val rateLimitedFlag = AtomicBoolean(false)
+            val lastErrorRef = java.util.concurrent.atomic.AtomicReference<String?>(null)
             val inFlightShortcodes = ConcurrentHashMap.newKeySet<String>()
             val semaphore = Semaphore(safeConcurrency)
 
@@ -156,9 +163,17 @@ class CommentArchiveManager(
                                     val foundNow = commentsCounter.addAndGet(res.comments.size)
                                     if (!res.errorMessage.isNullOrBlank() && res.comments.isEmpty()) {
                                         failedCounter.incrementAndGet()
+                                        lastErrorRef.set(res.errorMessage)
+                                        val lowErr = res.errorMessage.lowercase(Locale.ROOT)
+                                        if (lowErr.contains("anonymous") || lowErr.contains("guest") ||
+                                            lowErr.contains("login") || lowErr.contains("blocked") ||
+                                            lowErr.contains("signing in")
+                                        ) {
+                                            blockedCounter.incrementAndGet()
+                                        }
                                         AppLogger.w(
                                             "CommentArchiveManager",
-                                            "Post @$key/${post.id} returned 0 comments: ${res.errorMessage}"
+                                            "Post @$key/${post.id} failed/blocked: ${res.errorMessage}"
                                         )
                                     } else {
                                         AppLogger.d(
@@ -175,8 +190,10 @@ class CommentArchiveManager(
                                         st.copy(
                                             completedPosts = doneNow,
                                             failedPosts = failedCounter.get(),
+                                            blockedPosts = blockedCounter.get(),
                                             commentsFound = foundNow,
                                             rateLimited = rateLimitedFlag.get(),
+                                            lastErrorMessage = lastErrorRef.get(),
                                             activeShortcodes = inFlightShortcodes.filterNot { it == post.id }.sorted()
                                         )
                                     }
@@ -213,6 +230,7 @@ class CommentArchiveManager(
                 val cancelled = cancelFlag.get()
                 val doneFinal = completedCounter.get()
                 val failedFinal = failedCounter.get()
+                val blockedFinal = blockedCounter.get()
                 val foundFinal = commentsCounter.get()
                 val finishedAt = System.currentTimeMillis()
 
@@ -228,18 +246,20 @@ class CommentArchiveManager(
                     val finalState = (_jobs.value[key] ?: initialState).copy(
                         completedPosts = doneFinal,
                         failedPosts = failedFinal,
+                        blockedPosts = blockedFinal,
                         commentsFound = foundFinal,
                         activeShortcodes = emptyList(),
                         isRunning = false,
                         isCancelling = false,
                         wasCancelled = cancelled,
                         rateLimited = rateLimitedFlag.get(),
+                        lastErrorMessage = lastErrorRef.get(),
                         finishedAt = finishedAt
                     )
                     _jobs.update { it + (key to finalState) }
                     AppLogger.i(
                         "CommentArchiveManager",
-                        "Archive finished for @$key: completed=$doneFinal/${distinctPosts.size}, failed=$failedFinal, comments=$foundFinal, cancelled=$cancelled, rateLimited=${rateLimitedFlag.get()}"
+                        "Archive finished for @$key: completed=$doneFinal/${distinctPosts.size}, failed=$failedFinal, blocked=$blockedFinal, comments=$foundFinal, cancelled=$cancelled, rateLimited=${rateLimitedFlag.get()}"
                     )
                     postFinalNotification(finalState)
                 }
@@ -377,6 +397,13 @@ class CommentArchiveManager(
                         state.completedPosts,
                         state.totalPosts,
                         state.commentsFound
+                    )
+            }
+            state.allFailedOrBlocked -> {
+                resCtx.getString(R.string.comment_archive_notif_blocked_title, state.username) to
+                    resCtx.getString(
+                        if (state.blockedPosts > 0) R.string.comment_archive_status_blocked else R.string.comment_archive_status_failed,
+                        state.failedPosts.coerceAtLeast(1)
                     )
             }
             else -> {

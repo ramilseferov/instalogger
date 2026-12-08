@@ -1255,7 +1255,7 @@
     <string name="shield_advanced_desc">Pool proxy, puentes Tor, alcance del tráfico y Tor externo</string>
     <string name="shield_proxy_pool_title">Pool de Proxys</string>
     <string name="shield_proxy_test_all">Probar todos</string>
-    <string name="shield_proxy_input_label">Pega 1 o varios proxys (detección automática)</string>
+    <string name="shield_proxy_input_label">Dirección proxy</string>
     <string name="shield_proxy_add_action">Añadir proxy</string>
     <string name="shield_proxy_empty_hint">Admite ip:port, user:pass@ip:port, http://, https:// y socks5://.</string>
     <string name="shield_bridges_title">Puentes Tor (Evadir bloqueos)</string>
@@ -1280,4 +1280,16 @@
     <string name="shield_msg_proxies_added">%1$d proxy(s) añadido(s)</string>
     <string name="shield_msg_proxy_invalid">Formato de proxy inválido</string>
     <string name="shield_msg_bridges_saved">Puentes guardados</string>
+    <string name="shield_action_save">Guardar ajustes</string>
+    <string name="shield_msg_saved">Ajustes del Escudo de Red guardados</string>
+    <string name="shield_scope_api_desc">Comprobaciones de perfil, historias y comentarios</string>
+    <string name="shield_scope_webview_desc">Tráfico de navegador interno y en segundo plano</string>
+    <string name="shield_scope_media_desc">Descargas de fotos, reels e historias</string>
+    <string name="shield_scope_gateway_desc">Pasarela Cloud API y comprobaciones de actualización</string>
+    <string name="dev_logs_cat_network_proxy">Red / Proxy</string>
+    <string name="comment_archive_status_blocked">Bloqueado · Acceso a comentarios sin sesión restringido (%1$d pubs.)</string>
+    <string name="comment_archive_status_failed">Error · No se pudieron cargar los comentarios (%1$d pubs.)</string>
+    <string name="comment_archive_blocked_hint">Vincula una sesión de Instagram o revisa tus claves de Cloud API.</string>
+    <string name="comment_archive_notif_blocked_title">Acceso a comentarios bloqueado (@%1$s)</string>
+    <string name="comments_select_all_count">Seleccionar todo (%1$d)</string>
 </resources>
