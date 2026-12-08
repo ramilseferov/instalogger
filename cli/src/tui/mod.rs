@@ -56,7 +56,30 @@ pub async fn run_tui(ctx: AppCtx) -> Result<()> {
     let mut tick_interval = tokio::time::interval(Duration::from_millis(250));
     tick_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
+    let mut last_view_sig = (
+        app.screen,
+        app.workspace,
+        app.detail_tab,
+        app.system_tab,
+        app.notif_rules_mode,
+        app.modal.is_some(),
+    );
+
     loop {
+        let cur_view_sig = (
+            app.screen,
+            app.workspace,
+            app.detail_tab,
+            app.system_tab,
+            app.notif_rules_mode,
+            app.modal.is_some(),
+        );
+        if app.needs_full_clear || cur_view_sig != last_view_sig {
+            terminal.clear()?;
+            app.needs_full_clear = false;
+            last_view_sig = cur_view_sig;
+        }
+
         terminal.draw(|f| views::render(f, &app))?;
         if app.should_quit {
             break;
@@ -81,7 +104,7 @@ pub async fn run_tui(ctx: AppCtx) -> Result<()> {
                         app.on_paste(&text);
                     }
                     Some(Ok(Event::Resize(_, _))) => {
-                        // Next loop iteration redraws immediately to new dimensions
+                        app.needs_full_clear = true;
                     }
                     Some(Err(_)) | None => break,
                     _ => {}

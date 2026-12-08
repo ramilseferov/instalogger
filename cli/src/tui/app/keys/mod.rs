@@ -53,6 +53,10 @@ impl App {
             self.should_quit = true;
             return;
         }
+        if key.code == KeyCode::Char('l') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.needs_full_clear = true;
+            return;
+        }
 
         if self.modal.is_some() {
             self.handle_modal_key(key).await;

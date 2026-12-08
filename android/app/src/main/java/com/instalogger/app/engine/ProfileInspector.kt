@@ -98,8 +98,64 @@ class ProfileInspector(
     private val missingPostStreakMap = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val repostMissingStreakMap = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val pendingPostCountDropMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val pendingMetricConfirmMap = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Int>>()
     private val missingHighlightTrayStrikes = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val missingHighlightItemStrikes = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    private fun stabilizeMetricCount(
+        key: String,
+        oldVal: Long,
+        newVal: Long,
+        metric: String,
+        username: String
+    ): Long {
+        if (oldVal <= 0L || newVal == oldVal) {
+            pendingMetricConfirmMap.remove(key)
+            return newVal
+        }
+        val delta = kotlin.math.abs(newVal - oldVal)
+        val requiredConfirms = when (metric) {
+            "followers" -> when {
+                newVal <= 0L -> 3
+                oldVal >= 100L && newVal * 2L < oldVal -> 3
+                oldVal >= 100L && ((delta >= 25L && delta * 100L >= oldVal * 5L) || delta >= 150L) -> 2
+                else -> 0
+            }
+            "following" -> when {
+                newVal <= 0L && oldVal >= 5L -> 3
+                oldVal >= 10L && newVal * 2L < oldVal -> 3
+                oldVal >= 20L && delta >= 20L -> 2
+                else -> 0
+            }
+            else -> 0
+        }
+        if (requiredConfirms <= 0) {
+            pendingMetricConfirmMap.remove(key)
+            return newVal
+        }
+        val prev = pendingMetricConfirmMap[key]
+        val matchesPrev = prev != null && run {
+            val prevCand = prev.first
+            if (newVal == 0L && prevCand == 0L) true
+            else {
+                val sameDir = (prevCand - oldVal).compareTo(0L) == (newVal - oldVal).compareTo(0L)
+                val tol = maxOf((kotlin.math.abs(prevCand) * 15L) / 100L, 20L)
+                sameDir && kotlin.math.abs(newVal - prevCand) <= tol
+            }
+        }
+        val hits = if (prev != null && matchesPrev) (prev.second + 1) else 1
+        return if (hits >= requiredConfirms) {
+            pendingMetricConfirmMap.remove(key)
+            newVal
+        } else {
+            pendingMetricConfirmMap[key] = newVal to hits
+            AppLogger.i(
+                "ProfileInspector",
+                "Metric anomaly guard(@$username) $metric: $oldVal -> $newVal held ($hits/$requiredConfirms)"
+            )
+            oldVal
+        }
+    }
 
     private fun normalizeMediaId(id: String): String = id.substringBefore("_").trim()
 
@@ -216,7 +272,7 @@ class ProfileInspector(
         // 2. Local daemon snapshot at http://127.0.0.1:3000
         val daemonSnapshot = fetchFromLocalDaemon(cleanUser)
 
-        val snapshot = if (directSnapshot != null && (directSnapshot.followersCount > 0 || daemonSnapshot == null)) {
+        val rawSnapshot = if (directSnapshot != null && (directSnapshot.followersCount > 0 || daemonSnapshot == null)) {
             if (daemonSnapshot != null) {
                 directSnapshot.copy(
                     instagramId = directSnapshot.instagramId ?: daemonSnapshot.instagramId,
@@ -243,13 +299,35 @@ class ProfileInspector(
             return@withContext Result.failure(engineResult.exceptionOrNull() ?: Exception(reason))
         }
 
-        if (!InstagramEngine.isPlausibleProfileSnapshot(snapshot)) {
+        if (!InstagramEngine.isPlausibleProfileSnapshot(rawSnapshot)) {
             val reason = LanguageManager.getString(context, R.string.error_profile_not_found, cleanUser)
             AppLogger.w("ProfileInspector", "inspectTarget(@$cleanUser) REJECTED implausible/empty profile snapshot")
             return@withContext Result.failure(ProfileNotFoundException(cleanUser, reason))
         }
 
         val existing = preExisting ?: targetDao.getTarget(cleanUser)
+        val snapshot = if (existing != null) {
+            val stabilizedFollowers = stabilizeMetricCount(
+                key = "$cleanUser:followers",
+                oldVal = existing.followersCount,
+                newVal = rawSnapshot.followersCount,
+                metric = "followers",
+                username = cleanUser
+            )
+            val stabilizedFollowing = stabilizeMetricCount(
+                key = "$cleanUser:following",
+                oldVal = existing.followingCount,
+                newVal = rawSnapshot.followingCount,
+                metric = "following",
+                username = cleanUser
+            )
+            rawSnapshot.copy(
+                followersCount = stabilizedFollowers,
+                followingCount = stabilizedFollowing
+            )
+        } else {
+            rawSnapshot
+        }
         val now = System.currentTimeMillis()
         val vaultManager = VaultStorageManager.getInstance(context)
         var localAvatarPath = existing?.localAvatarPath

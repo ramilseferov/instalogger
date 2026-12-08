@@ -91,6 +91,8 @@ pub struct BlitzResult {
     pub items: Vec<BlitzItem>,
     pub count: usize,
     #[serde(default)]
+    pub posts_authoritative: bool,
+    #[serde(default)]
     pub stories_authoritative: bool,
     #[serde(default)]
     pub highlights_authoritative: bool,

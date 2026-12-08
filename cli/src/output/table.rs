@@ -28,12 +28,96 @@ impl Column {
     }
 }
 
+/// Sanitizes arbitrary user/Instagram text so Termux/Android terminal emulators and
+/// Ratatui's `unicode-width` cell calculator NEVER disagree on column widths:
+/// - Strips Fitzpatrick skin-tone modifiers (`U+1F3FB..=U+1F3FF`) that otherwise leave `🟫` ghosts.
+/// - Collapses ZWJ (`U+200D`) multi-emoji clusters (family/profession emojis) to their base glyph.
+/// - Strips Variation Selectors (`U+FE0E`/`U+FE0F`), keycap combiners (`U+20E3`), and tag chars.
+/// - Converts Regional Indicator flag pairs (`🇦🇿`) to `[AZ]`.
+/// - Normalizes pictographs whose `unicode-width` is 1 (e.g. `👁`) but Android fonts draw as 2 cells.
+pub fn sanitize_tui_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut skip_next_zwj_part = false;
+
+    while let Some(ch) = chars.next() {
+        let cp = ch as u32;
+
+        // Control chars / newlines / tabs -> single space
+        if ch.is_control() {
+            if matches!(ch, '\n' | '\r' | '\t') {
+                out.push(' ');
+            }
+            skip_next_zwj_part = false;
+            continue;
+        }
+
+        // ZWJ joins multiple emojis into 1 wide glyph on Termux while unicode-width sums each one:
+        // drop the ZWJ and the joined codepoint(s) so cell width stays exact.
+        if cp == 0x200D {
+            skip_next_zwj_part = true;
+            continue;
+        }
+
+        // Always strip skin-tone modifiers, variation selectors, ZWNJ, keycap combiner, tag block, soft hyphen
+        if (0x1F3FB..=0x1F3FF).contains(&cp)
+            || matches!(cp, 0xFE0E | 0xFE0F | 0x200C | 0x20E3 | 0x00AD)
+            || (0xE0000..=0xE007F).contains(&cp)
+        {
+            continue;
+        }
+
+        if skip_next_zwj_part {
+            skip_next_zwj_part = false;
+            continue;
+        }
+
+        // Regional Indicator flag pairs (🇦🇿 -> [AZ])
+        if (0x1F1E6..=0x1F1FF).contains(&cp) {
+            if let Some(&next_ch) = chars.peek() {
+                let next_cp = next_ch as u32;
+                if (0x1F1E6..=0x1F1FF).contains(&next_cp) {
+                    chars.next();
+                    let a = ((cp - 0x1F1E6) as u8 + b'A') as char;
+                    let b = ((next_cp - 0x1F1E6) as u8 + b'A') as char;
+                    out.push('[');
+                    out.push(a);
+                    out.push(b);
+                    out.push(']');
+                    continue;
+                }
+            }
+            continue;
+        }
+
+        // Pictographs / dingbats that unicode-width measures as 1 cell but Android emoji fonts draw as 2 cells
+        // (preserve our intentional UI glyphs ✓ and ✕).
+        let is_pictograph_block = (0x1F000..=0x1FAFF).contains(&cp)
+            || ((0x2600..=0x27BF).contains(&cp) && !matches!(ch, '✓' | '✕'));
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if is_pictograph_block && w != 2 {
+            out.push('•');
+            continue;
+        }
+
+        // Drop stray zero-width combining marks that break cell alignment
+        if w == 0 {
+            continue;
+        }
+
+        out.push(ch);
+    }
+
+    out
+}
+
 pub fn truncate_display(text: &str, max_cols: usize) -> String {
     if max_cols == 0 {
         return String::new();
     }
-    if UnicodeWidthStr::width(text) <= max_cols {
-        return text.to_string();
+    let clean = sanitize_tui_text(text);
+    if UnicodeWidthStr::width(clean.as_str()) <= max_cols {
+        return clean;
     }
     if max_cols <= 1 {
         return "…".to_string();
@@ -41,7 +125,7 @@ pub fn truncate_display(text: &str, max_cols: usize) -> String {
     let mut out = String::new();
     let mut used = 0usize;
     let limit = max_cols - 1;
-    for ch in text.chars() {
+    for ch in clean.chars() {
         let w = UnicodeWidthChar::width(ch).unwrap_or(0);
         if used + w > limit {
             break;

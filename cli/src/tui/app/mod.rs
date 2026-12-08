@@ -483,6 +483,7 @@ pub struct App {
 
     pub modal: Option<Modal>,
     pub toast: Option<Toast>,
+    pub needs_full_clear: bool,
 }
 
 impl App {
@@ -581,6 +582,7 @@ impl App {
             detail_policy_sel: 0,
             modal: None,
             toast: None,
+            needs_full_clear: false,
         }
     }
 

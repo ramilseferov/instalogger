@@ -1,4 +1,4 @@
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::json;
 
 use crate::i18n::{tr, Key};
@@ -224,31 +224,47 @@ impl App {
                 self.notif_unread_only = !self.notif_unread_only;
                 self.notif_selected = 0;
             }
+            KeyCode::Char('M') | KeyCode::Char('a')
+                if !key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                self.mark_all_alerts_read();
+            }
+            KeyCode::Char('m') if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.mark_all_alerts_read();
+            }
             KeyCode::Char('m') | KeyCode::Enter => {
                 if let Some(n) = self.filtered_notifications().get(self.notif_selected).copied().cloned() {
+                    if let Some(item) = self.notifications.notifications.iter_mut().find(|x| x.id == n.id) {
+                        if !item.is_read {
+                            item.is_read = true;
+                            self.notifications.unread_count = self.notifications.unread_count.saturating_sub(1);
+                        }
+                    }
                     let (api, tx) = (self.api.clone(), self.bg_tx.clone());
                     tokio::spawn(async move {
-                        if api.mark_notification_read(n.id).await.is_ok() {
-                            let _ = tx.send(BgResult::NeedRefresh(Workspace::Alerts)).await;
+                        match api.mark_notification_read(n.id).await {
+                            Ok(_) => {
+                                let _ = tx.send(BgResult::NeedRefresh(Workspace::Alerts)).await;
+                            }
+                            Err(e) => {
+                                let _ = tx.send(BgResult::Toast(ToastKind::Err, format!("Failed: {}", e))).await;
+                                let _ = tx.send(BgResult::NeedRefresh(Workspace::Alerts)).await;
+                            }
                         }
                     });
                 }
-            }
-            KeyCode::Char('M') => {
-                let (api, tx) = (self.api.clone(), self.bg_tx.clone());
-                tokio::spawn(async move {
-                    if api.mark_all_notifications_read().await.is_ok() {
-                        let _ = tx.send(BgResult::Toast(ToastKind::Ok, "All alerts marked read".into())).await;
-                        let _ = tx.send(BgResult::NeedRefresh(Workspace::Alerts)).await;
-                    }
-                });
             }
             KeyCode::Char('d') => {
                 if let Some(n) = self.filtered_notifications().get(self.notif_selected).copied().cloned() {
                     let (api, tx) = (self.api.clone(), self.bg_tx.clone());
                     tokio::spawn(async move {
-                        if api.delete_notification(n.id).await.is_ok() {
-                            let _ = tx.send(BgResult::NeedRefresh(Workspace::Alerts)).await;
+                        match api.delete_notification(n.id).await {
+                            Ok(_) => {
+                                let _ = tx.send(BgResult::NeedRefresh(Workspace::Alerts)).await;
+                            }
+                            Err(e) => {
+                                let _ = tx.send(BgResult::Toast(ToastKind::Err, format!("Delete failed: {}", e))).await;
+                            }
                         }
                     });
                 }
@@ -260,8 +276,35 @@ impl App {
                     action: ConfirmAction::ClearNotifications,
                 });
             }
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.modal = Some(Modal::Confirm {
+                    title: tr(self.lang, Key::ConfirmDeleteTitle).into(),
+                    message: "Clear all notifications?".into(),
+                    action: ConfirmAction::ClearNotifications,
+                });
+            }
             _ => {}
         }
+    }
+
+    fn mark_all_alerts_read(&mut self) {
+        for item in &mut self.notifications.notifications {
+            item.is_read = true;
+        }
+        self.notifications.unread_count = 0;
+        let (api, tx) = (self.api.clone(), self.bg_tx.clone());
+        tokio::spawn(async move {
+            match api.mark_all_notifications_read().await {
+                Ok(_) => {
+                    let _ = tx.send(BgResult::Toast(ToastKind::Ok, "All alerts marked read".into())).await;
+                    let _ = tx.send(BgResult::NeedRefresh(Workspace::Alerts)).await;
+                }
+                Err(e) => {
+                    let _ = tx.send(BgResult::Toast(ToastKind::Err, format!("Mark all read failed: {}", e))).await;
+                    let _ = tx.send(BgResult::NeedRefresh(Workspace::Alerts)).await;
+                }
+            }
+        });
     }
 
     fn toggle_rule_field(&mut self, field: usize) {

@@ -498,6 +498,15 @@ def action_archive_blitz(target: str, output_dir: str, session_path: Optional[st
         item["relative_file_path"] = f"archives/{profile['id']}/{item['media_type']}s/{item['shortcode']}.{'mp4' if item['media_type'] == 'reel' else 'jpg'}"
         items.append(item)
 
+    post_items_count = len(seen_shortcodes)
+    # Posts are authoritative for vanish detection ONLY when we know expected_posts > 0,
+    # our limit covers the full grid, and we actually fetched every expected post/reel.
+    posts_authoritative = bool(
+        expected_posts > 0
+        and effective_limit >= expected_posts
+        and post_items_count >= expected_posts
+    )
+
     # Extract active 24h stories and highlights when profile is public or followed by viewer
     stories_authoritative = False
     highlights_authoritative = False
@@ -558,6 +567,7 @@ def action_archive_blitz(target: str, output_dir: str, session_path: Optional[st
         "profile": profile,
         "items": items,
         "count": len(items),
+        "posts_authoritative": posts_authoritative,
         "stories_authoritative": stories_authoritative,
         "highlights_authoritative": highlights_authoritative,
     }))

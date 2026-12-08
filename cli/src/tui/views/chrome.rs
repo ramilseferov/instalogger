@@ -286,28 +286,28 @@ fn footer_hints(lang: Lang, ws: Workspace, compact: bool) -> &'static str {
         return match (lang, ws) {
             (Lang::Az, Workspace::Profiles) => "[a]Əlavə [Enter]Aç [s]Sinxr [Tab]Növb [?]",
             (Lang::Az, Workspace::Downloads) => "[p]Pauza [P]Hamısı [r]Təkrar [c]Təmizlə [?]",
-            (Lang::Az, Workspace::Alerts) => "[m]Oxu [M]Hamısı [g]Qayda [Tab]Növb [?]",
+            (Lang::Az, Workspace::Alerts) => "[m]Oxu [M/a]Hamısı [g]Qayda [Tab]Növb [?]",
             (Lang::Az, Workspace::Gateway) => "[a]Açar [m]Rejim [t]Test [Tab]Növb [?]",
             (Lang::Az, Workspace::Shield) => "[m]Rejim [r]IP [t]Test [x]Tor [T]Hovuz [?]",
             (Lang::Az, _) => "[1-0/Tab]Ekran [:]Keçid [L]Kilid [?] [q]",
 
             (Lang::Ru, Workspace::Profiles) => "[a]Доб. [Enter]Откр [s]Синхр [Tab]Дал [?]",
             (Lang::Ru, Workspace::Downloads) => "[p]Пауза [P]Все [r]Повтор [c]Очист [?]",
-            (Lang::Ru, Workspace::Alerts) => "[m]Проч [M]Все [g]Правила [Tab]Дал [?]",
+            (Lang::Ru, Workspace::Alerts) => "[m]Проч [M/a]Все [g]Правила [Tab]Дал [?]",
             (Lang::Ru, Workspace::Gateway) => "[a]Ключ [m]Режим [t]Тест [Tab]Дал [?]",
             (Lang::Ru, Workspace::Shield) => "[m]Режим [r]IP [t]Тест [x]Tor [T]Все [?]",
             (Lang::Ru, _) => "[1-0/Tab]Разделы [:]Поиск [L]Блок [?] [q]",
 
             (Lang::Tr, Workspace::Profiles) => "[a]Ekle [Enter]Aç [s]Eşitle [Tab]İleri [?]",
             (Lang::Tr, Workspace::Downloads) => "[p]Durak [P]Tümü [r]Tekrar [c]Temizle [?]",
-            (Lang::Tr, Workspace::Alerts) => "[m]Oku [M]Tümü [g]Kural [Tab]İleri [?]",
+            (Lang::Tr, Workspace::Alerts) => "[m]Oku [M/a]Tümü [g]Kural [Tab]İleri [?]",
             (Lang::Tr, Workspace::Gateway) => "[a]Anahtar [m]Mod [t]Test [Tab]İleri [?]",
             (Lang::Tr, Workspace::Shield) => "[m]Mod [r]IP [t]Test [x]Tor [T]Havuz [?]",
             (Lang::Tr, _) => "[1-0/Tab]Ekran [:]Geçiş [L]Kilit [?] [q]",
 
             (_, Workspace::Profiles) => "[a]Add [Enter]Open [s]Sync [Tab]Next [?]",
             (_, Workspace::Downloads) => "[p]Pause [P]All [r]Retry [c]Clear [Tab] [?]",
-            (_, Workspace::Alerts) => "[m]Read [M]All [g]Rules [Tab]Next [?]",
+            (_, Workspace::Alerts) => "[m]Read [M/a]All [g]Rules [Tab]Next [?]",
             (_, Workspace::Gateway) => "[a]Key [m]Mode [t]Test [Tab]Next [?]",
             (_, Workspace::Shield) => "[m]Mode [r]IP [t]Test [x]Tor [T]TestAll [?]",
             (_, _) => "[1-0/Tab]Views [:]Jump [L]Lock [?] [q]",
@@ -317,7 +317,7 @@ fn footer_hints(lang: Lang, ws: Workspace, compact: bool) -> &'static str {
     match (lang, ws) {
         (Lang::Az, Workspace::Profiles) => "[a] Əlavə et  [Enter] Aç  [c] Yoxla  [s] Sinxr  [p] Pauza  [t] Turbo  [/] Axtar  [f] Filtr  [Ctrl+K] Keçid  [?]",
         (Lang::Az, Workspace::Downloads) => "[p] Pauza/Davam  [P] Hamısı  [r] Yenidən  [x] Ləğv  [c] Bitəni Sil  [f] Filtr  [+/-] İşçilər  [Ctrl+K] Keçid  [?]",
-        (Lang::Az, Workspace::Alerts) => "[m] Oxunub  [M] Hamısını Oxu  [u] Oxunmamış  [d] Sil  [C] Təmizlə  [g] Qaydalar  [Ctrl+K] Keçid  [?]",
+        (Lang::Az, Workspace::Alerts) => "[m] Oxunub  [M/a] Hamısını Oxu  [u] Oxunmamış  [d] Sil  [C] Təmizlə  [g] Qaydalar  [Ctrl+K] Keçid  [?]",
         (Lang::Az, Workspace::Trackers) => "[a] İzləyici Əlavə et  [Space] Aktiv/Pauza  [d] Sil  [Ctrl+K] Keçid  [?]",
         (Lang::Az, Workspace::Gateway) => "[a] Açar  [Space] Pauza  [p] Plan  [z] Sıfırla  [m] Rejim  [u] URL  [t] Test  [S/C/P/O/A] Sahələr  [?]",
         (Lang::Az, Workspace::Shield) => "[m] Rejim  [r] Yeni IP  [t] Test  [x] Tor Başlat/Dayandır  [K] Kill-Sw  [b/B] Körpü  [e/E] Tor Mənbə  [A/W/s/G] Marşrut  [a] Proxy  [T] Hamısını Test  [?]",
@@ -328,7 +328,7 @@ fn footer_hints(lang: Lang, ws: Workspace, compact: bool) -> &'static str {
 
         (Lang::Ru, Workspace::Profiles) => "[a] Добавить  [Enter] Открыть  [c] Проверить  [s] Синхр  [p] Пауза  [t] Турбо  [/] Поиск  [f] Фильтр  [?]",
         (Lang::Ru, Workspace::Downloads) => "[p] Пауза/Пуск  [P] Все  [r] Повтор  [x] Отмена  [c] Очистить  [f] Фильтр  [+/-] Потоки  [?]",
-        (Lang::Ru, Workspace::Alerts) => "[m] Прочитано  [M] Все прочит.  [u] Новые  [d] Удалить  [C] Очистить  [g] Правила  [?]",
+        (Lang::Ru, Workspace::Alerts) => "[m] Прочитано  [M/a] Все прочит.  [u] Новые  [d] Удалить  [C] Очистить  [g] Правила  [?]",
         (Lang::Ru, Workspace::Trackers) => "[a] Добавить трекер  [Space] Вкл/Выкл  [d] Удалить  [Ctrl+K] Переход  [?]",
         (Lang::Ru, Workspace::Gateway) => "[a] Ключ  [Space] Пауза  [p] Тариф  [z] Сброс  [m] Режим  [u] URL  [t] Тест  [S/C/P/O/A] Области  [?]",
         (Lang::Ru, Workspace::Shield) => "[m] Режим  [r] Новый IP  [t] Тест  [x] Tor  [K] Kill-Sw  [b/B] Мосты  [e/E] Tor Источ.  [A/W/s/G] Маршр.  [a] Прокси  [T] Тест всех  [?]",
@@ -339,7 +339,7 @@ fn footer_hints(lang: Lang, ws: Workspace, compact: bool) -> &'static str {
 
         (Lang::Tr, Workspace::Profiles) => "[a] Ekle  [Enter] Aç  [c] Kontrol  [s] Eşitle  [p] Duraklat  [t] Turbo  [/] Ara  [f] Filtre  [Ctrl+K] Geçiş  [?]",
         (Lang::Tr, Workspace::Downloads) => "[p] Duraklat/Devam  [P] Tümü  [r] Tekrar  [x] İptal  [c] Temizle  [f] Filtre  [+/-] İşçiler  [?]",
-        (Lang::Tr, Workspace::Alerts) => "[m] Okundu  [M] Tümünü Oku  [u] Okunmamış  [d] Sil  [C] Temizle  [g] Kurallar  [?]",
+        (Lang::Tr, Workspace::Alerts) => "[m] Okundu  [M/a] Tümünü Oku  [u] Okunmamış  [d] Sil  [C] Temizle  [g] Kurallar  [?]",
         (Lang::Tr, Workspace::Trackers) => "[a] Takipçi Ekle  [Space] Aç/Kapat  [d] Sil  [Ctrl+K] Geçiş  [?]",
         (Lang::Tr, Workspace::Gateway) => "[a] Anahtar  [Space] Duraklat  [p] Plan  [z] Sıfırla  [m] Mod  [u] URL  [t] Test  [S/C/P/O/A] Kapsam  [?]",
         (Lang::Tr, Workspace::Shield) => "[m] Mod  [r] Yeni IP  [t] Test  [x] Tor Başlat/Durdur  [K] Kill-Sw  [b/B] Köprü  [e/E] Tor Kaynak  [A/W/s/G] Rota  [a] Proxy  [T] Tümünü Test  [?]",
@@ -350,7 +350,7 @@ fn footer_hints(lang: Lang, ws: Workspace, compact: bool) -> &'static str {
 
         (_, Workspace::Profiles) => "[a] Add  [Enter] Open  [c] Check  [s] Sync  [p] Pause  [t] Turbo  [/] Search  [f] Filter  [Ctrl+K] Jump  [?]",
         (_, Workspace::Downloads) => "[p] Pause/Resume  [P] All  [r] Retry  [x] Cancel  [c] Clear Done  [f] Filter  [+/-] Workers  [Ctrl+K] Jump  [?]",
-        (_, Workspace::Alerts) => "[m] Read  [M] All Read  [u] Unread  [d] Delete  [C] Clear  [g] Rules Tree  [Ctrl+K] Jump  [?]",
+        (_, Workspace::Alerts) => "[m] Read  [M/a] All Read  [u] Unread  [d] Delete  [C] Clear  [g] Rules Tree  [Ctrl+K] Jump  [?]",
         (_, Workspace::Trackers) => "[a] Add Tracker  [Space] Toggle  [d] Delete  [Ctrl+K] Jump  [?]",
         (_, Workspace::Gateway) => "[a] Add Key  [Space] Pause  [p] Plan  [z] Reset  [m] Mode  [u] URL  [t] Test  [S/C/P/O/A] Scopes  [?]",
         (_, Workspace::Shield) => "[m] Mode  [r] New IP  [t] Test  [x] Tor Start/Stop  [K] Kill-Sw  [b/B] Bridges  [e/E] Tor Src  [A/W/s/G] Scope  [a] Proxy  [T] Test All  [?]",

@@ -382,7 +382,11 @@ pub fn detect_changes(old: &Target, new: &ProfileSnapshot) -> Vec<DetectedChange
         });
     }
 
-    if old.followers_count > 0 && new.followers_count > 0 && old.followers_count != new.followers_count {
+    if !is_minimal_fallback
+        && old.followers_count > 0
+        && new.followers_count > 0
+        && old.followers_count != new.followers_count
+    {
         changes.push(DetectedChange {
             event_type: "followers_change".to_string(),
             old_value: old.followers_count.to_string(),
@@ -390,7 +394,11 @@ pub fn detect_changes(old: &Target, new: &ProfileSnapshot) -> Vec<DetectedChange
         });
     }
 
-    if old.following_count > 0 && new.following_count > 0 && old.following_count != new.following_count {
+    if !is_minimal_fallback
+        && old.following_count > 0
+        && new.following_count > 0
+        && old.following_count != new.following_count
+    {
         changes.push(DetectedChange {
             event_type: "following_change".to_string(),
             old_value: old.following_count.to_string(),
@@ -422,6 +430,104 @@ pub fn detect_changes(old: &Target, new: &ProfileSnapshot) -> Vec<DetectedChange
     }
 
     changes
+}
+
+/// Returns the number of consecutive confirming scrapes required when a single-tick
+/// metric jump/drop looks like a CDN cache glitch, rate-limit zeroing, or scrape artifact.
+/// Returns `None` when the delta is normal and can be accepted immediately.
+pub fn required_confirmations_for_metric(metric: &str, old_val: i64, new_val: i64) -> Option<u32> {
+    if old_val <= 0 || new_val == old_val {
+        return None;
+    }
+    let delta = (new_val - old_val).abs();
+    match metric {
+        "followers" => {
+            if new_val <= 0 {
+                return Some(3);
+            }
+            // Catastrophic single-tick drop (>50% on an established account, e.g. 5M -> 5)
+            if old_val >= 100 && new_val * 2 < old_val {
+                return Some(3);
+            }
+            // Large single-tick spike/drop (>=5% or >=150 followers) — guard against CDN cache oscillation (+434 / -447)
+            if old_val >= 100 && ((delta >= 25 && delta * 100 >= old_val * 5) || delta >= 150) {
+                return Some(2);
+            }
+            None
+        }
+        "following" => {
+            if new_val <= 0 && old_val >= 5 {
+                return Some(3);
+            }
+            if old_val >= 10 && new_val * 2 < old_val {
+                return Some(3);
+            }
+            if old_val >= 20 && delta >= 20 {
+                return Some(2);
+            }
+            None
+        }
+        "media" => {
+            if new_val <= 0 && old_val >= 2 {
+                return Some(3);
+            }
+            // Any post count drop requires 2 consecutive scrapes to prevent SSR flicker alerts
+            if old_val >= 2 && new_val < old_val {
+                return Some(2);
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Filters anomalous single-tick metric spikes/drops (such as zeroed followers or CDN oscillation)
+/// until confirmed across consecutive scrapes.
+pub fn stabilize_metric_value(
+    pending_map: &mut std::collections::HashMap<String, (i64, u32)>,
+    key: &str,
+    old_val: i64,
+    new_val: i64,
+    metric: &str,
+) -> (i64, bool) {
+    let Some(required) = required_confirmations_for_metric(metric, old_val, new_val) else {
+        pending_map.remove(key);
+        return (new_val, false);
+    };
+
+    let same_direction = |prev_candidate: i64| -> bool {
+        if new_val == 0 && prev_candidate == 0 {
+            return true;
+        }
+        let dir_matches = (prev_candidate - old_val).signum() == (new_val - old_val).signum();
+        if !dir_matches {
+            return false;
+        }
+        // Within 15% of previous candidate (or within 20 units)
+        let diff = (new_val - prev_candidate).abs();
+        let tol = (prev_candidate.abs() * 15 / 100).max(20);
+        diff <= tol
+    };
+
+    let hits = match pending_map.get(key).copied() {
+        Some((prev_cand, prev_hits)) if same_direction(prev_cand) => prev_hits.saturating_add(1),
+        _ => 1,
+    };
+
+    if hits >= required {
+        pending_map.remove(key);
+        (new_val, false)
+    } else {
+        pending_map.insert(key.to_string(), (new_val, hits));
+        (old_val, true)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PostLiveStatus {
+    Alive,
+    ConfirmedDeleted,
+    Inconclusive,
 }
 
 #[derive(Clone)]
@@ -526,7 +632,7 @@ impl Scheduler {
         let session_path = sess_owned.as_deref();
         let gw_policy = Some(target.api_gateway_policy.as_str());
 
-        let snapshot = match self
+        let mut snapshot = match self
             .worker
             .check_profile(&target.username, session_path, gw_policy)
             .await
@@ -537,6 +643,64 @@ impl Scheduler {
                 return Err(e);
             }
         };
+
+        // Guard against unconfirmed single-tick anomalies (zeroed counts, >50% drops, CDN oscillation +434/-447)
+        if target.last_checked_at.is_some() {
+            static PENDING_METRIC_CONFIRM: std::sync::OnceLock<
+                std::sync::Mutex<std::collections::HashMap<String, (i64, u32)>>,
+            > = std::sync::OnceLock::new();
+            let pending_lock = PENDING_METRIC_CONFIRM
+                .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+            let mut guard = pending_lock.lock().unwrap_or_else(|e| e.into_inner());
+
+            let raw_f = snapshot.followers_count;
+            let (stab_f, held_f) = stabilize_metric_value(
+                &mut guard,
+                &format!("{}:followers", target.id),
+                target.followers_count,
+                raw_f,
+                "followers",
+            );
+            if held_f {
+                info!(
+                    "Metric confirmation guard(@{}) followers: {} -> {} held pending confirmation",
+                    target.username, target.followers_count, raw_f
+                );
+                snapshot.followers_count = stab_f;
+            }
+
+            let raw_fg = snapshot.following_count;
+            let (stab_fg, held_fg) = stabilize_metric_value(
+                &mut guard,
+                &format!("{}:following", target.id),
+                target.following_count,
+                raw_fg,
+                "following",
+            );
+            if held_fg {
+                info!(
+                    "Metric confirmation guard(@{}) following: {} -> {} held pending confirmation",
+                    target.username, target.following_count, raw_fg
+                );
+                snapshot.following_count = stab_fg;
+            }
+
+            let raw_m = snapshot.media_count;
+            let (stab_m, held_m) = stabilize_metric_value(
+                &mut guard,
+                &format!("{}:media", target.id),
+                target.media_count,
+                raw_m,
+                "media",
+            );
+            if held_m {
+                info!(
+                    "Metric confirmation guard(@{}) media_count: {} -> {} held pending confirmation",
+                    target.username, target.media_count, raw_m
+                );
+                snapshot.media_count = stab_m;
+            }
+        }
 
         let changes = detect_changes(target, &snapshot);
         let mut target_updated = target.clone();
@@ -886,6 +1050,82 @@ impl Scheduler {
         None
     }
 
+    async fn verify_post_live_status(&self, shortcode: &str) -> PostLiveStatus {
+        let clean_code = shortcode.trim();
+        if clean_code.is_empty()
+            || !clean_code
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            return PostLiveStatus::Inconclusive;
+        }
+
+        let mut builder = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        if let Some(ref shield) = self.worker.network_shield {
+            match shield.effective_route_uri("instagram_api") {
+                Ok(Some(proxy_uri)) => {
+                    if let Ok(px) = reqwest::Proxy::all(&proxy_uri) {
+                        builder = builder.proxy(px);
+                    } else {
+                        return PostLiveStatus::Inconclusive;
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => return PostLiveStatus::Inconclusive,
+            }
+        }
+        let Ok(client) = builder.build() else {
+            return PostLiveStatus::Inconclusive;
+        };
+
+        // Check public embed endpoint first (works reliably sessionless without login redirect)
+        for url in [
+            format!("https://www.instagram.com/p/{}/embed/captioned/", clean_code),
+            format!("https://www.instagram.com/p/{}/", clean_code),
+        ] {
+            let Ok(resp) = client
+                .get(&url)
+                .header("Accept", "text/html,application/xhtml+xml")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .send()
+                .await
+            else {
+                continue;
+            };
+            let status = resp.status().as_u16();
+            if status == 404 || status == 410 {
+                return PostLiveStatus::ConfirmedDeleted;
+            }
+            if status == 429 || (300..400).contains(&status) {
+                continue;
+            }
+            if status == 200 {
+                let body = resp.text().await.unwrap_or_default();
+                let low = body.to_ascii_lowercase();
+                if low.contains("sorry, this page isn't available")
+                    || low.contains("sorry, this page isn&#039;t available")
+                    || low.contains("page not found")
+                    || low.contains("media may have been removed")
+                    || low.contains("the link you followed may be broken")
+                {
+                    return PostLiveStatus::ConfirmedDeleted;
+                }
+                if body.contains(clean_code)
+                    || low.contains("shortcode_media")
+                    || low.contains("embedmedia")
+                    || low.contains("og:image")
+                {
+                    return PostLiveStatus::Alive;
+                }
+            }
+        }
+        PostLiveStatus::Inconclusive
+    }
+
     pub fn resolve_pool_policy(&self, target_id: &str) -> crate::pool::PoolPolicy {
         let get_bool = |k: &str, def: bool| -> bool {
             self.db
@@ -997,7 +1237,13 @@ impl Scheduler {
                 return Vec::new();
             }
             let min_complete = ((reported_total as f64) * 0.85).ceil() as usize;
-            let complete = !guard_enabled || reported_total <= 50 || fresh.len() >= min_complete;
+            let complete = if !guard_enabled {
+                true
+            } else if reported_total <= 0 {
+                old_users.len() <= 20
+            } else {
+                reported_total <= 50 || fresh.len() >= min_complete
+            };
             if !complete {
                 return Vec::new();
             }
@@ -1133,7 +1379,8 @@ impl Scheduler {
             }
         }
 
-        // Exact Vanished Post Detection (when blitz fetched full active post/reel list)
+        // Exact Vanished Post Detection (ONLY on verified full authoritative post snapshots,
+        // with mass-vanish guard, multi-scan strike confirmation, and direct URL existence check!)
         let discovered_post_ids: std::collections::HashSet<String> = blitz
             .items
             .iter()
@@ -1144,6 +1391,7 @@ impl Scheduler {
             .profile
             .as_ref()
             .map(|p| p.media_count)
+            .filter(|&c| c > 0)
             .unwrap_or_else(|| {
                 self.db
                     .get_target(target_id)
@@ -1152,28 +1400,104 @@ impl Scheduler {
                     .map(|t| t.media_count)
                     .unwrap_or(0)
             });
-        let has_complete_post_snapshot = !discovered_post_ids.is_empty()
-            && (max_posts_limit == 0
-                || reported_media_count == 0
-                || (discovered_post_ids.len() as i64) >= reported_media_count);
+
+        static POST_VANISH_STRIKES: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashMap<String, u32>>,
+        > = std::sync::OnceLock::new();
+        let strikes_lock = POST_VANISH_STRIKES
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+        // Any post seen live immediately clears any prior vanish strike
+        {
+            let mut st = strikes_lock.lock().unwrap_or_else(|e| e.into_inner());
+            for seen_id in &discovered_post_ids {
+                st.remove(seen_id);
+            }
+        }
+
+        let has_complete_post_snapshot = blitz.posts_authoritative
+            && !discovered_post_ids.is_empty()
+            && reported_media_count > 0
+            && (max_posts_limit == 0 || reported_media_count <= max_posts_limit)
+            && (discovered_post_ids.len() as i64) >= reported_media_count;
+
         if has_complete_post_snapshot {
-            let notif_lang = self
-                .db
-                .get_setting("notification_language")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "en".to_string());
-            for old_item in &existing_media {
-                if (old_item.media_type == "post" || old_item.media_type == "reel")
-                    && !old_item.is_vanished
-                    && !discovered_post_ids.contains(&old_item.id)
-                {
-                    let _ = self.db.mark_media_vanished(&old_item.id);
+            let active_existing_posts: Vec<&ArchivedMedia> = existing_media
+                .iter()
+                .filter(|m| (m.media_type == "post" || m.media_type == "reel") && !m.is_vanished)
+                .collect();
+            let missing_posts: Vec<&ArchivedMedia> = active_existing_posts
+                .iter()
+                .copied()
+                .filter(|old_item| !discovered_post_ids.contains(&old_item.id))
+                .collect();
+
+            // Mass-vanish sanity guard: never wipe >=30% (>3 posts) on a single scrape hiccup
+            let looks_like_truncation = missing_posts.len() > 3
+                && missing_posts.len() * 100 >= active_existing_posts.len().max(1) * 30
+                && reported_media_count >= active_existing_posts.len() as i64;
+
+            if looks_like_truncation {
+                info!(
+                    "Suppressed suspicious bulk post_vanished for @{} (missing={}, active={}, reported={})",
+                    username,
+                    missing_posts.len(),
+                    active_existing_posts.len(),
+                    reported_media_count
+                );
+            } else if !missing_posts.is_empty() {
+                let notif_lang = self
+                    .db
+                    .get_setting("notification_language")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| "en".to_string());
+                let media_count_actually_dropped = reported_media_count < active_existing_posts.len() as i64;
+
+                for old_item in missing_posts {
+                    let strikes = {
+                        let mut st = strikes_lock.lock().unwrap_or_else(|e| e.into_inner());
+                        let entry = st.entry(old_item.id.clone()).or_insert(0);
+                        *entry += 1;
+                        *entry
+                    };
+                    // Require at least 2 consecutive authoritative complete scans before verifying
+                    if strikes < 2 {
+                        continue;
+                    }
+
                     let shortcode = old_item
                         .id
                         .strip_prefix("post_")
                         .or_else(|| old_item.id.strip_prefix("reel_"))
                         .unwrap_or(&old_item.id);
+
+                    match self.verify_post_live_status(shortcode).await {
+                        PostLiveStatus::Alive => {
+                            let mut st = strikes_lock.lock().unwrap_or_else(|e| e.into_inner());
+                            st.remove(&old_item.id);
+                            info!(
+                                "Post /p/{} for @{} verified ALIVE — suppressed false post_vanished",
+                                shortcode, username
+                            );
+                            continue;
+                        }
+                        PostLiveStatus::Inconclusive => {
+                            // If direct check was inconclusive (rate-limit/login-wall), require 3 consecutive
+                            // complete scans AND an actual reported media_count drop before alerting.
+                            if strikes < 3 || !media_count_actually_dropped {
+                                continue;
+                            }
+                        }
+                        PostLiveStatus::ConfirmedDeleted => {}
+                    }
+
+                    {
+                        let mut st = strikes_lock.lock().unwrap_or_else(|e| e.into_inner());
+                        st.remove(&old_item.id);
+                    }
+
+                    let _ = self.db.mark_media_vanished(&old_item.id);
                     let caption_snippet: String = old_item
                         .caption
                         .as_deref()

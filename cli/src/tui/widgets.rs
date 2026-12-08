@@ -238,7 +238,12 @@ pub fn render_modal(
 
             let body_lines: Vec<Line> = lines
                 .iter()
-                .map(|l| Line::from(Span::styled(l.clone(), Style::default().fg(palette.text_primary))))
+                .map(|l| {
+                    Line::from(Span::styled(
+                        crate::output::table::sanitize_tui_text(l),
+                        Style::default().fg(palette.text_primary),
+                    ))
+                })
                 .collect();
             let v = ratatui::layout::Layout::default()
                 .direction(ratatui::layout::Direction::Vertical)

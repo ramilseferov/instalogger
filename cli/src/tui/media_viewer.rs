@@ -587,7 +587,7 @@ fn render_meta_pane(f: &mut Frame, area: Rect, palette: &Palette, state: &MediaV
         meta_lines.push(Line::from(""));
         meta_lines.push(Line::from(Span::styled("Caption:", palette.style_accent())));
         meta_lines.push(Line::from(Span::styled(
-            state.caption.trim().to_string(),
+            crate::output::table::sanitize_tui_text(state.caption.trim()),
             Style::default().fg(palette.text_primary),
         )));
     }
