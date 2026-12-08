@@ -478,4 +478,46 @@ mod tests {
         assert!(!cut.contains('\u{1F3FF}'));
         assert!(unicode_width::UnicodeWidthStr::width(cut.as_str()) <= 6);
     }
+
+    #[test]
+    fn segmented_bar_spans_excludes_zero_segments_and_fills_full_width() {
+        let caps = theme::TerminalCaps {
+            color: theme::ColorTier::Truecolor,
+            unicode: true,
+            is_tty: true,
+            polarity: config::ThemePolarity::Dark,
+        };
+        let p = caps.palette();
+        let segs = [
+            (15_000_000u64, p.accent),
+            (5_000_000u64, p.success),
+            (0u64, p.warning),
+            (80_000_000u64, p.danger),
+        ];
+        let spans = tui::widgets::segmented_bar_spans(&p, &segs, 100_000_000, 80);
+        let total_cells: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+        assert_eq!(total_cells, 80);
+        assert!(spans.iter().all(|s| !s.content.contains('░')));
+        assert!(spans.iter().all(|s| s.style.fg != Some(p.warning)));
+    }
+
+    #[test]
+    fn braille_chart_scopes_followers_and_following_separately() {
+        let rendered = output::render_braille_chart(
+            &[5_159_350, 5_159_352, 5_159_348],
+            &[553, 569, 569],
+            &[
+                "2026-12-08T23:00:00Z".into(),
+                "2026-12-08T23:04:00Z".into(),
+                "2026-12-08T23:06:00Z".into(),
+            ],
+            40,
+            6,
+            true,
+        );
+        assert!(rendered.contains("Followers"));
+        assert!(rendered.contains("Following"));
+        assert!(rendered.contains("5159350"));
+        assert!(rendered.contains("569"));
+    }
 }

@@ -92,6 +92,10 @@ pub fn create_router_with_shield(
         .route("/targets/{id}/media", get(media::list_media))
         .route("/targets/{id}/media/{media_id}", axum::routing::delete(targets::delete_target_media_item))
         .route("/targets/{id}/media/{media_id}/assets", get(targets::get_media_assets))
+        .route(
+            "/targets/{id}/media/{media_id}/assets/{position}/file",
+            get(targets::serve_media_asset_file),
+        )
         .route("/targets/{id}/comments", get(comments::list_target_comments))
         .route("/targets/{id}/posts/{shortcode}/comments", get(comments::list_post_comments))
         .route("/targets/{id}/posts/{shortcode}/comments/sync", post(comments::sync_post_comments))

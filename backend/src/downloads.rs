@@ -127,17 +127,25 @@ impl DownloadManager {
     pub fn enqueue_batch(&self, target_id: &str, username: &str, batch: &[BlitzItem]) {
         let now = Utc::now().to_rfc3339();
         let mut added_count = 0usize;
+        let safe_tid = crate::vault::sanitize_id(target_id);
         if let Ok(mut list) = self.items.lock() {
             for item in batch {
-                let rel = item.relative_file_path.clone().unwrap_or_else(|| {
-                    format!(
-                        "archives/{}/{}s/{}.{}",
-                        target_id,
-                        item.media_type,
-                        item.shortcode,
-                        if item.media_type == "reel" { "mp4" } else { "jpg" }
-                    )
-                });
+                let default_ext = if item.media_type == "reel" { "mp4" } else { "jpg" };
+                let rel = item
+                    .relative_file_path
+                    .as_deref()
+                    .and_then(|raw| {
+                        let trimmed = raw.trim().trim_start_matches('/');
+                        let rest = trimmed.strip_prefix("archives/")?;
+                        let (_, tail) = rest.split_once('/')?;
+                        (!tail.is_empty()).then(|| format!("archives/{}/{}", safe_tid, tail))
+                    })
+                    .unwrap_or_else(|| {
+                        format!(
+                            "archives/{}/{}s/{}.{}",
+                            safe_tid, item.media_type, item.shortcode, default_ext
+                        )
+                    });
                 if let Some(existing) = list.iter_mut().find(|d| d.id == item.id) {
                     if matches!(existing.status.as_str(), "failed" | "cancelled") {
                         existing.status = "queued".to_string();
@@ -481,6 +489,7 @@ impl DownloadManager {
                             &actual_path,
                             outcome.file_size,
                         );
+                        mgr.hydrate_carousel_assets(&item, &actual_path, outcome.file_size).await;
                         if let Some(ref prov) = outcome.provider {
                             if prov != "cached" {
                                 let _ = mgr.db.record_provider_result(prov, true, None);
@@ -540,6 +549,105 @@ impl DownloadManager {
             if let Ok(mut handles) = self.active_handles.lock() {
                 handles.insert(item_id, task.abort_handle());
             }
+        }
+    }
+
+    async fn hydrate_carousel_assets(
+        &self,
+        item: &DownloadItem,
+        primary_rel_path: &str,
+        primary_size: i64,
+    ) {
+        let Ok(mut assets) = self.db.list_media_assets(&item.id) else {
+            return;
+        };
+        if assets.len() <= 1 {
+            return;
+        }
+
+        let mut builder = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .no_proxy()
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        if let Some(ref shield) = self.worker.network_shield {
+            match shield.effective_route_uri("media_downloads") {
+                Ok(Some(proxy_uri)) => {
+                    if let Ok(px) = reqwest::Proxy::all(&proxy_uri) {
+                        builder = builder.proxy(px);
+                    } else {
+                        return;
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => return,
+            }
+        }
+        let Ok(client) = builder.build() else {
+            return;
+        };
+
+        let safe_tid = crate::vault::sanitize_id(&item.target_id);
+        let posts_dir = crate::vault::target_dir(&item.target_id).join("posts");
+        crate::vault::ensure_private_dir(&posts_dir);
+
+        let mut updated = Vec::new();
+        for asset in &mut assets {
+            if !asset.relative_file_path.is_empty() && asset.file_size_bytes > 0 {
+                if let Some(existing) = crate::vault::resolve_archive_path(&asset.relative_file_path) {
+                    if existing.is_file() {
+                        continue;
+                    }
+                }
+            }
+
+            if asset.position == 0 && !primary_rel_path.is_empty() && primary_size > 0 {
+                if let Some(primary_fs) = crate::vault::resolve_archive_path(primary_rel_path) {
+                    if primary_fs.is_file() {
+                        asset.relative_file_path = primary_rel_path.to_string();
+                        asset.file_size_bytes = primary_size;
+                        updated.push(asset.clone());
+                        continue;
+                    }
+                }
+            }
+
+            let url = asset.cdn_url.trim();
+            if !url.starts_with("https://") && !url.starts_with("http://") {
+                continue;
+            }
+            let ext = if asset.media_type.eq_ignore_ascii_case("video") {
+                "mp4"
+            } else {
+                "jpg"
+            };
+            let fname = format!("{}_slide_{}.{}", item.shortcode, asset.position, ext);
+            let dest = posts_dir.join(&fname);
+            let rel = format!("archives/{}/posts/{}", safe_tid, fname);
+
+            if let Ok(meta) = std::fs::metadata(&dest) {
+                if meta.len() > 128 {
+                    asset.relative_file_path = rel;
+                    asset.file_size_bytes = meta.len() as i64;
+                    updated.push(asset.clone());
+                    continue;
+                }
+            }
+
+            if let Ok(resp) = client.get(url).send().await {
+                if resp.status().is_success() {
+                    if let Ok(bytes) = resp.bytes().await {
+                        if bytes.len() > 128 && std::fs::write(&dest, &bytes).is_ok() {
+                            asset.relative_file_path = rel;
+                            asset.file_size_bytes = bytes.len() as i64;
+                            updated.push(asset.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        if !updated.is_empty() {
+            let _ = self.db.upsert_media_assets(&updated);
         }
     }
 }

@@ -154,8 +154,18 @@ fn render_lock_screen(f: &mut Frame, area: Rect, app: &App) {
     let dot = if app.palette.unicode { "● " } else { "* " };
     let masked = if app.pin_buffer.is_empty() {
         "_ _ _ _".to_string()
+    } else if app.pin_visible {
+        format!(
+            "{}  ({})",
+            app.pin_buffer
+                .chars()
+                .map(|c| c.to_string())
+                .collect::<Vec<_>>()
+                .join(" "),
+            app.pin_buffer.len()
+        )
     } else {
-        dot.repeat(app.pin_buffer.len())
+        format!("{} ({})", dot.repeat(app.pin_buffer.len()).trim_end(), app.pin_buffer.len())
     };
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
@@ -167,7 +177,12 @@ fn render_lock_screen(f: &mut Frame, area: Rect, app: &App) {
                 .add_modifier(Modifier::BOLD),
         ),
     ]));
-    if let Some(ref err) = app.lock_error {
+    if app.pin_submitting {
+        lines.push(Line::from(Span::styled(
+            "Verifying PIN...",
+            Style::default().fg(app.palette.accent),
+        )));
+    } else if let Some(ref err) = app.lock_error {
         lines.push(Line::from(Span::styled(
             err.clone(),
             Style::default().fg(app.palette.danger),
@@ -175,7 +190,7 @@ fn render_lock_screen(f: &mut Frame, area: Rect, app: &App) {
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        tr(app.lang, Key::LockFooterHint),
+        format!("{}   [v] Show/Hide   [Ctrl+U] Clear", tr(app.lang, Key::LockFooterHint)),
         app.palette.style_muted(),
     )));
 

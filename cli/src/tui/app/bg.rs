@@ -349,6 +349,11 @@ impl App {
                             st.preview_loading = false;
                             st.resolved_local_path = local_path;
                             if let Some(raw) = bytes {
+                                if let Some(slide) = st.slides.get_mut(slide_idx) {
+                                    if slide.file_size_bytes == 0 {
+                                        slide.file_size_bytes = raw.len() as u64;
+                                    }
+                                }
                                 match media_viewer::render_image_preview(&raw, 44, 20, unicode, truecolor) {
                                     Ok((lines, dims)) => {
                                         st.preview_lines = lines;
@@ -440,15 +445,20 @@ impl App {
                 self.auth.enabled = resp.enabled;
                 self.auth.timeout_minutes = resp.timeout_minutes;
                 self.pin_buffer.clear();
+                self.pin_submitting = false;
+                self.pin_visible = false;
                 self.lock_error = None;
                 self.screen = Screen::Main;
                 self.last_activity = Instant::now();
                 self.refresh_all();
                 self.toast(ToastKind::Ok, "Unlocked");
             }
-            BgResult::AuthFailed(msg) => {
-                self.pin_buffer.clear();
-                self.lock_error = Some(msg);
+            BgResult::AuthFailed { message, clear_buffer } => {
+                self.pin_submitting = false;
+                if clear_buffer {
+                    self.pin_buffer.clear();
+                }
+                self.lock_error = Some(message);
             }
             BgResult::DaemonStarted(res) => {
                 self.starting_daemon = false;

@@ -252,6 +252,23 @@ impl ApiClient {
             .map_err(|e| ApiError::Transport(e.to_string()))
     }
 
+    pub async fn download_media_asset_bytes(
+        &self,
+        target_id: &str,
+        media_id: &str,
+        position: usize,
+    ) -> Result<Vec<u8>, ApiError> {
+        let path = format!(
+            "/api/targets/{}/media/{}/assets/{}/file",
+            target_id, media_id, position
+        );
+        let resp = self.send_raw(Method::GET, &path, None, &[]).await?;
+        resp.bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|e| ApiError::Transport(e.to_string()))
+    }
+
     pub async fn get_relationships(&self, id: &str) -> Result<RelationshipsResponse, ApiError> {
         self.req_json(
             Method::GET,

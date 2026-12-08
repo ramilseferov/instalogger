@@ -625,7 +625,10 @@ def _curl_http2_request(
         ]
         if method.upper() == "POST":
             cmd.extend(["-X", "POST"])
-        for k, v in (headers or {}).items():
+        req_headers = dict(headers or {})
+        if cookies and cookies.get("csrftoken") and "X-CSRFToken" not in req_headers:
+            req_headers["X-CSRFToken"] = str(cookies["csrftoken"])
+        for k, v in req_headers.items():
             if v is not None:
                 cmd.extend(["-H", f"{k}: {v}"])
         if cookies:
@@ -896,6 +899,17 @@ def _walk_and_collect_comments(
             )
 
 
+def _is_graphql_rate_limited(status_code: int, body_text: str) -> bool:
+    if status_code == 429:
+        return True
+    low = (body_text or "").lower()
+    if '"code":1675004' in low or '"code": 1675004' in low or "rate limit exceeded" in low:
+        return True
+    if status_code == 401 and ("please wait a few minutes" in low or '"require_login":true' in low):
+        return True
+    return False
+
+
 def _run_polaris_graphql_tier(
     session: Any,
     *,
@@ -910,7 +924,16 @@ def _run_polaris_graphql_tier(
     diagnostics: List[str],
     label: str = "T2_gql_post",
 ) -> Tuple[bool, bool]:
-    """Run RelayModern Polaris GraphQL POST against harvested + known doc_ids. Returns (found_any, rate_limited)."""
+    try:
+        from doc_id_registry import get_doc_ids
+    except ImportError:
+        from engine.doc_id_registry import get_doc_ids  # type: ignore
+
+    root_vars = {
+        "shortcode": clean_code,
+        "__relay_internal__pv__PolarisFeedShareMenurelayprovider": False,
+        "__relay_internal__pv__PolarisIsLoggedInrelayprovider": bool(has_session),
+    }
     shortcode_vars = {
         "shortcode": clean_code,
         "fetch_tagged_user_count": None,
@@ -918,25 +941,18 @@ def _run_polaris_graphql_tier(
         "hoisted_reply_id": None,
     }
     doc_candidates: List[Tuple[str, str, Dict[str, Any]]] = []
-    for dyn_id in extra_doc_ids:
-        doc_candidates.append((dyn_id, "PolarisPostActionLoadPostQueryQuery", shortcode_vars))
-        if media_id:
-            doc_candidates.append(
-                (dyn_id, "PolarisPostCommentsQuery", {"media_id": media_id, "first": min(50, max_comments), "sort_order": "popular"})
-            )
-    doc_candidates.extend([
-        ("8845758582119845", "PolarisPostActionLoadPostQueryQuery", shortcode_vars),
-        ("10015901848480474", "PolarisPostActionLoadPostQueryQuery", shortcode_vars),
-        ("9496392173716084", "PolarisPostRootQuery", shortcode_vars),
-        ("24852649951017035", "PolarisPostActionLoadPostQueryQuery", shortcode_vars),
-    ])
+    for doc_id in get_doc_ids("post_root", extra_doc_ids):
+        if doc_id == "29317772057850588":
+            doc_candidates.append((doc_id, "PolarisPostRootQuery", root_vars))
+        elif doc_id == "30469030499366397":
+            doc_candidates.append((doc_id, "PolarisPostActionLoadPostQueryShortcodeQuery", shortcode_vars))
+        else:
+            doc_candidates.append((doc_id, "PolarisPostActionLoadPostQueryQuery", shortcode_vars))
     if media_id:
-        doc_candidates.append(
-            ("7666785636679494", "PolarisPostCommentsQuery", {"media_id": media_id, "first": min(50, max_comments), "sort_order": "popular"})
-        )
-        doc_candidates.append(
-            ("7845112025596672", "PolarisPostCommentsQuery", {"media_id": media_id, "first": min(50, max_comments)})
-        )
+        for doc_id in get_doc_ids("post_comments", extra_doc_ids):
+            doc_candidates.append(
+                (doc_id, "PolarisPostCommentsQuery", {"media_id": media_id, "first": min(50, max_comments), "sort_order": "popular"})
+            )
 
     tried = set()
     rate_limited = False
@@ -959,6 +975,8 @@ def _run_polaris_graphql_tier(
                 "Sec-Ch-Ua-Mobile": "?0",
                 "Sec-Ch-Ua-Platform": '"Windows"',
             })
+            if session_cookies_dict.get("csrftoken"):
+                post_headers["X-CSRFToken"] = session_cookies_dict["csrftoken"]
             form_data = {
                 "av": "0",
                 "__d": "www",
@@ -973,9 +991,8 @@ def _run_polaris_graphql_tier(
             }
             status_code = 0
             raw_text = ""
-            # Prefer native curl HTTP/2 for anonymous requests (bypasses JA3 TLS blocks)
             if not has_session:
-                status_code, raw_text, _ = _curl_http2_request(
+                status_code, raw_text, new_cookies = _curl_http2_request(
                     "https://www.instagram.com/graphql/query",
                     method="POST",
                     headers=post_headers,
@@ -983,6 +1000,8 @@ def _run_polaris_graphql_tier(
                     cookies=session_cookies_dict,
                     timeout=15,
                 )
+                if new_cookies:
+                    session_cookies_dict.update(new_cookies)
             if status_code == 0 or (status_code != 200 and has_session):
                 resp = session.post(
                     "https://www.instagram.com/graphql/query",
@@ -992,16 +1011,24 @@ def _run_polaris_graphql_tier(
                 )
                 status_code = resp.status_code
                 raw_text = resp.text or ""
-            if status_code == 429:
-                rate_limited = True
-                diagnostics.append(f"{label}({doc_id}):429")
-                emit_engine_log("W", "CommentsPy", f"{clean_code} {label}({doc_id}) HTTP 429")
-                break
             body_text = re.sub(r"^\s*for\s*\(\s*;\s*;\s*\)\s*;\s*", "", raw_text).lstrip()
+            if _is_graphql_rate_limited(status_code, body_text):
+                rate_limited = True
+                diagnostics.append(f"{label}({doc_id}):rate_limited_{status_code}")
+                try:
+                    from net_transport import emit_rate_limit_signal
+                except ImportError:
+                    from engine.net_transport import emit_rate_limit_signal  # type: ignore
+                emit_rate_limit_signal(f"comments_gql:http_{status_code}")
+                break
             if status_code == 200 and body_text.startswith("{"):
+                parsed_json = json.loads(body_text)
+                if isinstance(parsed_json, dict) and parsed_json.get("error"):
+                    diagnostics.append(f"{label}({doc_id}):err_{parsed_json.get('error')}")
+                    continue
                 before = len(records)
                 _walk_and_collect_comments(
-                    json.loads(body_text),
+                    parsed_json,
                     shortcode=clean_code,
                     media_id=media_id,
                     records=records,
@@ -1260,14 +1287,29 @@ def extract_comments_with_meta(
             if min_id:
                 url += f"&min_id={requests.utils.quote(min_id, safe='')}"
             try:
-                resp = session.get(url, timeout=15)
-                t1_last_code = resp.status_code
-                if resp.status_code == 429:
+                if not has_session:
+                    c_dict = {k: str(v) for k, v in session.cookies.items() if v}
+                    st_code, raw_txt, new_ck = _curl_http2_request(
+                        url,
+                        method="GET",
+                        headers=dict(session.headers),
+                        cookies=c_dict,
+                        timeout=15,
+                    )
+                    for ck, cv in new_ck.items():
+                        if cv:
+                            session.cookies.set(ck, str(cv), domain=".instagram.com")
+                else:
+                    resp = session.get(url, timeout=15)
+                    st_code = resp.status_code
+                    raw_txt = resp.text or ""
+                t1_last_code = st_code
+                if _is_graphql_rate_limited(st_code, raw_txt):
                     saw_rate_limit = True
                     break
-                if resp.status_code != 200 or not resp.text.lstrip().startswith("{"):
+                if st_code != 200 or not raw_txt.lstrip().startswith("{"):
                     break
-                payload = resp.json()
+                payload = json.loads(raw_txt)
                 comments_arr = payload.get("comments") or []
                 if not comments_arr:
                     saw_explicit_end = True
@@ -1369,12 +1411,12 @@ def extract_comments_with_meta(
     ]
     t3_last_code = 0
     for qhash in gql_hashes:
-        if records:
+        if records or saw_rate_limit:
             break
         after_cursor: Optional[str] = None
         parent_ids_for_replies: List[str] = []
         for _ in range(6):
-            if len(records) >= max_comments:
+            if len(records) >= max_comments or saw_rate_limit:
                 break
             var_dict: Dict[str, Any] = {"shortcode": clean_code, "first": min(50, max_comments)}
             if after_cursor:
@@ -1384,14 +1426,29 @@ def extract_comments_with_meta(
                 f"&variables={requests.utils.quote(json.dumps(var_dict, separators=(',', ':')), safe='')}"
             )
             try:
-                resp = session.get(gql_url, timeout=15)
-                t3_last_code = resp.status_code
-                if resp.status_code == 429:
+                if not has_session:
+                    c_dict = {k: str(v) for k, v in session.cookies.items() if v}
+                    st_code, raw_txt, new_ck = _curl_http2_request(
+                        gql_url,
+                        method="GET",
+                        headers=dict(session.headers),
+                        cookies=c_dict,
+                        timeout=15,
+                    )
+                    for ck, cv in new_ck.items():
+                        if cv:
+                            session.cookies.set(ck, str(cv), domain=".instagram.com")
+                else:
+                    resp = session.get(gql_url, timeout=15)
+                    st_code = resp.status_code
+                    raw_txt = resp.text or ""
+                t3_last_code = st_code
+                if _is_graphql_rate_limited(st_code, raw_txt):
                     saw_rate_limit = True
                     break
-                if resp.status_code != 200 or not resp.text.lstrip().startswith("{"):
+                if st_code != 200 or not raw_txt.lstrip().startswith("{"):
                     break
-                data = resp.json()
+                data = json.loads(raw_txt)
                 sm = (data.get("data") or {}).get("shortcode_media") or {}
                 conn = sm.get("edge_media_to_parent_comment") or sm.get("edge_media_to_comment") or {}
                 edges = conn.get("edges") or []
@@ -1681,8 +1738,12 @@ def extract_comments_with_meta(
                 source = "desktop_ssr"
                 diagnostics.append(f"T5_ssr:ok({len(records)})")
             else:
-                diagnostics.append(f"T5_ssr:200_empty(len={len(html)})")
-                if fresh_lsd and (fresh_lsd != lsd_token or fresh_docs):
+                if "PolarisErrorRoot" in html or "httpErrorPage" in html:
+                    saw_rate_limit = True
+                    diagnostics.append("T5_ssr:ip_guest_gate")
+                else:
+                    diagnostics.append(f"T5_ssr:200_empty(len={len(html)})")
+                if not saw_rate_limit and fresh_lsd and (fresh_lsd != lsd_token or fresh_docs):
                     ok_retry, rl_retry = _run_polaris_graphql_tier(
                         session,
                         clean_code=clean_code,

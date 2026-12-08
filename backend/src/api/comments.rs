@@ -449,6 +449,7 @@ pub async fn archive_all_target_comments(
             "CommentsBatch",
             &format!("Starting batch comment archive for @{} ({} posts, limit={})", tuser, total_posts, limit_per_post),
         );
+        let mut consecutive_blocks = 0u32;
         for sc in shortcodes {
             if cancel_flag.load(Ordering::Relaxed) {
                 if let Ok(mut map) = batch_jobs().lock() {
@@ -468,8 +469,17 @@ pub async fn archive_all_target_comments(
                     entry.status.updated_at = Utc::now().to_rfc3339();
                 }
             }
+            let mut hit_block = false;
             match run_single_post_comment_sync(&state_bg, &target_bg, &sc, limit_per_post).await {
                 Ok((stored, _, _, err_opt, _, _)) => {
+                    if stored.is_empty() {
+                        if let Some(ref em) = err_opt {
+                            let low = em.to_ascii_lowercase();
+                            if low.contains("rate limit") || low.contains("blocked anonymous") || low.contains("ip_guest_gate") {
+                                hit_block = true;
+                            }
+                        }
+                    }
                     if let Ok(mut map) = batch_jobs().lock() {
                         if let Some(entry) = map.get_mut(&tid) {
                             entry.status.processed_posts += 1;
@@ -485,6 +495,7 @@ pub async fn archive_all_target_comments(
                     }
                 }
                 Err(e) => {
+                    hit_block = true;
                     if let Ok(mut map) = batch_jobs().lock() {
                         if let Some(entry) = map.get_mut(&tid) {
                             entry.status.processed_posts += 1;
@@ -495,7 +506,21 @@ pub async fn archive_all_target_comments(
                     }
                 }
             }
-            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            if hit_block {
+                consecutive_blocks += 1;
+                if consecutive_blocks >= 2 {
+                    crate::api::dev_logs::push_dev_log(
+                        "W",
+                        "CommentsBatch",
+                        &format!("Stopped batch comment archive for @{} after repeated Instagram guest/rate-limit blocks", tuser),
+                    );
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            } else {
+                consecutive_blocks = 0;
+                tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+            }
         }
         if let Ok(mut map) = batch_jobs().lock() {
             if let Some(entry) = map.get_mut(&tid) {

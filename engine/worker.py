@@ -586,7 +586,7 @@ def _hydrate_one_item(
     media_type = item.get("media_type") or "post"
     item_id = item.get("id") or f"{media_type}_{shortcode}"
     rel_path = item.get("relative_file_path", "")
-    sub_rel = rel_path.replace(f"archives/{target_id}/", "").lstrip("/\\")
+    sub_rel = re.sub(r"^/?archives/[^/]+/", "", rel_path).lstrip("/\\")
     base_out = Path(output_dir).resolve()
     dest_path = (base_out / sub_rel).resolve()
     try:

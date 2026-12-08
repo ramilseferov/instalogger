@@ -8,71 +8,113 @@ pub fn render_braille_chart(
     height: usize,
     unicode: bool,
 ) -> String {
-    if followers.is_empty() {
+    if followers.is_empty() && following.is_empty() {
         return "  (no data)\n".to_string();
     }
+    let has_following = following.iter().any(|&v| v > 0);
+    let mut out = String::new();
+    if !followers.is_empty() {
+        out.push_str(&render_single_series(
+            "Followers",
+            followers,
+            timestamps,
+            width,
+            height,
+            unicode,
+            '*',
+        ));
+    }
+    if has_following {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&render_single_series(
+            "Following",
+            following,
+            timestamps,
+            width,
+            height.min(7),
+            unicode,
+            '+',
+        ));
+    }
+    out
+}
+
+fn render_single_series(
+    title: &str,
+    series: &[i64],
+    timestamps: &[String],
+    width: usize,
+    height: usize,
+    unicode: bool,
+    ascii_marker: char,
+) -> String {
     let cols = width.clamp(20, 72);
     let rows = height.clamp(5, 14);
 
     let (mut min_v, mut max_v) = (i64::MAX, i64::MIN);
-    for &v in followers.iter().chain(following.iter()) {
+    for &v in series {
         min_v = min_v.min(v);
         max_v = max_v.max(v);
     }
     if min_v == i64::MAX {
         return "  (no data)\n".to_string();
     }
-    let pad = ((max_v - min_v) as f64 * 0.1).ceil().max(1.0) as i64;
+    let raw_span = max_v - min_v;
+    let pad = ((raw_span as f64) * 0.12).ceil().max(1.0) as i64;
     let lo = (min_v - pad).max(0);
-    let hi = (max_v + pad).max(lo + 1);
+    let hi = (max_v + pad).max(lo + 2);
     let mid = (lo + hi) / 2;
     let span = (hi - lo).max(1) as f64;
 
-    let mut out = String::new();
-    let lbl_hi = format_count(hi);
-    let lbl_mid = format_count(mid);
-    let lbl_lo = format_count(lo);
+    let fmt_val = |v: i64| -> String {
+        if raw_span < 50_000 {
+            v.to_string()
+        } else {
+            format_count(v)
+        }
+    };
+
+    let lbl_hi = fmt_val(hi);
+    let lbl_mid = fmt_val(mid);
+    let lbl_lo = fmt_val(lo);
     let lbl_w = lbl_hi.len().max(lbl_mid.len()).max(lbl_lo.len()).max(5);
+
+    let first = series[0];
+    let last = series[series.len() - 1];
+    let delta = last - first;
+    let sign = if delta > 0 { "+" } else { "" };
+    let mut out = format!("  {} ({} -> {}, {}{})\n", title, fmt_val(first), fmt_val(last), sign, delta);
 
     if unicode {
         let px_w = cols * 2;
         let px_h = rows * 4;
         let mut grid = vec![0u8; cols * rows];
-
-        let mut plot_series = |series: &[i64]| {
-            let n = series.len();
-            if n == 0 {
-                return;
+        let n = series.len();
+        let mut prev: Option<(usize, usize)> = None;
+        for (i, &val) in series.iter().enumerate() {
+            let x = if n == 1 {
+                px_w / 2
+            } else {
+                ((i as f64 / (n - 1) as f64) * (px_w - 1) as f64).round() as usize
             }
-            let mut prev: Option<(usize, usize)> = None;
-            for (i, &val) in series.iter().enumerate() {
-                let x = if n == 1 {
-                    px_w / 2
-                } else {
-                    ((i as f64 / (n - 1) as f64) * (px_w - 1) as f64).round() as usize
-                }
-                .min(px_w - 1);
-                let norm = ((val - lo) as f64 / span).clamp(0.0, 1.0);
-                let y = (((1.0 - norm) * (px_h - 1) as f64).round() as usize).min(px_h - 1);
+            .min(px_w - 1);
+            let norm = ((val - lo) as f64 / span).clamp(0.0, 1.0);
+            let y = (((1.0 - norm) * (px_h - 1) as f64).round() as usize).min(px_h - 1);
 
-                if let Some((x0, y0)) = prev {
-                    let steps = x.abs_diff(x0).max(y.abs_diff(y0)).max(1);
-                    for s in 0..=steps {
-                        let t = s as f64 / steps as f64;
-                        let ix = (x0 as f64 + (x as f64 - x0 as f64) * t).round() as usize;
-                        let iy = (y0 as f64 + (y as f64 - y0 as f64) * t).round() as usize;
-                        set_braille_dot(&mut grid, cols, ix.min(px_w - 1), iy.min(px_h - 1));
-                    }
-                } else {
-                    set_braille_dot(&mut grid, cols, x, y);
+            if let Some((x0, y0)) = prev {
+                let steps = x.abs_diff(x0).max(y.abs_diff(y0)).max(1);
+                for s in 0..=steps {
+                    let t = s as f64 / steps as f64;
+                    let ix = (x0 as f64 + (x as f64 - x0 as f64) * t).round() as usize;
+                    let iy = (y0 as f64 + (y as f64 - y0 as f64) * t).round() as usize;
+                    set_braille_dot(&mut grid, cols, ix.min(px_w - 1), iy.min(px_h - 1));
                 }
-                prev = Some((x, y));
+            } else {
+                set_braille_dot(&mut grid, cols, x, y);
             }
-        };
-
-        plot_series(followers);
-        if following.iter().any(|&v| v > 0) {
-            plot_series(following);
+            prev = Some((x, y));
         }
 
         for r in 0..rows {
@@ -87,27 +129,18 @@ pub fn render_braille_chart(
         out.push_str(&format!("  {:>width$} └{}\n", "", "─".repeat(cols), width = lbl_w));
     } else {
         let mut grid = vec![vec![' '; cols]; rows];
-        let plot_ascii = |series: &[i64], ch: char, grid: &mut [Vec<char>]| {
-            let n = series.len();
-            if n == 0 {
-                return;
+        let n = series.len();
+        for (i, &val) in series.iter().enumerate() {
+            let x = if n == 1 {
+                cols / 2
+            } else {
+                ((i as f64 / (n - 1) as f64) * (cols - 1) as f64).round() as usize
             }
-            for (i, &val) in series.iter().enumerate() {
-                let x = if n == 1 {
-                    cols / 2
-                } else {
-                    ((i as f64 / (n - 1) as f64) * (cols - 1) as f64).round() as usize
-                }
-                .min(cols - 1);
-                let norm = ((val - lo) as f64 / span).clamp(0.0, 1.0);
-                let y = (((1.0 - norm) * (rows - 1) as f64).round() as usize).min(rows - 1);
-                grid[y][x] = ch;
-            }
-        };
-        if following.iter().any(|&v| v > 0) {
-            plot_ascii(following, '+', &mut grid);
+            .min(cols - 1);
+            let norm = ((val - lo) as f64 / span).clamp(0.0, 1.0);
+            let y = (((1.0 - norm) * (rows - 1) as f64).round() as usize).min(rows - 1);
+            grid[y][x] = ascii_marker;
         }
-        plot_ascii(followers, '*', &mut grid);
         for (r, row) in grid.iter().enumerate() {
             let y_lbl = row_label(r, rows, &lbl_hi, &lbl_mid, &lbl_lo);
             let line: String = row.iter().collect();

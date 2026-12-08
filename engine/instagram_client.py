@@ -225,6 +225,7 @@ def parse_profile_and_posts_from_ssr_html(html: str, username: str, limit: int =
                 "polaris_ordered_timeline_connection",
                 "xdt_api__v1__feed__user_timeline_graphql_connection",
                 "edge_owner_to_timeline_media",
+                "xdt_api__v1__clips__user__connection_v2",
             ):
                 conn = elem.get(conn_key)
                 if isinstance(conn, dict) and isinstance(conn.get("edges"), list):
@@ -237,7 +238,8 @@ def parse_profile_and_posts_from_ssr_html(html: str, username: str, limit: int =
                     for edge in conn["edges"]:
                         if len(posts_edges) >= limit:
                             break
-                        node = edge.get("node") if isinstance(edge, dict) else None
+                        raw_node = edge.get("node") if isinstance(edge, dict) else None
+                        node = raw_node.get("media") if isinstance(raw_node, dict) and isinstance(raw_node.get("media"), dict) else raw_node
                         if not isinstance(node, dict) or is_sponsored_or_foreign_node(node, clean_target):
                             continue
                         code = str(node.get("code") or node.get("shortcode") or "").strip()
@@ -563,6 +565,9 @@ class InstagramClient:
     def __init__(self, session_path: Optional[str] = None):
         self.session_path = session_path
         self.has_session = False
+        self._last_ssr_lsd: Optional[str] = None
+        self._last_ssr_csrf: Optional[str] = None
+        self._last_ssr_html: str = ""
         self.session = requests.Session()
         self.session.headers.update({
             "User-Agent": DESKTOP_UA,
@@ -677,23 +682,32 @@ class InstagramClient:
         except Exception as e:
             logger.debug(f"Guest cookie handshake failed: {e}")
 
-    def _curl_get(
+    def _curl_request(
         self,
         url: str,
+        *,
+        method: str = "GET",
         headers: Optional[Dict[str, str]] = None,
+        form_data: Optional[Dict[str, str]] = None,
+        cookies: Optional[Dict[str, str]] = None,
         timeout: int = 15,
         follow_redirects: bool = False,
         is_authenticated: bool = False,
-    ) -> Tuple[int, str, str, Optional[str]]:
-        """Native HTTP/2 GET via curl respecting Network Shield (bypasses Python JA3 TLS blocks & PySocks absence)."""
+    ) -> Tuple[int, str, str, Dict[str, str], Optional[str]]:
         if not shutil.which("curl"):
-            return (0, "", "", "curl_not_found")
+            return (0, "", "", {}, "curl_not_found")
+        import tempfile
+        import urllib.parse
+
+        cookie_jar = None
         try:
             try:
                 from net_transport import get_cli_proxy_args, emit_rate_limit_signal
             except ImportError:
                 from engine.net_transport import get_cli_proxy_args, emit_rate_limit_signal  # type: ignore
             proxy_args = get_cli_proxy_args("curl", category="instagram_api", is_authenticated=is_authenticated)
+            fd, cookie_jar = tempfile.mkstemp(prefix="ig_cl_", suffix=".txt")
+            os.close(fd)
             marker = "\n__IG_CURL_META__:"
             cmd = [
                 "curl",
@@ -702,17 +716,31 @@ class InstagramClient:
                 "--compressed",
                 "--max-time",
                 str(timeout),
+                "-c",
+                cookie_jar,
                 *proxy_args,
             ]
+            if method.upper() == "POST":
+                cmd.extend(["-X", "POST"])
             if follow_redirects:
                 cmd.append("-L")
-            for k, v in (headers or {}).items():
-                cmd.extend(["-H", f"{k}: {v}"])
+            req_headers = dict(headers or {})
+            if cookies and cookies.get("csrftoken") and "X-CSRFToken" not in req_headers:
+                req_headers["X-CSRFToken"] = str(cookies["csrftoken"])
+            for k, v in req_headers.items():
+                if v is not None:
+                    cmd.extend(["-H", f"{k}: {v}"])
+            if cookies:
+                cookie_hdr = "; ".join(f"{k}={v}" for k, v in cookies.items() if v)
+                if cookie_hdr:
+                    cmd.extend(["-H", f"Cookie: {cookie_hdr}"])
+            if form_data:
+                cmd.extend(["--data-raw", urllib.parse.urlencode(form_data)])
             cmd.extend(["-w", f"{marker}%{{http_code}}|%{{redirect_url}}|%{{url_effective}}", url])
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 3)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 4)
             if proc.returncode != 0:
                 err_txt = (proc.stderr or "").strip()[:180] or f"curl_exit_{proc.returncode}"
-                return (0, "", "", err_txt)
+                return (0, "", "", {}, err_txt)
             raw = proc.stdout or ""
             status_code = 0
             redir_url = ""
@@ -730,11 +758,72 @@ class InstagramClient:
                     eff_url = parts[2]
             else:
                 body = raw
+            jar_cookies: Dict[str, str] = {}
+            if cookie_jar and os.path.exists(cookie_jar):
+                try:
+                    with open(cookie_jar, "r", encoding="utf-8", errors="ignore") as cf:
+                        for line in cf:
+                            if not line or line.startswith("#"):
+                                continue
+                            parts = line.rstrip("\r\n").split("\t")
+                            if len(parts) >= 7:
+                                jar_cookies[parts[5]] = parts[6]
+                except Exception:
+                    pass
             if status_code == 429:
                 emit_rate_limit_signal("ig_curl:http_429")
-            return (status_code, body, redir_url or eff_url, None)
+            return (status_code, body, redir_url or eff_url, jar_cookies, None)
         except Exception as e:
-            return (0, "", "", str(e)[:180])
+            return (0, "", "", {}, str(e)[:180])
+        finally:
+            if cookie_jar and os.path.exists(cookie_jar):
+                try:
+                    os.remove(cookie_jar)
+                except OSError:
+                    pass
+
+    def _curl_get(
+        self,
+        url: str,
+        headers: Optional[Dict[str, str]] = None,
+        timeout: int = 15,
+        follow_redirects: bool = False,
+        is_authenticated: bool = False,
+    ) -> Tuple[int, str, str, Optional[str]]:
+        code, body, target, jar_cookies, err = self._curl_request(
+            url,
+            method="GET",
+            headers=headers,
+            timeout=timeout,
+            follow_redirects=follow_redirects,
+            is_authenticated=is_authenticated,
+        )
+        for ck, cv in jar_cookies.items():
+            if cv and not self.session.cookies.get(ck):
+                self.session.cookies.set(ck, str(cv), domain=".instagram.com")
+        if jar_cookies.get("csrftoken"):
+            self._last_ssr_csrf = jar_cookies["csrftoken"]
+            self.session.headers["X-CSRFToken"] = jar_cookies["csrftoken"]
+        return (code, body, target, err)
+
+    def _capture_ssr_tokens(self, html: str) -> None:
+        if not html:
+            return
+        self._last_ssr_html = html
+        m_lsd = re.search(r'"LSD",\[\],\{"token":"([^"]+)"', html) or re.search(r'"lsd"\s*:\s*"([^"]+)"', html)
+        if m_lsd:
+            self._last_ssr_lsd = m_lsd.group(1)
+        m_csrf = re.search(r'"csrf_token"\s*:\s*"([^"]+)"', html)
+        if m_csrf:
+            self._last_ssr_csrf = m_csrf.group(1)
+            if not self.session.cookies.get("csrftoken"):
+                self.session.cookies.set("csrftoken", m_csrf.group(1), domain=".instagram.com")
+                self.session.headers["X-CSRFToken"] = m_csrf.group(1)
+        for key, pat in (("ig_did", r'"device_id"\s*:\s*"([^"]+)"'), ("mid", r'"mid"\s*:\s*"([^"]+)"')):
+            if not self.session.cookies.get(key):
+                m = re.search(pat, html)
+                if m:
+                    self.session.cookies.set(key, m.group(1), domain=".instagram.com")
 
     def _fetch_via_curl_html(self, url: str, timeout: int = 15, ua: Optional[str] = None, follow_redirects: bool = False) -> Optional[str]:
         """Fallback HTTP/2 GET via native curl to bypass Python TLS-fingerprint login redirects."""
@@ -888,10 +977,10 @@ class InstagramClient:
     def _fetch_ssr_profile(self, username: str, authenticated: bool = False) -> Optional[Dict[str, Any]]:
         url = f"https://www.instagram.com/{username}/"
         if not authenticated:
-            # Prefer native curl HTTP/2 first (avoids Python TLS JA3 login redirects and works natively over socks5h)
             for ua in (DESKTOP_UA, MOBILE_SAFARI_UA):
                 curl_html = self._fetch_via_curl_html(url, timeout=15, ua=ua, follow_redirects=False)
                 if curl_html:
+                    self._capture_ssr_tokens(curl_html)
                     user = parse_profile_and_posts_from_ssr_html(curl_html, username)
                     if user:
                         return {"status": "ok", "data": {"user": user}}
@@ -919,6 +1008,7 @@ class InstagramClient:
                 )
                 resp = ssr_sess.get(url, headers=headers, timeout=15, allow_redirects=False)
             if resp.status_code == 200:
+                self._capture_ssr_tokens(resp.text)
                 user = parse_profile_and_posts_from_ssr_html(resp.text, username)
                 if user:
                     return {"status": "ok", "data": {"user": user}}
@@ -983,6 +1073,195 @@ class InstagramClient:
             logger.debug(f"GraphQL hash query failed for @{username}: {e}")
         return None
 
+    def _fetch_polaris_posts_paginated(
+        self,
+        clean_user: str,
+        initial_cursor: Optional[str],
+        target_limit: int,
+        seen_codes: set,
+        add_node,
+    ) -> bool:
+        try:
+            from doc_id_registry import get_doc_ids, harvest_doc_ids_from_ssr
+        except ImportError:
+            from engine.doc_id_registry import get_doc_ids, harvest_doc_ids_from_ssr  # type: ignore
+
+        lsd = self._last_ssr_lsd or ""
+        csrf = self._last_ssr_csrf or self.session.cookies.get("csrftoken") or ""
+        if not lsd or not csrf:
+            html = self._fetch_via_curl_html(f"https://www.instagram.com/{clean_user}/", timeout=14)
+            if html:
+                self._capture_ssr_tokens(html)
+                lsd = self._last_ssr_lsd or lsd
+                csrf = self._last_ssr_csrf or self.session.cookies.get("csrftoken") or csrf
+        if not lsd:
+            return False
+
+        cookies = {k: str(v) for k, v in self.session.cookies.items() if v}
+        if csrf:
+            cookies["csrftoken"] = csrf
+
+        base_headers = {
+            "User-Agent": DESKTOP_UA,
+            "Accept": "*/*",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Origin": "https://www.instagram.com",
+            "Referer": f"https://www.instagram.com/{clean_user}/",
+            "X-IG-App-ID": APP_ID,
+            "X-ASBD-ID": ASBD_ID,
+            "X-FB-LSD": lsd,
+            "X-IG-WWW-Claim": "0",
+            "Sec-Fetch-Dest": "empty",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Site": "same-origin",
+        }
+        if csrf:
+            base_headers["X-CSRFToken"] = csrf
+
+        doc_ids = get_doc_ids("profile_posts_conn")
+        refreshed_docs = False
+        cursor = initial_cursor
+        got_any = False
+
+        for _page in range(30):
+            if len(seen_codes) >= target_limit:
+                break
+            page_ok = False
+            rate_limited = False
+            next_cursor: Optional[str] = None
+            has_next = False
+            tried_ids = list(doc_ids)
+
+            idx = 0
+            while idx < len(tried_ids):
+                doc_id = tried_ids[idx]
+                idx += 1
+                vars_obj: Dict[str, Any] = {
+                    "after": cursor,
+                    "before": None,
+                    "data": {
+                        "count": 12,
+                        "include_reel_media_seen_timestamp": True,
+                        "include_relationship_info": True,
+                        "latest_besties_reel_media": True,
+                        "latest_reel_media": True,
+                    },
+                    "first": 12,
+                    "last": None,
+                    "username": clean_user,
+                    "__relay_internal__pv__PolarisIsLoggedInrelayprovider": bool(self.has_session),
+                }
+                form_data = {
+                    "av": "0",
+                    "__d": "www",
+                    "__user": "0",
+                    "__a": "1",
+                    "lsd": lsd,
+                    "fb_api_caller_class": "RelayModern",
+                    "fb_api_req_friendly_name": "PolarisProfilePostsTabContentQuery_connection",
+                    "doc_id": doc_id,
+                    "variables": json.dumps(vars_obj, separators=(",", ":")),
+                    "server_timestamps": "true",
+                }
+                hdrs = dict(base_headers)
+                hdrs["X-FB-Friendly-Name"] = "PolarisProfilePostsTabContentQuery_connection"
+                code, body, _, new_cookies, _ = self._curl_request(
+                    "https://www.instagram.com/graphql/query",
+                    method="POST",
+                    headers=hdrs,
+                    form_data=form_data,
+                    cookies=cookies,
+                    timeout=15,
+                    is_authenticated=self.has_session,
+                )
+                if new_cookies:
+                    cookies.update(new_cookies)
+                    if new_cookies.get("csrftoken"):
+                        base_headers["X-CSRFToken"] = new_cookies["csrftoken"]
+
+                cleaned = re.sub(r"^\s*for\s*\(\s*;\s*;\s*\)\s*;\s*", "", body or "").lstrip()
+                if code in (401, 429) or '"code":1675004' in cleaned or "rate limit exceeded" in cleaned.lower():
+                    rate_limited = True
+                    try:
+                        from net_transport import emit_rate_limit_signal
+                    except ImportError:
+                        from engine.net_transport import emit_rate_limit_signal  # type: ignore
+                    emit_rate_limit_signal(f"posts_gql:http_{code}")
+                    break
+
+                if code == 400 and '"code":1675002' in cleaned and not refreshed_docs and self._last_ssr_html:
+                    refreshed_docs = True
+                    harvested = harvest_doc_ids_from_ssr(
+                        self._last_ssr_html,
+                        lambda u: self._fetch_via_curl_html(u, timeout=10),
+                        target_buckets=("profile_posts_conn",),
+                    )
+                    for fresh_id in harvested.get("profile_posts_conn", []):
+                        if fresh_id not in tried_ids:
+                            tried_ids.append(fresh_id)
+                    continue
+
+                if code != 200 or not cleaned.startswith("{"):
+                    continue
+                try:
+                    payload = json.loads(cleaned)
+                except Exception:
+                    continue
+                conn = (
+                    (payload.get("data") or {}).get("xdt_api__v1__feed__user_timeline_graphql_connection")
+                    or (payload.get("data") or {}).get("polaris_ordered_timeline_connection")
+                    or {}
+                )
+                gql_edges = conn.get("edges") or []
+                if not gql_edges:
+                    continue
+                page_ok = True
+                got_any = True
+                for edge in gql_edges:
+                    if len(seen_codes) >= target_limit:
+                        break
+                    node = edge.get("node") if isinstance(edge, dict) else None
+                    if isinstance(node, dict):
+                        add_node(node)
+                pi = conn.get("page_info") or {}
+                has_next = bool(pi.get("has_next_page", False))
+                next_cursor = pi.get("end_cursor")
+                doc_ids = [doc_id] + [d for d in doc_ids if d != doc_id]
+                break
+
+            if rate_limited or not page_ok or not has_next or not next_cursor or next_cursor == cursor:
+                break
+            cursor = str(next_cursor)
+            time.sleep(0.35)
+
+        return got_any
+
+    def _http_get_json_smart(self, url: str, headers: Dict[str, str], timeout: int = 15) -> Optional[Dict[str, Any]]:
+        if not self.has_session:
+            cookies = {k: str(v) for k, v in self.session.cookies.items() if v}
+            code, body, _, new_cookies, _ = self._curl_request(
+                url,
+                method="GET",
+                headers=headers,
+                cookies=cookies,
+                timeout=timeout,
+                is_authenticated=False,
+            )
+            for ck, cv in new_cookies.items():
+                if cv:
+                    self.session.cookies.set(ck, str(cv), domain=".instagram.com")
+            if code == 200 and body.lstrip().startswith("{"):
+                try:
+                    return json.loads(body)
+                except Exception:
+                    return None
+            return None
+        resp = self.session.get(url, headers=headers, timeout=timeout)
+        if resp.status_code == 200 and resp.text.lstrip().startswith("{"):
+            return resp.json()
+        return None
+
     def fetch_user_posts(
         self,
         username: str,
@@ -991,7 +1270,6 @@ class InstagramClient:
         initial_end_cursor: Optional[str] = None,
         already_seen: Optional[set] = None,
     ) -> List[Dict[str, Any]]:
-        """Paginate organic posts beyond the initial 12 using v1 max_id, GraphQL end_cursor, and Instaloader."""
         clean_user = username.strip().lstrip("@").lower()
         target_limit = 500 if limit <= 0 else max(1, min(limit, 500))
         edges: List[Dict[str, Any]] = []
@@ -1029,8 +1307,16 @@ class InstagramClient:
             elif st == "EMPTY":
                 return []
 
-        # Stage 1: Fast v1 Feed Cursor Pagination (33 posts/page via next_max_id)
-        if self.has_session or (user_id and str(user_id).isdigit()):
+        if len(seen_codes) < target_limit and (initial_end_cursor or not seen_codes):
+            self._fetch_polaris_posts_paginated(
+                clean_user,
+                initial_end_cursor,
+                target_limit,
+                seen_codes,
+                add_node,
+            )
+
+        if len(seen_codes) < target_limit and (self.has_session or (user_id and str(user_id).isdigit())):
             next_max_id: Optional[str] = None
             max_pages = max(1, min((target_limit + 32) // 33, 40))
             for _page in range(max_pages):
@@ -1044,7 +1330,6 @@ class InstagramClient:
                     candidates.append((f"https://www.instagram.com/api/v1/feed/user/{user_id}/?count=33{cursor_q}", DESKTOP_UA))
                 candidates.append((f"https://www.instagram.com/api/v1/feed/user/{clean_user}/username/?count=33{cursor_q}", DESKTOP_UA))
 
-                page_added = 0
                 page_more = False
                 page_next_cursor: Optional[str] = None
                 page_ok = False
@@ -1053,10 +1338,9 @@ class InstagramClient:
                         headers = dict(self.session.headers)
                         headers["User-Agent"] = ua
                         headers["Referer"] = f"https://www.instagram.com/{clean_user}/"
-                        resp = self.session.get(url, headers=headers, timeout=15)
-                        if resp.status_code != 200 or not resp.text.lstrip().startswith("{"):
+                        payload = self._http_get_json_smart(url, headers, timeout=15)
+                        if not isinstance(payload, dict):
                             continue
-                        payload = resp.json()
                         items = payload.get("items") or []
                         if not items:
                             continue
@@ -1064,8 +1348,7 @@ class InstagramClient:
                         for node in items:
                             if len(seen_codes) >= target_limit:
                                 break
-                            if add_node(node):
-                                page_added += 1
+                            add_node(node)
                         page_more = bool(payload.get("more_available", False))
                         page_next_cursor = payload.get("next_max_id")
                         break
@@ -1077,7 +1360,6 @@ class InstagramClient:
                 next_max_id = str(page_next_cursor)
                 time.sleep(0.25)
 
-        # Stage 2: GraphQL Timeline Cursor Pagination via end_cursor
         if len(seen_codes) < target_limit and user_id and str(user_id).isdigit() and initial_end_cursor:
             cursor: Optional[str] = initial_end_cursor
             for _page in range(25):
@@ -1096,11 +1378,11 @@ class InstagramClient:
                         url = f"https://www.instagram.com/graphql/query/?query_hash={qhash}&variables={requests.utils.quote(variables, safe='')}"
                         headers = dict(self.session.headers)
                         headers["Referer"] = f"https://www.instagram.com/{clean_user}/"
-                        resp = self.session.get(url, headers=headers, timeout=15)
-                        if resp.status_code != 200 or not resp.text.lstrip().startswith("{"):
+                        payload = self._http_get_json_smart(url, headers, timeout=15)
+                        if not isinstance(payload, dict):
                             continue
                         tl = (
-                            resp.json()
+                            payload
                             .get("data", {})
                             .get("user", {})
                             .get("edge_owner_to_timeline_media", {})
@@ -1126,6 +1408,33 @@ class InstagramClient:
                     break
                 cursor = str(next_cursor)
                 time.sleep(0.3)
+
+        if len(seen_codes) < target_limit and not self.has_session:
+            reels_html = self._fetch_via_curl_html(
+                f"https://www.instagram.com/{clean_user}/reels/",
+                timeout=14,
+            )
+            if reels_html:
+                parsed_reels = parse_profile_and_posts_from_ssr_html(reels_html, clean_user, limit=target_limit)
+                if parsed_reels:
+                    for e in (parsed_reels.get("edge_owner_to_timeline_media") or {}).get("edges") or []:
+                        if len(seen_codes) >= target_limit:
+                            break
+                        add_node(e.get("node") or {})
+
+            if len(seen_codes) < target_limit:
+                embed_res = self._fetch_embed_profile(clean_user)
+                if embed_res:
+                    em_edges = (
+                        ((embed_res.get("data") or {}).get("user") or {})
+                        .get("edge_owner_to_timeline_media", {})
+                        .get("edges")
+                        or []
+                    )
+                    for e in em_edges:
+                        if len(seen_codes) >= target_limit:
+                            break
+                        add_node(e.get("node") or {})
 
         # Stage 3: Instaloader cursor pagination fallback when still below target_limit
         if len(seen_codes) < target_limit and self.has_session:

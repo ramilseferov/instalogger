@@ -94,23 +94,45 @@ impl App {
         let item_id = state.item_id.clone();
         let slide_idx = state.slide_idx;
         let current_slide = state.current_slide().cloned();
+        let state_slide_count_gt_one = state.slides.len() > 1;
         let kind = state.kind;
 
         tokio::spawn(async move {
             let mut extra_slides: Option<Vec<MediaSlide>> = None;
+            let primary_fallback = current_slide.clone();
             let mut active_slide = current_slide;
+            let mut is_carousel = state_slide_count_gt_one;
 
             if fetch_carousel_assets && kind == MediaViewerKind::Media {
                 if let Ok(assets) = api.list_media_assets(&target_id, &item_id).await {
                     if assets.len() > 1 {
+                        is_carousel = true;
                         let mapped: Vec<MediaSlide> = assets
                             .into_iter()
-                            .map(|a| MediaSlide {
-                                label: format!("Slide {}", a.position + 1),
-                                media_type: a.media_type,
-                                relative_path: a.relative_file_path,
-                                file_size_bytes: a.file_size_bytes.max(0) as u64,
-                                cdn_url: a.cdn_url,
+                            .map(|a| {
+                                let use_primary = a.position == 0 && a.relative_file_path.is_empty();
+                                let rel = if use_primary {
+                                    primary_fallback
+                                        .as_ref()
+                                        .map(|p| p.relative_path.clone())
+                                        .unwrap_or_default()
+                                } else {
+                                    a.relative_file_path
+                                };
+                                let size = if a.file_size_bytes > 0 {
+                                    a.file_size_bytes as u64
+                                } else if use_primary {
+                                    primary_fallback.as_ref().map(|p| p.file_size_bytes).unwrap_or(0)
+                                } else {
+                                    0
+                                };
+                                MediaSlide {
+                                    label: format!("Slide {}", a.position + 1),
+                                    media_type: a.media_type,
+                                    relative_path: rel,
+                                    file_size_bytes: size,
+                                    cdn_url: a.cdn_url,
+                                }
                             })
                             .collect();
                         if let Some(s) = mapped.get(slide_idx).cloned() {
@@ -150,13 +172,30 @@ impl App {
                 return;
             }
 
-            let bytes = if let Some(ref lp) = local_path {
+            let mut bytes = if let Some(ref lp) = local_path {
                 std::fs::read(lp).ok()
             } else if !slide.relative_path.is_empty() {
                 api.download_archive_bytes(&slide.relative_path).await.ok()
             } else {
                 None
             };
+
+            if bytes.is_none() && kind == MediaViewerKind::Media && is_carousel {
+                bytes = api
+                    .download_media_asset_bytes(&target_id, &item_id, slide_idx)
+                    .await
+                    .ok();
+            }
+
+            if bytes.is_none() && slide_idx == 0 {
+                if let Some(ref primary) = primary_fallback {
+                    if let Some(lp) = media_viewer::find_local_archive_file(&primary.relative_path) {
+                        bytes = std::fs::read(lp).ok();
+                    } else if !primary.relative_path.is_empty() {
+                        bytes = api.download_archive_bytes(&primary.relative_path).await.ok();
+                    }
+                }
+            }
 
             let error = bytes
                 .is_none()

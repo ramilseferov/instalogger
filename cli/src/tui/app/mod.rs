@@ -376,7 +376,10 @@ pub enum BgResult {
     },
     Toast(ToastKind, String),
     AuthUnlocked(AuthUnlockResponse),
-    AuthFailed(String),
+    AuthFailed {
+        message: String,
+        clear_buffer: bool,
+    },
     DaemonStarted(Result<u32, String>),
     NeedRefresh(Workspace),
 }
@@ -401,6 +404,8 @@ pub struct App {
 
     pub auth: AuthStatus,
     pub pin_buffer: String,
+    pub pin_submitting: bool,
+    pub pin_visible: bool,
     pub lock_error: Option<String>,
     pub starting_daemon: bool,
 
@@ -513,6 +518,8 @@ impl App {
             last_poll: Instant::now(),
             auth: AuthStatus::default(),
             pin_buffer: String::new(),
+            pin_submitting: false,
+            pin_visible: false,
             lock_error: None,
             starting_daemon: false,
             targets: Vec::new(),

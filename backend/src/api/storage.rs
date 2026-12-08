@@ -59,6 +59,33 @@ fn dir_size_and_count(path: &FsPath) -> (u64, usize) {
     (total, count)
 }
 
+fn target_subdir_bytes(root_path: &FsPath, subdir: &str) -> u64 {
+    let mut total = dir_size_and_count(&root_path.join(subdir)).0;
+    let nested_archives = root_path.join("archives");
+    if let Ok(entries) = std::fs::read_dir(&nested_archives) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                total += dir_size_and_count(&p.join(subdir)).0;
+            }
+        }
+    }
+    total
+}
+
+fn remove_target_subdir(root_path: &FsPath, subdir: &str) {
+    let _ = std::fs::remove_dir_all(root_path.join(subdir));
+    let nested_archives = root_path.join("archives");
+    if let Ok(entries) = std::fs::read_dir(&nested_archives) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let _ = std::fs::remove_dir_all(p.join(subdir));
+            }
+        }
+    }
+}
+
 pub async fn get_storage_overview(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let targets = state.db.list_targets().unwrap_or_default();
     let db_bytes = std::fs::metadata("data/instalogger.db")
@@ -84,11 +111,11 @@ pub async fn get_storage_overview(State(state): State<Arc<AppState>>) -> impl In
         known_dirs.insert(safe_id.clone());
         let root_path = crate::vault::target_dir(&t.id);
         let (total_bytes, file_count) = dir_size_and_count(&root_path);
-        let (posts_bytes, _) = dir_size_and_count(&root_path.join("posts"));
-        let (reels_bytes, _) = dir_size_and_count(&root_path.join("reels"));
-        let (stories_bytes, _) = dir_size_and_count(&root_path.join("stories"));
-        let (highlights_bytes, _) = dir_size_and_count(&root_path.join("highlights"));
-        let (avatars_bytes, _) = dir_size_and_count(&root_path.join("profile"));
+        let posts_bytes = target_subdir_bytes(&root_path, "posts");
+        let reels_bytes = target_subdir_bytes(&root_path, "reels");
+        let stories_bytes = target_subdir_bytes(&root_path, "stories");
+        let highlights_bytes = target_subdir_bytes(&root_path, "highlights");
+        let avatars_bytes = target_subdir_bytes(&root_path, "profile");
         archives_total_bytes += total_bytes;
 
         per_target.push(TargetStorageBreakdown {
@@ -182,7 +209,7 @@ pub async fn cleanup_storage(
             };
             let base = crate::vault::target_dir(&safe_id);
             for sub in ["posts", "reels", "stories", "highlights"] {
-                let _ = std::fs::remove_dir_all(base.join(sub));
+                remove_target_subdir(&base, sub);
             }
             let _ = state.db.delete_media_by_target(&tid);
             crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared all archived media for {}", safe_id));
@@ -193,7 +220,7 @@ pub async fn cleanup_storage(
                 Ok(v) => v,
                 Err(resp) => return resp,
             };
-            let _ = std::fs::remove_dir_all(crate::vault::target_dir(&safe_id).join("posts"));
+            remove_target_subdir(&crate::vault::target_dir(&safe_id), "posts");
             let _ = state.db.delete_media_by_target_and_type(&tid, "post");
             crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared archived posts for {}", safe_id));
             (StatusCode::OK, Json(json!({ "status": "ok" })))
@@ -203,7 +230,7 @@ pub async fn cleanup_storage(
                 Ok(v) => v,
                 Err(resp) => return resp,
             };
-            let _ = std::fs::remove_dir_all(crate::vault::target_dir(&safe_id).join("reels"));
+            remove_target_subdir(&crate::vault::target_dir(&safe_id), "reels");
             let _ = state.db.delete_media_by_target_and_type(&tid, "reel");
             crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared archived reels for {}", safe_id));
             (StatusCode::OK, Json(json!({ "status": "ok" })))
@@ -213,7 +240,7 @@ pub async fn cleanup_storage(
                 Ok(v) => v,
                 Err(resp) => return resp,
             };
-            let _ = std::fs::remove_dir_all(crate::vault::target_dir(&safe_id).join("stories"));
+            remove_target_subdir(&crate::vault::target_dir(&safe_id), "stories");
             let _ = state.db.delete_media_by_target_and_type(&tid, "story");
             crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared archived stories for {}", safe_id));
             (StatusCode::OK, Json(json!({ "status": "ok" })))
@@ -223,7 +250,7 @@ pub async fn cleanup_storage(
                 Ok(v) => v,
                 Err(resp) => return resp,
             };
-            let _ = std::fs::remove_dir_all(crate::vault::target_dir(&safe_id).join("highlights"));
+            remove_target_subdir(&crate::vault::target_dir(&safe_id), "highlights");
             let _ = state.db.delete_media_by_target_and_type(&tid, "highlight");
             crate::api::dev_logs::push_dev_log("I", "Storage", &format!("Cleared archived highlights for {}", safe_id));
             (StatusCode::OK, Json(json!({ "status": "ok" })))

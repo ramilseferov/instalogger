@@ -84,20 +84,9 @@ fn render_growth_chart(f: &mut Frame, area: Rect, app: &App) {
     let p = &app.palette;
     let ranges = ["24h", "7d", "30d", "all"];
     let range_lbl = ranges[app.detail_range_idx.min(3)];
-    let mode_lbl = match app.detail_chart_mode {
-        1 => tr(l, Key::LblFollowers),
-        2 => tr(l, Key::LblFollowing),
-        _ => tr(l, Key::All),
-    };
-
-    let chart_title = format!(
-        " {} · [{}] · {} · [[]/[]] Range [m] Series ",
-        tr(l, Key::LblGrowthChart),
-        range_lbl,
-        mode_lbl
-    );
 
     if app.detail_history.len() < 2 {
+        let title = format!(" {} · [{}] · [[]/[]] Range [m] Series ", tr(l, Key::LblGrowthChart), range_lbl);
         f.render_widget(
             Paragraph::new(format!("\n  {}", tr(l, Key::LblNoGrowthData)))
                 .style(p.style_muted())
@@ -105,107 +94,182 @@ fn render_growth_chart(f: &mut Frame, area: Rect, app: &App) {
                     Block::default()
                         .borders(Borders::ALL)
                         .border_style(p.style_border(true))
-                        .title(chart_title),
+                        .title(title),
                 ),
             area,
         );
         return;
     }
 
-    let n = app.detail_history.len();
-    let max_x = (n - 1) as f64;
     let followers_raw: Vec<i64> = app.detail_history.iter().map(|pt| pt.followers_count).collect();
     let following_raw: Vec<i64> = app.detail_history.iter().map(|pt| pt.following_count).collect();
+    let timestamps: Vec<&str> = app.detail_history.iter().map(|pt| pt.recorded_at.as_str()).collect();
 
-    let (f_min, f_max) = min_max(&followers_raw);
-    let (g_min, g_max) = min_max(&following_raw);
+    match app.detail_chart_mode {
+        1 => render_single_series_chart(
+            f,
+            area,
+            p,
+            tr(l, Key::LblFollowers),
+            &followers_raw,
+            &timestamps,
+            p.accent,
+            range_lbl,
+            true,
+        ),
+        2 => render_single_series_chart(
+            f,
+            area,
+            p,
+            tr(l, Key::LblFollowing),
+            &following_raw,
+            &timestamps,
+            p.success,
+            range_lbl,
+            true,
+        ),
+        _ => {
+            if area.width >= 96 {
+                let panes = Layout::default()
+                    .direction(Direction::Horizontal)
+                    .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+                    .split(area);
+                render_single_series_chart(
+                    f,
+                    panes[0],
+                    p,
+                    tr(l, Key::LblFollowers),
+                    &followers_raw,
+                    &timestamps,
+                    p.accent,
+                    range_lbl,
+                    false,
+                );
+                render_single_series_chart(
+                    f,
+                    panes[1],
+                    p,
+                    tr(l, Key::LblFollowing),
+                    &following_raw,
+                    &timestamps,
+                    p.success,
+                    range_lbl,
+                    true,
+                );
+            } else if area.height >= 12 {
+                let panes = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+                    .split(area);
+                render_single_series_chart(
+                    f,
+                    panes[0],
+                    p,
+                    tr(l, Key::LblFollowers),
+                    &followers_raw,
+                    &timestamps,
+                    p.accent,
+                    range_lbl,
+                    true,
+                );
+                render_single_series_chart(
+                    f,
+                    panes[1],
+                    p,
+                    tr(l, Key::LblFollowing),
+                    &following_raw,
+                    &timestamps,
+                    p.success,
+                    range_lbl,
+                    false,
+                );
+            } else {
+                render_single_series_chart(
+                    f,
+                    area,
+                    p,
+                    tr(l, Key::LblFollowers),
+                    &followers_raw,
+                    &timestamps,
+                    p.accent,
+                    range_lbl,
+                    true,
+                );
+            }
+        }
+    }
+}
 
-    let followers_pts: Vec<(f64, f64)> = if app.detail_chart_mode == 0 {
-        normalize_series(&followers_raw, f_min, f_max)
+#[allow(clippy::too_many_arguments)]
+fn render_single_series_chart(
+    f: &mut Frame,
+    area: Rect,
+    p: &crate::theme::Palette,
+    label: &str,
+    values: &[i64],
+    timestamps: &[&str],
+    color: ratatui::style::Color,
+    range_lbl: &str,
+    show_controls: bool,
+) {
+    let n = values.len();
+    let (min_v, max_v) = min_max(values);
+    let span = max_v - min_v;
+    let first = values[0];
+    let last = values[n - 1];
+    let delta = last - first;
+    let delta_str = if delta > 0 {
+        format!("+{}", format_with_commas(delta))
+    } else if delta < 0 {
+        format_with_commas(delta)
     } else {
-        followers_raw
-            .iter()
-            .enumerate()
-            .map(|(i, &v)| (i as f64, v as f64))
-            .collect()
+        "0".to_string()
     };
 
-    let following_pts: Vec<(f64, f64)> = if app.detail_chart_mode == 0 {
-        normalize_series(&following_raw, g_min, g_max)
+    let raw_title = if show_controls && area.width >= 58 {
+        format!(
+            " {} · {} ({}) · [{}] · [[]/[]] [m] ",
+            label,
+            fmt_axis_val(last, span),
+            delta_str,
+            range_lbl
+        )
     } else {
-        following_raw
-            .iter()
-            .enumerate()
-            .map(|(i, &v)| (i as f64, v as f64))
-            .collect()
+        format!(" {} · {} ({}) · [{}] ", label, fmt_axis_val(last, span), delta_str, range_lbl)
     };
+    let title = truncate_display(&raw_title, area.width.saturating_sub(2) as usize);
+
+    let pts: Vec<(f64, f64)> = values
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| (i as f64, v as f64))
+        .collect();
+    let (y_bounds, y_labels) = single_axis_bounds(min_v, max_v);
+    let x_labels = build_x_labels(timestamps, area.width);
 
     let marker = if p.unicode { Marker::Braille } else { Marker::Dot };
-    let mut datasets = Vec::new();
-    if app.detail_chart_mode != 2 {
-        datasets.push(
-            Dataset::default()
-                .name(format!(
-                    "{} ({} -> {})",
-                    tr(l, Key::LblFollowers),
-                    fmt_axis_val(followers_raw[0], f_max - f_min),
-                    fmt_axis_val(followers_raw[n - 1], f_max - f_min)
-                ))
-                .marker(marker)
-                .graph_type(GraphType::Line)
-                .style(Style::default().fg(p.accent))
-                .data(&followers_pts),
-        );
-    }
-    if app.detail_chart_mode != 1 {
-        datasets.push(
-            Dataset::default()
-                .name(format!(
-                    "{} ({} -> {})",
-                    tr(l, Key::LblFollowing),
-                    fmt_axis_val(following_raw[0], g_max - g_min),
-                    fmt_axis_val(following_raw[n - 1], g_max - g_min)
-                ))
-                .marker(marker)
-                .graph_type(GraphType::Line)
-                .style(Style::default().fg(p.success))
-                .data(&following_pts),
-        );
-    }
+    let dataset = Dataset::default()
+        .marker(marker)
+        .graph_type(GraphType::Line)
+        .style(Style::default().fg(color))
+        .data(&pts);
 
-    let (y_bounds, y_labels) = match app.detail_chart_mode {
-        1 => single_axis_bounds(f_min, f_max),
-        2 => single_axis_bounds(g_min, g_max),
-        _ => (
-            [0.0, 100.0],
-            vec![
-                Span::raw(fmt_axis_val(f_min, f_max - f_min)),
-                Span::raw(fmt_axis_val((f_min + f_max) / 2, f_max - f_min)),
-                Span::raw(fmt_axis_val(f_max, f_max - f_min)),
-            ],
-        ),
-    };
-
-    let first_ts = short_ts(&app.detail_history[0].recorded_at);
-    let mid_ts = short_ts(&app.detail_history[n / 2].recorded_at);
-    let last_ts = short_ts(&app.detail_history[n - 1].recorded_at);
-
-    let chart = Chart::new(datasets)
+    let chart = Chart::new(vec![dataset])
+        .legend_position(None)
         .block(
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(p.style_border(true))
-                .title(chart_title),
+                .title(Span::styled(
+                    title,
+                    Style::default().fg(color).add_modifier(Modifier::BOLD),
+                )),
         )
         .x_axis(
             Axis::default()
                 .style(p.style_muted())
-                .bounds([0.0, max_x.max(1.0)])
-                .labels(vec![
-                    Span::raw(first_ts),
-                    Span::raw(mid_ts),
-                    Span::raw(last_ts),
-                ]),
+                .bounds([0.0, (n - 1).max(1) as f64])
+                .labels(x_labels),
         )
         .y_axis(
             Axis::default()
@@ -215,6 +279,23 @@ fn render_growth_chart(f: &mut Frame, area: Rect, app: &App) {
         );
 
     f.render_widget(chart, area);
+}
+
+fn build_x_labels(timestamps: &[&str], area_width: u16) -> Vec<Span<'static>> {
+    let n = timestamps.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let first = short_ts(timestamps[0]);
+    let last = short_ts(timestamps[n - 1]);
+    if area_width >= 48 && n >= 3 {
+        let mid = short_ts(timestamps[n / 2]);
+        vec![Span::raw(first), Span::raw(mid), Span::raw(last)]
+    } else if area_width >= 28 {
+        vec![Span::raw(first), Span::raw(last)]
+    } else {
+        vec![Span::raw(last)]
+    }
 }
 
 fn min_max(values: &[i64]) -> (i64, i64) {
@@ -231,34 +312,21 @@ fn min_max(values: &[i64]) -> (i64, i64) {
     }
 }
 
-fn normalize_series(values: &[i64], min_v: i64, max_v: i64) -> Vec<(f64, f64)> {
-    let span = (max_v - min_v) as f64;
-    values
-        .iter()
-        .enumerate()
-        .map(|(i, &v)| {
-            let y = if span <= 0.0 {
-                50.0
-            } else {
-                ((v - min_v) as f64 / span) * 100.0
-            };
-            (i as f64, y)
-        })
-        .collect()
-}
-
 fn single_axis_bounds(min_v: i64, max_v: i64) -> ([f64; 2], Vec<Span<'static>>) {
-    let span = (max_v - min_v).max(1);
-    let pad = (span as f64 * 0.08).max(1.0);
+    let raw_span = max_v - min_v;
+    let span = raw_span.max(2);
+    let pad = (span as f64 * 0.12).ceil().max(1.0);
     let lo = (min_v as f64 - pad).max(0.0);
-    let hi = max_v as f64 + pad;
-    let mid = (min_v + max_v) / 2;
+    let hi = (max_v as f64 + pad).max(lo + 2.0);
+    let mid = ((lo + hi) / 2.0).round() as i64;
+    let lo_i = lo.round() as i64;
+    let hi_i = hi.round() as i64;
     (
         [lo, hi],
         vec![
-            Span::raw(fmt_axis_val(min_v, span)),
-            Span::raw(fmt_axis_val(mid, span)),
-            Span::raw(fmt_axis_val(max_v, span)),
+            Span::raw(fmt_axis_val(lo_i, raw_span)),
+            Span::raw(fmt_axis_val(mid, raw_span)),
+            Span::raw(fmt_axis_val(hi_i, raw_span)),
         ],
     )
 }

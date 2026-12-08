@@ -46,6 +46,9 @@ pub async fn run_tui(ctx: AppCtx) -> Result<()> {
 
     let mut app = App::new(ctx.cfg, ctx.lang, ctx.api.clone(), ctx.out.caps, bg_tx);
     app.bootstrap().await;
+    while crossterm::event::poll(Duration::ZERO).unwrap_or(false) {
+        let _ = crossterm::event::read();
+    }
     let mut ws_handle = if app.is_live_unlocked() {
         Some(spawn_ws_listener(app.api.clone(), ws_tx.clone()))
     } else {

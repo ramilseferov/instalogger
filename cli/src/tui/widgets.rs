@@ -52,39 +52,75 @@ pub fn progress_spans(
     ]
 }
 
-/// Renders a segmented disk usage proportion bar.
 pub fn segmented_bar_spans(
     palette: &Palette,
     segments: &[(u64, ratatui::style::Color)],
     total: u64,
     width: usize,
 ) -> Vec<Span<'static>> {
-    let w = width.clamp(8, 60);
+    let w = width.clamp(8, 160);
     let block = if palette.unicode { "█" } else { "#" };
     let empty_ch = if palette.unicode { "░" } else { "-" };
-    if total == 0 {
+    let active_sum: u64 = segments.iter().map(|(b, _)| *b).sum();
+    let denom = total.max(active_sum);
+    if denom == 0 || active_sum == 0 {
         return vec![Span::styled(
             empty_ch.repeat(w),
             Style::default().fg(palette.border),
         )];
     }
-    let mut used = 0usize;
-    let mut spans = Vec::new();
-    for &(bytes, color) in segments {
-        if bytes == 0 || used >= w {
-            continue;
+
+    let target_filled = (((active_sum as f64 / denom as f64) * w as f64).round() as usize).min(w);
+    let mut alloc: Vec<(usize, f64, ratatui::style::Color)> = segments
+        .iter()
+        .filter(|(b, _)| *b > 0)
+        .map(|&(bytes, color)| {
+            let exact = (bytes as f64 / denom as f64) * w as f64;
+            let floor = exact.floor() as usize;
+            (floor, exact - floor as f64, color)
+        })
+        .collect();
+
+    if target_filled >= alloc.len() {
+        for item in &mut alloc {
+            if item.0 == 0 {
+                item.0 = 1;
+                item.1 = -1.0;
+            }
         }
-        let mut cells = ((bytes as f64 / total as f64) * w as f64).round() as usize;
-        if cells == 0 {
-            cells = 1;
-        }
-        cells = cells.min(w - used);
-        used += cells;
-        spans.push(Span::styled(block.repeat(cells), Style::default().fg(color)));
     }
-    if used < w {
+
+    let mut assigned: usize = alloc.iter().map(|x| x.0).sum();
+    while assigned < target_filled {
+        if let Some(best) = alloc.iter_mut().max_by(|a, b| a.1.total_cmp(&b.1)) {
+            best.0 += 1;
+            best.1 = -1.0;
+            assigned += 1;
+        } else {
+            break;
+        }
+    }
+    while assigned > target_filled {
+        if let Some(largest) = alloc.iter_mut().filter(|x| x.0 > 1).max_by_key(|x| x.0) {
+            largest.0 -= 1;
+            assigned -= 1;
+        } else if let Some(any) = alloc.iter_mut().filter(|x| x.0 > 0).max_by_key(|x| x.0) {
+            any.0 -= 1;
+            assigned -= 1;
+        } else {
+            break;
+        }
+    }
+
+    let mut spans = Vec::new();
+    for (cells, _, color) in alloc {
+        if cells > 0 {
+            spans.push(Span::styled(block.repeat(cells), Style::default().fg(color)));
+        }
+    }
+    if assigned < w {
         spans.push(Span::styled(
-            empty_ch.repeat(w - used),
+            empty_ch.repeat(w - assigned),
             Style::default().fg(palette.border),
         ));
     }

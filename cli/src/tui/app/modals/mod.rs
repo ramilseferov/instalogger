@@ -132,24 +132,37 @@ impl App {
                     self.modal = Some(Modal::MediaViewer(state));
                 }
                 KeyCode::Char('o') => {
-                    let rel = state
-                        .current_slide()
+                    let cur_slide = state.current_slide();
+                    let rel = cur_slide
                         .map(|s| s.relative_path.clone())
                         .unwrap_or_default();
+                    let is_vid = state.is_current_video();
                     let hint = rel
                         .rsplit('/')
                         .next()
                         .filter(|s| !s.is_empty())
-                        .unwrap_or(&state.item_id)
-                        .to_string();
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| {
+                            format!(
+                                "{}_slide_{}.{}",
+                                state.item_id,
+                                state.slide_idx,
+                                if is_vid { "mp4" } else { "jpg" }
+                            )
+                        });
                     let (local, cached, api, tx) = (
                         state.resolved_local_path.clone(),
                         state.cached_bytes.clone(),
                         self.api.clone(),
                         self.bg_tx.clone(),
                     );
+                    let kind = state.kind;
+                    let is_carousel = state.slides.len() > 1;
+                    let target_id = state.target_id.clone();
+                    let item_id = state.item_id.clone();
+                    let slide_idx = state.slide_idx;
                     tokio::spawn(async move {
-                        let bytes_to_open = if cached.is_some() {
+                        let mut bytes_to_open = if cached.is_some() {
                             cached
                         } else if local.is_some() {
                             None
@@ -158,6 +171,16 @@ impl App {
                         } else {
                             None
                         };
+                        if bytes_to_open.is_none()
+                            && local.is_none()
+                            && kind == MediaViewerKind::Media
+                            && is_carousel
+                        {
+                            bytes_to_open = api
+                                .download_media_asset_bytes(&target_id, &item_id, slide_idx)
+                                .await
+                                .ok();
+                        }
                         let res = media_viewer::open_in_native_viewer(
                             local.as_deref(),
                             bytes_to_open.as_deref(),

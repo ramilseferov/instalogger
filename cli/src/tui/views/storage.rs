@@ -96,14 +96,14 @@ pub(super) fn render_storage(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
         .constraints([Constraint::Length(7), Constraint::Min(6)])
         .split(area);
 
-    let bar_w = chunks[0].width.saturating_sub(6) as usize;
+    let bar_w = chunks[0].width.saturating_sub(4) as usize;
     let cache_bytes = st.repost_cache_bytes + st.comment_cache_bytes;
-    let misc_bytes = st.logs_bytes + st.orphan_bytes;
     let segments = [
         (st.archives_bytes, p.accent),
         (st.db_bytes, p.success),
         (cache_bytes, p.warning),
-        (misc_bytes, p.danger),
+        (st.logs_bytes, p.text_muted),
+        (st.orphan_bytes, p.danger),
     ];
 
     let vault_lbl = if st.vault_isolated {
@@ -130,20 +130,23 @@ pub(super) fn render_storage(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
         Line::from(segmented_bar_spans(p, &segments, st.total_bytes, bar_w)),
         Line::from(vec![
             Span::styled("■ ", Style::default().fg(p.accent)),
-            Span::raw(format!("{}: {}   ", tr(l, Key::StorageArchives), format_bytes(st.archives_bytes))),
+            Span::raw(format!("{}: {}  ", tr(l, Key::StorageArchives), format_bytes(st.archives_bytes))),
             Span::styled("■ ", Style::default().fg(p.success)),
-            Span::raw(format!("{}: {}   ", tr(l, Key::StorageDb), format_bytes(st.db_bytes))),
+            Span::raw(format!("{}: {}  ", tr(l, Key::StorageDb), format_bytes(st.db_bytes))),
             Span::styled("■ ", Style::default().fg(p.warning)),
-            Span::raw(format!("{}: {}   ", tr(l, Key::StorageCache), format_bytes(cache_bytes))),
+            Span::raw(format!("{}: {}  ", tr(l, Key::StorageCache), format_bytes(cache_bytes))),
+            Span::styled("■ ", Style::default().fg(p.text_muted)),
+            Span::raw(format!("Logs: {}  ", format_bytes(st.logs_bytes))),
             Span::styled("■ ", Style::default().fg(p.danger)),
-            Span::raw(format!("{}: {}", tr(l, Key::StorageLogsOrphans), format_bytes(misc_bytes))),
+            Span::raw(format!("Orphans: {} ({})", format_bytes(st.orphan_bytes), st.orphan_dirs)),
         ]),
         Line::from(Span::styled(
             format!(
-                "[z] ZIP  [m] Clean Profile  [l] Logs ({})  [c] Cache ({})  [o] Orphans ({})",
+                "[z] ZIP  [m] Clean Profile  [l] Logs ({})  [c] Cache ({})  [o] Orphans ({} · {})",
                 format_bytes(st.logs_bytes),
                 format_bytes(cache_bytes),
-                st.orphan_dirs
+                st.orphan_dirs,
+                format_bytes(st.orphan_bytes)
             ),
             p.style_muted(),
         )),

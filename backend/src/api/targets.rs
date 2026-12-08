@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
+    http::{header, StatusCode},
     response::IntoResponse,
     Json,
 };
@@ -406,11 +406,160 @@ pub async fn get_media_assets(
     State(state): State<Arc<AppState>>,
     Path((_target_id, media_id)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    let assets = state.db.list_media_assets(&media_id).unwrap_or_default();
+    let mut assets = state.db.list_media_assets(&media_id).unwrap_or_default();
+    if let Ok(Some(parent)) = state.db.get_media(&media_id) {
+        if let Some(first) = assets.iter_mut().find(|a| a.position == 0) {
+            if first.relative_file_path.is_empty() && !parent.relative_file_path.is_empty() {
+                if let Some(fs_path) = crate::vault::resolve_archive_path(&parent.relative_file_path) {
+                    if let Ok(meta) = std::fs::metadata(&fs_path) {
+                        if meta.is_file() && meta.len() > 0 {
+                            first.relative_file_path = parent.relative_file_path;
+                            first.file_size_bytes = meta.len() as i64;
+                        }
+                    }
+                }
+            }
+        }
+    }
     (
         StatusCode::OK,
         Json(json!({ "status": "ok", "assets": assets })),
     )
+}
+
+pub async fn serve_media_asset_file(
+    State(state): State<Arc<AppState>>,
+    Path((target_id, media_id, position)): Path<(String, String, i64)>,
+) -> impl IntoResponse {
+    let assets = state.db.list_media_assets(&media_id).unwrap_or_default();
+    let Some(mut asset) = assets.into_iter().find(|a| a.position == position) else {
+        return (
+            StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, "text/plain")],
+            Vec::new(),
+        )
+            .into_response();
+    };
+
+    let content_type_for = |media_type: &str, path: &str| -> &'static str {
+        let low = path.to_ascii_lowercase();
+        if low.ends_with(".mp4") || media_type.eq_ignore_ascii_case("video") {
+            "video/mp4"
+        } else if low.ends_with(".png") {
+            "image/png"
+        } else if low.ends_with(".webp") {
+            "image/webp"
+        } else {
+            "image/jpeg"
+        }
+    };
+
+    if !asset.relative_file_path.is_empty() {
+        if let Some(fs_path) = crate::vault::resolve_archive_path(&asset.relative_file_path) {
+            if let Ok(bytes) = std::fs::read(&fs_path) {
+                if !bytes.is_empty() {
+                    let ct = content_type_for(&asset.media_type, &asset.relative_file_path);
+                    return (StatusCode::OK, [(header::CONTENT_TYPE, ct)], bytes).into_response();
+                }
+            }
+        }
+    }
+
+    if position == 0 {
+        if let Ok(Some(parent)) = state.db.get_media(&media_id) {
+            if let Some(fs_path) = crate::vault::resolve_archive_path(&parent.relative_file_path) {
+                if let Ok(bytes) = std::fs::read(&fs_path) {
+                    if !bytes.is_empty() {
+                        asset.relative_file_path = parent.relative_file_path.clone();
+                        asset.file_size_bytes = bytes.len() as i64;
+                        let _ = state.db.upsert_media_assets(std::slice::from_ref(&asset));
+                        let ct = content_type_for(&asset.media_type, &asset.relative_file_path);
+                        return (StatusCode::OK, [(header::CONTENT_TYPE, ct)], bytes).into_response();
+                    }
+                }
+            }
+        }
+    }
+
+    let url = asset.cdn_url.trim();
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return (
+            StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, "text/plain")],
+            Vec::new(),
+        )
+            .into_response();
+    }
+
+    let mut builder = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .no_proxy()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+    match state.network_shield.effective_route_uri("media_downloads") {
+        Ok(Some(proxy_uri)) => {
+            if let Ok(px) = reqwest::Proxy::all(&proxy_uri) {
+                builder = builder.proxy(px);
+            } else {
+                return (StatusCode::BAD_GATEWAY, [(header::CONTENT_TYPE, "text/plain")], Vec::new())
+                    .into_response();
+            }
+        }
+        Ok(None) => {}
+        Err(_) => {
+            return (StatusCode::SERVICE_UNAVAILABLE, [(header::CONTENT_TYPE, "text/plain")], Vec::new())
+                .into_response();
+        }
+    }
+
+    let Ok(client) = builder.build() else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, [(header::CONTENT_TYPE, "text/plain")], Vec::new())
+            .into_response();
+    };
+    let Ok(resp) = client.get(url).send().await else {
+        return (StatusCode::BAD_GATEWAY, [(header::CONTENT_TYPE, "text/plain")], Vec::new())
+            .into_response();
+    };
+    if !resp.status().is_success() {
+        return (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "text/plain")], Vec::new())
+            .into_response();
+    }
+    let Ok(bytes) = resp.bytes().await else {
+        return (StatusCode::BAD_GATEWAY, [(header::CONTENT_TYPE, "text/plain")], Vec::new())
+            .into_response();
+    };
+    if bytes.len() <= 128 {
+        return (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "text/plain")], Vec::new())
+            .into_response();
+    }
+
+    let eff_target = if asset.target_id.is_empty() {
+        target_id
+    } else {
+        asset.target_id.clone()
+    };
+    let safe_tid = crate::vault::sanitize_id(&eff_target);
+    let shortcode = media_id
+        .strip_prefix("post_")
+        .or_else(|| media_id.strip_prefix("reel_"))
+        .unwrap_or(&media_id);
+    let safe_code = crate::vault::sanitize_id(shortcode);
+    let ext = if asset.media_type.eq_ignore_ascii_case("video") {
+        "mp4"
+    } else {
+        "jpg"
+    };
+    let posts_dir = crate::vault::target_dir(&safe_tid).join("posts");
+    crate::vault::ensure_private_dir(&posts_dir);
+    let fname = format!("{}_slide_{}.{}", safe_code, position, ext);
+    let dest = posts_dir.join(&fname);
+    if std::fs::write(&dest, &bytes).is_ok() {
+        asset.relative_file_path = format!("archives/{}/posts/{}", safe_tid, fname);
+        asset.file_size_bytes = bytes.len() as i64;
+        let _ = state.db.upsert_media_assets(std::slice::from_ref(&asset));
+    }
+
+    let ct = content_type_for(&asset.media_type, &fname);
+    (StatusCode::OK, [(header::CONTENT_TYPE, ct)], bytes.to_vec()).into_response()
 }
 
 pub async fn delete_target_media_item(

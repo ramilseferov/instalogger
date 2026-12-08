@@ -1468,8 +1468,21 @@ impl Scheduler {
             .list_media_by_target(target_id, None)
             .unwrap_or_default();
 
-        // Upsert items into SQLite immediately so Gallery shows them right away
+        let safe_tid = crate::vault::sanitize_id(target_id);
         for item in &blitz.items {
+            let default_ext = if item.media_type == "reel" { "mp4" } else { "jpg" };
+            let normalized_rel = item
+                .relative_file_path
+                .as_deref()
+                .and_then(|raw| {
+                    let trimmed = raw.trim().trim_start_matches('/');
+                    let rest = trimmed.strip_prefix("archives/")?;
+                    let (_, tail) = rest.split_once('/')?;
+                    (!tail.is_empty()).then(|| format!("archives/{}/{}", safe_tid, tail))
+                })
+                .unwrap_or_else(|| {
+                    format!("archives/{}/{}s/{}.{}", safe_tid, item.media_type, item.shortcode, default_ext)
+                });
             let media = ArchivedMedia {
                 id: item.id.clone(),
                 target_id: target_id.to_string(),
@@ -1477,10 +1490,7 @@ impl Scheduler {
                 highlight_title: item.highlight_title.clone(),
                 caption: Some(item.caption.clone()),
                 cdn_url: item.cdn_url.clone(),
-                relative_file_path: item
-                    .relative_file_path
-                    .clone()
-                    .unwrap_or_else(|| format!("archives/{}/{}s/{}.jpg", target_id, item.media_type, item.shortcode)),
+                relative_file_path: normalized_rel,
                 file_size_bytes: 0,
                 posted_at: DateTime::from_timestamp(item.posted_at, 0).unwrap_or_else(Utc::now),
                 download_status: "pending".to_string(),

@@ -56,6 +56,7 @@ archives/*
 data/*.db
 data/*.db-wal
 data/*.db-shm
+data/ig_doc_ids_cache.json
 
 # OS, Editor & Platform temporary files
 .DS_Store

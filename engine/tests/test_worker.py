@@ -125,5 +125,33 @@ class TestWorker(unittest.TestCase):
         self.assertIsNotNone(dist)
         self.assertLessEqual(dist, 8)
 
+    def test_doc_id_registry_extracts_and_caches(self):
+        import os
+        import tempfile
+        from engine.doc_id_registry import (
+            extract_doc_ids_from_text,
+            get_doc_ids,
+            save_cached_doc_ids,
+        )
+
+        sample = '{"PolarisProfilePostsTabContentQuery_connection":{"queryID":"29059488230420563"},"PolarisPostRootQuery":{"doc_id":"29317772057850588"}}'
+        extracted = extract_doc_ids_from_text(sample)
+        self.assertIn("29059488230420563", extracted.get("profile_posts_conn", []))
+        self.assertIn("29317772057850588", extracted.get("post_root", []))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = os.path.join(tmp, "doc_ids.json")
+            prev = os.environ.get("INSTALOGGER_DOC_ID_CACHE")
+            os.environ["INSTALOGGER_DOC_ID_CACHE"] = cache_file
+            try:
+                save_cached_doc_ids({"post_root": ["9999999999999999"]})
+                ordered = get_doc_ids("post_root")
+                self.assertEqual(ordered[0], "9999999999999999")
+            finally:
+                if prev is None:
+                    os.environ.pop("INSTALOGGER_DOC_ID_CACHE", None)
+                else:
+                    os.environ["INSTALOGGER_DOC_ID_CACHE"] = prev
+
 if __name__ == "__main__":
     unittest.main()

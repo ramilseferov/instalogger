@@ -15,9 +15,13 @@ impl App {
     pub fn on_paste(&mut self, text: &str) {
         let clean = text.trim_matches(['\r', '\n']);
         if self.screen == Screen::Locked {
+            if self.pin_submitting {
+                return;
+            }
             for c in clean.chars().filter(|c| c.is_ascii_digit()) {
                 if self.pin_buffer.len() < 12 {
                     self.pin_buffer.push(c);
+                    self.lock_error = None;
                 }
             }
             return;
@@ -38,6 +42,8 @@ impl App {
         });
         self.auth.locked = true;
         self.pin_buffer.clear();
+        self.pin_submitting = false;
+        self.pin_visible = false;
         self.lock_error = None;
         self.modal = None;
         self.screen = Screen::Locked;
@@ -97,8 +103,22 @@ impl App {
     }
 
     fn handle_locked_key(&mut self, key: KeyEvent) {
+        if matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) {
+            self.should_quit = true;
+            return;
+        }
+        if self.pin_submitting {
+            return;
+        }
+        if key.code == KeyCode::Char('u') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.pin_buffer.clear();
+            self.lock_error = None;
+            return;
+        }
         match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => self.should_quit = true,
+            KeyCode::Char('v') | KeyCode::Char('V') => {
+                self.pin_visible = !self.pin_visible;
+            }
             KeyCode::Backspace => {
                 self.pin_buffer.pop();
                 self.lock_error = None;
@@ -109,11 +129,13 @@ impl App {
                     self.lock_error = None;
                 }
             }
-            KeyCode::Enter => {
+            KeyCode::Enter | KeyCode::Char('\n') | KeyCode::Char('\r') => {
                 if self.pin_buffer.len() < 4 {
                     self.lock_error = Some("PIN must be 4-12 digits".into());
                     return;
                 }
+                self.pin_submitting = true;
+                self.lock_error = None;
                 let (pin, api, tx, lang) = (
                     self.pin_buffer.clone(),
                     self.api.clone(),
@@ -123,10 +145,18 @@ impl App {
                 tokio::spawn(async move {
                     let msg = match api.auth_unlock(&pin).await {
                         Ok(resp) => BgResult::AuthUnlocked(resp),
-                        Err(ApiError::RateLimited) => {
-                            BgResult::AuthFailed(tr(lang, Key::LockRateLimited).into())
-                        }
-                        Err(_) => BgResult::AuthFailed(tr(lang, Key::LockWrongPin).into()),
+                        Err(ApiError::AuthRequired) => BgResult::AuthFailed {
+                            message: tr(lang, Key::LockWrongPin).into(),
+                            clear_buffer: true,
+                        },
+                        Err(ApiError::RateLimited) => BgResult::AuthFailed {
+                            message: tr(lang, Key::LockRateLimited).into(),
+                            clear_buffer: true,
+                        },
+                        Err(err) => BgResult::AuthFailed {
+                            message: err.to_string(),
+                            clear_buffer: false,
+                        },
                     };
                     let _ = tx.send(msg).await;
                 });

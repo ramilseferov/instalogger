@@ -124,16 +124,18 @@ fn sessions(state: &AppState) -> Result<MutexGuard<'_, Sessions>, ApiError> {
 }
 
 fn stored_pin(db: &Database) -> Result<String, ApiError> {
-    db.get_setting("dashboard_pin_hash")
-        .ok()
-        .flatten()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Dashboard PIN is unavailable",
-            )
-        })
+    for attempt in 0..3 {
+        match db.get_setting("dashboard_pin_hash") {
+            Ok(Some(v)) if !v.trim().is_empty() => return Ok(v),
+            Ok(_) => break,
+            Err(_) if attempt < 2 => std::thread::sleep(Duration::from_millis(40)),
+            Err(_) => break,
+        }
+    }
+    Err(error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Dashboard PIN is unavailable",
+    ))
 }
 
 fn timeout(db: &Database) -> Result<i64, ApiError> {
@@ -423,11 +425,12 @@ pub async fn unlock_pin(
     if !same_origin_ok(&headers) {
         return Err(error(StatusCode::FORBIDDEN, "Cross-origin request rejected"));
     }
+    let stored = stored_pin(&state.db)?;
+    let ttl_minutes = timeout(&state.db)?;
     let mut guard = sessions(&state)?;
     if guard.retry_after.is_some_and(|t| t > Instant::now()) {
         return Err(error(StatusCode::TOO_MANY_REQUESTS, "Try again later"));
     }
-    let stored = stored_pin(&state.db)?;
     let pin = payload.pin.trim();
     if !valid_pin(pin) || !verify_stored_pin(&stored, pin) {
         guard.failures += 1;
@@ -437,7 +440,7 @@ pub async fn unlock_pin(
         }
         return Err(error(StatusCode::UNAUTHORIZED, "Incorrect PIN"));
     }
-    Ok(issue(&mut guard, timeout(&state.db)?))
+    Ok(issue(&mut guard, ttl_minutes))
 }
 
 pub async fn lock_dashboard(
