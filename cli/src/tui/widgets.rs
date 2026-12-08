@@ -213,6 +213,100 @@ pub fn render_modal(
             );
             f.render_widget(p, rect);
         }
+        Modal::MediaViewer(state) => {
+            crate::tui::media_viewer::render_media_viewer_modal(f, area, palette, state);
+        }
+        Modal::DetailViewer {
+            title,
+            lines,
+            scroll,
+        } => {
+            let pct_w = if area.width >= 80 { 78 } else { 94 };
+            let h = (lines.len() as u16 + 5).clamp(9, area.height.saturating_sub(2).max(9));
+            let rect = centered_rect(pct_w, h, area);
+            f.render_widget(Clear, rect);
+            let outer = Block::default()
+                .borders(Borders::ALL)
+                .border_style(palette.style_border(true))
+                .style(Style::default().bg(palette.bg_surface))
+                .title(format!(" {} ", title));
+            let inner = outer.inner(rect);
+            f.render_widget(outer, rect);
+
+            let body_lines: Vec<Line> = lines
+                .iter()
+                .map(|l| Line::from(Span::styled(l.clone(), Style::default().fg(palette.text_primary))))
+                .collect();
+            let v = ratatui::layout::Layout::default()
+                .direction(ratatui::layout::Direction::Vertical)
+                .constraints([
+                    ratatui::layout::Constraint::Min(3),
+                    ratatui::layout::Constraint::Length(1),
+                ])
+                .split(inner);
+            f.render_widget(
+                Paragraph::new(body_lines)
+                    .wrap(Wrap { trim: false })
+                    .scroll((*scroll, 0)),
+                v[0],
+            );
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    "[↑/↓ / j/k] Scroll   [Enter / Esc] Close",
+                    palette.style_muted(),
+                )),
+                v[1],
+            );
+        }
+        Modal::PostPicker {
+            items, selected, ..
+        } => {
+            let pct_w = if area.width >= 80 { 76 } else { 94 };
+            let h = (items.len().min(12) as u16 + 5).clamp(8, area.height.saturating_sub(2).max(8));
+            let rect = centered_rect(pct_w, h, area);
+            f.render_widget(Clear, rect);
+            let outer = Block::default()
+                .borders(Borders::ALL)
+                .border_style(palette.style_border(true))
+                .style(Style::default().bg(palette.bg_surface))
+                .title(" Select Post for Comments ");
+            let inner = outer.inner(rect);
+            f.render_widget(outer, rect);
+
+            let v = ratatui::layout::Layout::default()
+                .direction(ratatui::layout::Direction::Vertical)
+                .constraints([
+                    ratatui::layout::Constraint::Min(3),
+                    ratatui::layout::Constraint::Length(1),
+                ])
+                .split(inner);
+
+            let list_items: Vec<ratatui::widgets::ListItem> = items
+                .iter()
+                .map(|(_, label)| {
+                    ratatui::widgets::ListItem::new(Line::from(format!(
+                        " {}",
+                        truncate_display(label, v[0].width.saturating_sub(3) as usize)
+                    )))
+                })
+                .collect();
+            let mut st = ratatui::widgets::ListState::default();
+            if !list_items.is_empty() {
+                st.select(Some((*selected).min(list_items.len() - 1)));
+            }
+            f.render_stateful_widget(
+                ratatui::widgets::List::new(list_items).highlight_style(palette.style_selected()),
+                v[0],
+                &mut st,
+            );
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    "[↑/↓] Move   [Enter] Select Post   [Esc] Cancel",
+                    palette.style_muted(),
+                )),
+                v[1],
+            );
+        }
         Modal::Help => {
             let rect = centered_rect(78, 17, area);
             f.render_widget(Clear, rect);

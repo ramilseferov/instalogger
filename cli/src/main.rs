@@ -284,4 +284,173 @@ mod tests {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }
+
+    #[test]
+    fn tui_renders_profile_detail_tabs_braille_chart_and_media_viewer_across_sizes() {
+        let caps = TerminalCaps {
+            color: theme::ColorTier::Truecolor,
+            unicode: true,
+            is_tty: true,
+            polarity: config::ThemePolarity::Dark,
+        };
+        let (tx, _rx) = mpsc::channel(16);
+        let mut app = tui::app::App::new(
+            CliConfig::default(),
+            config::Lang::Az,
+            ApiClient::new("http://127.0.0.1:3000"),
+            caps,
+            tx,
+        );
+        app.screen = tui::app::Screen::ProfileDetail;
+        app.detail_target = Some(api::dto::Target {
+            id: "1000000101".into(),
+            username: "sample_creator".into(),
+            full_name: "Sample Creator".into(),
+            biography: "Demo profile bio".into(),
+            status: "active".into(),
+            followers_count: 1520,
+            following_count: 310,
+            media_count: 42,
+            check_interval_seconds: 120,
+            ..Default::default()
+        });
+        app.detail_history = vec![
+            api::dto::FollowerHistoryPoint {
+                id: 1,
+                target_id: "1000000101".into(),
+                followers_count: 1400,
+                following_count: 305,
+                media_count: 40,
+                recorded_at: "2026-12-01T10:00:00Z".into(),
+            },
+            api::dto::FollowerHistoryPoint {
+                id: 2,
+                target_id: "1000000101".into(),
+                followers_count: 1475,
+                following_count: 308,
+                media_count: 41,
+                recorded_at: "2026-12-04T12:00:00Z".into(),
+            },
+            api::dto::FollowerHistoryPoint {
+                id: 3,
+                target_id: "1000000101".into(),
+                followers_count: 1520,
+                following_count: 310,
+                media_count: 42,
+                recorded_at: "2026-12-08T01:00:00Z".into(),
+            },
+        ];
+        app.detail_media.push(api::dto::ArchivedMedia {
+            id: "C9xDemoPost".into(),
+            target_id: "1000000101".into(),
+            media_type: "carousel".into(),
+            caption: Some("Sample archived caption".into()),
+            download_status: "completed".into(),
+            file_size_bytes: 245_000,
+            posted_at: "2026-12-07T18:00:00Z".into(),
+            ..Default::default()
+        });
+        app.detail_comments.push(api::dto::PostComment {
+            id: "cm_1".into(),
+            post_id: "C9xDemoPost".into(),
+            target_id: "1000000101".into(),
+            author_username: "demo_commenter".into(),
+            text: "Great update!".into(),
+            like_count: 12,
+            is_deleted: true,
+            created_at: "2026-12-07T19:00:00Z".into(),
+            ..Default::default()
+        });
+        app.detail_logs.push(api::dto::ChangeLog {
+            id: 1,
+            target_id: "1000000101".into(),
+            event_type: "followers_change".into(),
+            old_value: "1475".into(),
+            new_value: "1520".into(),
+            timestamp: "2026-12-08T01:00:00Z".into(),
+        });
+
+        for (w, h) in [(36u16, 12u16), (46, 22), (80, 24), (120, 34)] {
+            for tab in tui::app::ProfileTab::ALL {
+                app.detail_tab = tab;
+                app.modal = None;
+                let backend = TestBackend::new(w, h);
+                let mut term = Terminal::new(backend).unwrap();
+                term.draw(|f| tui::views::render(f, &app)).unwrap();
+
+                let buf = term.backend().buffer();
+                let mut text = String::new();
+                for cell in buf.content() {
+                    text.push_str(cell.symbol());
+                }
+                for banned in ["AES-256", "SQLite WAL", "ProviderId", "SHA-256"] {
+                    assert!(
+                        !text.contains(banned),
+                        "Jargon leaked in {:?} at {}x{}: {}",
+                        tab, w, h, banned
+                    );
+                }
+            }
+
+            // Also verify MediaViewer modal renders cleanly across all viewport breakpoints
+            app.detail_tab = tui::app::ProfileTab::Media;
+            app.modal = Some(tui::app::Modal::MediaViewer(
+                tui::media_viewer::MediaViewerState {
+                    kind: tui::media_viewer::MediaViewerKind::Media,
+                    target_id: "1000000101".into(),
+                    target_username: "sample_creator".into(),
+                    item_id: "C9xDemoPost".into(),
+                    shortcode: Some("C9xDemoPost".into()),
+                    title: "Media (carousel)".into(),
+                    media_type: "carousel".into(),
+                    caption: "Sample archived caption".into(),
+                    status: "completed".into(),
+                    is_vanished: false,
+                    posted_at: "2026-12-07T18:00:00Z".into(),
+                    slides: vec![tui::media_viewer::MediaSlide {
+                        label: "Slide 1".into(),
+                        media_type: "image".into(),
+                        relative_path: "1000000101/posts/C9xDemoPost.jpg".into(),
+                        file_size_bytes: 245_000,
+                        cdn_url: String::new(),
+                    }],
+                    slide_idx: 0,
+                    preview_lines: vec![ratatui::text::Line::from("▀▀▀▀")],
+                    preview_loading: false,
+                    preview_error: None,
+                    image_dims: Some((1080, 1080)),
+                    resolved_local_path: None,
+                    cached_bytes: None,
+                },
+            ));
+            let backend = TestBackend::new(w, h);
+            let mut term = Terminal::new(backend).unwrap();
+            term.draw(|f| tui::views::render(f, &app)).unwrap();
+        }
+
+        // Verify CLI multi-line Braille chart renders cleanly in Unicode and ASCII modes
+        let cli_uni = output::render_braille_chart(
+            &[1400, 1475, 1520],
+            &[305, 308, 310],
+            &[
+                "2026-12-01T10:00:00Z".into(),
+                "2026-12-04T12:00:00Z".into(),
+                "2026-12-08T01:00:00Z".into(),
+            ],
+            44,
+            8,
+            true,
+        );
+        assert!(cli_uni.contains('│'));
+        assert!(cli_uni.contains("12-01"));
+        let cli_ascii = output::render_braille_chart(
+            &[1400, 1475, 1520],
+            &[305, 308, 310],
+            &["2026-12-01T10:00:00Z".into(), "2026-12-08T01:00:00Z".into()],
+            44,
+            8,
+            false,
+        );
+        assert!(cli_ascii.contains('*'));
+    }
 }

@@ -43,9 +43,7 @@ pub async fn run(ctx: &AppCtx, action: NetCmd) -> Result<(), ApiError> {
         NetCmd::Rotate => {
             let sp = spinner(&ctx.out, "Rotating Network Shield exit IP...");
             let (probe, st) = with_auth(ctx, || ctx.api.rotate_network_ip()).await?;
-            if let Some(pb) = sp {
-                pb.finish_and_clear();
-            }
+            sp.finish_and_clear();
             if ctx.out.json {
                 ctx.out.print_json(&serde_json::json!({ "probe": probe, "status": st }));
             } else if probe.ok {
@@ -66,9 +64,7 @@ pub async fn run(ctx: &AppCtx, action: NetCmd) -> Result<(), ApiError> {
         NetCmd::Test => {
             let sp = spinner(&ctx.out, "Testing active Network Shield route...");
             let (probe, st) = with_auth(ctx, || ctx.api.test_network_route()).await?;
-            if let Some(pb) = sp {
-                pb.finish_and_clear();
-            }
+            sp.finish_and_clear();
             if ctx.out.json {
                 ctx.out.print_json(&serde_json::json!({ "probe": probe, "status": st }));
             } else if probe.ok {
@@ -209,9 +205,7 @@ async fn run_proxy(ctx: &AppCtx, action: NetProxyCmd) -> Result<(), ApiError> {
         NetProxyCmd::Test { id } => {
             let sp = spinner(&ctx.out, &format!("Testing proxy {}...", id));
             let (probe, st) = with_auth(ctx, || ctx.api.test_network_proxy(&id)).await?;
-            if let Some(pb) = sp {
-                pb.finish_and_clear();
-            }
+            sp.finish_and_clear();
             if ctx.out.json {
                 ctx.out.print_json(&serde_json::json!({ "probe": probe, "status": st }));
             } else if probe.ok {
@@ -272,9 +266,7 @@ async fn run_tor(ctx: &AppCtx, action: NetTorCmd) -> Result<(), ApiError> {
         NetTorCmd::Start => {
             let sp = spinner(&ctx.out, "Starting isolated Tor engine...");
             let st = with_auth(ctx, || ctx.api.start_network_tor()).await?;
-            if let Some(pb) = sp {
-                pb.finish_and_clear();
-            }
+            sp.finish_and_clear();
             if ctx.out.json {
                 ctx.out.print_json(&st);
             } else if st.tor.state == "error" {

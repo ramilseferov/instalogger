@@ -1,4 +1,4 @@
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
@@ -6,437 +6,14 @@ use ratatui::Frame;
 
 use crate::i18n::{tr, Key};
 use crate::output::table::truncate_display;
-use crate::output::{
-    format_bytes, format_count, format_relative_time, format_speed, human_provider_name,
-    render_sparkline,
-};
-use crate::theme::{logo_tui_lines, LogoSize};
+use crate::output::{format_bytes, format_count, format_relative_time, format_speed, human_provider_name};
 use crate::tui::app::*;
-use crate::tui::layout::{centered_rect, split_frame, Breakpoint};
-use crate::tui::widgets::{progress_spans, render_modal, render_toast, segmented_bar_spans};
+use crate::tui::layout::Breakpoint;
+use crate::tui::widgets::{progress_spans, segmented_bar_spans};
 
-pub fn render(f: &mut Frame, app: &App) {
-    let area = f.area();
-    if app.palette.bg_canvas != ratatui::style::Color::Reset {
-        f.render_widget(
-            Block::default().style(Style::default().bg(app.palette.bg_canvas)),
-            area,
-        );
-    }
+use super::{on_off, scope_pill, yn};
 
-    let bp = Breakpoint::classify(area);
-    if bp == Breakpoint::Micro {
-        render_micro_guard(f, area, app);
-        return;
-    }
-
-    match app.screen {
-        Screen::Offline => render_offline_screen(f, area, app),
-        Screen::Locked => render_lock_screen(f, area, app),
-        Screen::ProfileDetail => render_profile_detail(f, area, app, bp),
-        Screen::Main => render_main_studio(f, area, app),
-    }
-
-    if let Some(ref modal) = app.modal {
-        let matches = if let Modal::CommandPalette { ref query, .. } = modal {
-            app.build_palette_matches(query)
-        } else {
-            Vec::new()
-        };
-        render_modal(f, area, &app.palette, app.lang, modal, &matches);
-    }
-    if let Some(ref toast) = app.toast {
-        render_toast(f, area, &app.palette, toast);
-    }
-}
-
-fn render_micro_guard(f: &mut Frame, area: Rect, app: &App) {
-    let msg = format!(
-        "{}\n({}x{})",
-        tr(app.lang, Key::MicroScreenHint),
-        area.width,
-        area.height
-    );
-    let p = Paragraph::new(msg)
-        .alignment(Alignment::Center)
-        .style(app.palette.style_muted())
-        .wrap(Wrap { trim: true });
-    f.render_widget(p, area);
-}
-
-fn render_offline_screen(f: &mut Frame, area: Rect, app: &App) {
-    let wide_card = area.width >= 60;
-    let rect = centered_rect(if wide_card { 84 } else { 94 }, if wide_card { 18 } else { 16 }, area);
-    let logo_size = if rect.width >= 56 {
-        LogoSize::Full
-    } else if rect.width >= 42 {
-        LogoSize::Compact
-    } else {
-        LogoSize::Mini
-    };
-    let meta = vec![
-        format!("INSTALOGGER  v{}", app.service_version),
-        tr(app.lang, Key::AppTagline).to_string(),
-        format!("○ {} · {}", tr(app.lang, Key::StatusOffline), app.api.base_url()),
-        String::new(),
-        tr(app.lang, Key::OfflineTitle).to_string(),
-    ];
-    let mut lines = logo_tui_lines(&app.palette, logo_size, &meta);
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        if app.starting_daemon {
-            "Starting background service..."
-        } else {
-            tr(app.lang, Key::OfflineSubtitle)
-        },
-        app.palette.style_muted(),
-    )));
-    lines.push(Line::from(""));
-    lines.push(Line::from(vec![
-        Span::styled(tr(app.lang, Key::OfflineStartHint), app.palette.style_accent()),
-        Span::raw("   "),
-        Span::styled(tr(app.lang, Key::OfflineRetryHint), Style::default().fg(app.palette.text_primary)),
-        Span::raw("   "),
-        Span::styled(format!("[q] {}", tr(app.lang, Key::Quit)), app.palette.style_muted()),
-    ]));
-
-    let p = Paragraph::new(lines)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(app.palette.style_border(true))
-                .padding(ratatui::widgets::Padding::new(2, 2, 1, 1)),
-        )
-        .wrap(Wrap { trim: false });
-    f.render_widget(p, rect);
-}
-
-fn render_lock_screen(f: &mut Frame, area: Rect, app: &App) {
-    let wide_card = area.width >= 60;
-    let rect = centered_rect(if wide_card { 84 } else { 94 }, if wide_card { 19 } else { 17 }, area);
-    let logo_size = if rect.width >= 56 {
-        LogoSize::Full
-    } else if rect.width >= 42 {
-        LogoSize::Compact
-    } else {
-        LogoSize::Mini
-    };
-    let meta = vec![
-        "INSTALOGGER".to_string(),
-        tr(app.lang, Key::LockTitle).to_string(),
-        format!(
-            "{} · {}m",
-            if app.auth.vault_isolated {
-                tr(app.lang, Key::VaultProtected)
-            } else {
-                tr(app.lang, Key::VaultStandard)
-            },
-            app.auth.timeout_minutes
-        ),
-    ];
-    let mut lines = logo_tui_lines(&app.palette, logo_size, &meta);
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        tr(app.lang, Key::LockSubtitle),
-        app.palette.style_muted(),
-    )));
-    let dot = if app.palette.unicode { "● " } else { "* " };
-    let masked = if app.pin_buffer.is_empty() {
-        "_ _ _ _".to_string()
-    } else {
-        dot.repeat(app.pin_buffer.len())
-    };
-    lines.push(Line::from(""));
-    lines.push(Line::from(vec![
-        Span::styled(format!("{}: ", tr(app.lang, Key::LockEnterPin)), app.palette.style_accent()),
-        Span::styled(
-            masked,
-            Style::default()
-                .fg(app.palette.text_primary)
-                .add_modifier(Modifier::BOLD),
-        ),
-    ]));
-    if let Some(ref err) = app.lock_error {
-        lines.push(Line::from(Span::styled(
-            err.clone(),
-            Style::default().fg(app.palette.danger),
-        )));
-    }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "[0-9] Enter PIN   [Enter] Unlock   [q] Quit",
-        app.palette.style_muted(),
-    )));
-
-    let p = Paragraph::new(lines)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(app.palette.style_border(true))
-                .padding(ratatui::widgets::Padding::new(2, 2, 1, 1)),
-        )
-        .wrap(Wrap { trim: false });
-    f.render_widget(p, rect);
-}
-
-fn render_main_studio(f: &mut Frame, area: Rect, app: &App) {
-    let zones = split_frame(area, app.show_inspector);
-
-    // Navigation
-    if let Some(nav_rect) = zones.nav {
-        if zones.bp == Breakpoint::Wide {
-            render_nav_sidebar(f, nav_rect, app);
-        } else {
-            render_nav_topbar(f, nav_rect, app);
-        }
-    }
-
-    // Header
-    render_header(f, zones.header, app, zones.bp);
-
-    // Main workspace
-    match app.workspace {
-        Workspace::Profiles => render_profiles(f, zones.main, app, zones.bp),
-        Workspace::Downloads => render_downloads(f, zones.main, app, zones.bp),
-        Workspace::Alerts => render_alerts(f, zones.main, app, zones.bp),
-        Workspace::Trackers => render_trackers(f, zones.main, app, zones.bp),
-        Workspace::Gateway => render_gateway(f, zones.main, app, zones.bp),
-        Workspace::Shield => render_shield(f, zones.main, app, zones.bp),
-        Workspace::Account => render_account(f, zones.main, app),
-        Workspace::Storage => render_storage(f, zones.main, app, zones.bp),
-        Workspace::Backup => render_backup(f, zones.main, app),
-        Workspace::System => render_system(f, zones.main, app),
-    }
-
-    // Optional Right Inspector (Wide breakpoint)
-    if let Some(insp) = zones.inspector {
-        render_inspector(f, insp, app);
-    }
-
-    // Context-sensitive Footer Keybar
-    render_footer(f, zones.footer, app, zones.bp);
-}
-
-fn render_nav_sidebar(f: &mut Frame, area: Rect, app: &App) {
-    let items: Vec<ListItem> = Workspace::ALL
-        .iter()
-        .enumerate()
-        .map(|(i, &ws)| {
-            let badge = match ws {
-                Workspace::Profiles => format!("[{}]", app.targets.len()),
-                Workspace::Downloads => {
-                    let act = app.downloads.summary.active + app.downloads.summary.queued;
-                    if act > 0 { format!("[{}]", act) } else { String::new() }
-                }
-                Workspace::Alerts => {
-                    if app.notifications.unread_count > 0 {
-                        format!("[{}!]", app.notifications.unread_count)
-                    } else {
-                        String::new()
-                    }
-                }
-                Workspace::Trackers => {
-                    if !app.trackers.is_empty() {
-                        format!("[{}]", app.trackers.len())
-                    } else {
-                        String::new()
-                    }
-                }
-                Workspace::Gateway => {
-                    if app.gateway.is_operational {
-                        "[OK]".to_string()
-                    } else {
-                        String::new()
-                    }
-                }
-                Workspace::Shield => {
-                    if app.shield.kill_switch_blocking {
-                        "[BLK]".to_string()
-                    } else if app.shield.config.mode != "direct" {
-                        format!("[{}]", app.shield.config.mode.to_uppercase())
-                    } else {
-                        String::new()
-                    }
-                }
-                Workspace::Storage => {
-                    if app.storage.total_bytes > 0 {
-                        format_bytes(app.storage.total_bytes)
-                    } else {
-                        String::new()
-                    }
-                }
-                _ => String::new(),
-            };
-            let prefix = if ws == app.workspace { ">" } else { " " };
-            let key_lbl = if i == 9 { "0".to_string() } else { (i + 1).to_string() };
-            let text = format!("{}{} {:<11} {}", prefix, key_lbl, truncate_display(ws.label(app.lang), 11), badge);
-            let style = if ws == app.workspace {
-                app.palette.style_selected()
-            } else {
-                Style::default().fg(app.palette.text_primary)
-            };
-            ListItem::new(Line::from(Span::styled(text, style)))
-        })
-        .collect();
-
-    let mark = if app.palette.unicode { "◉" } else { "(*)" };
-    let title = format!(" {} INSTALOGGER ", mark);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(app.palette.style_border(false))
-        .title(Span::styled(
-            title,
-            Style::default()
-                .fg(app.palette.brand_gradient_color(0.35))
-                .add_modifier(Modifier::BOLD),
-        ));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(9), Constraint::Length(2)])
-        .split(inner);
-
-    f.render_widget(List::new(items), chunks[0]);
-
-    let ws_dot = if app.ws_connected {
-        Span::styled(
-            if app.palette.unicode { "● " } else { "* " },
-            Style::default().fg(app.palette.success),
-        )
-    } else {
-        Span::styled(
-            if app.palette.unicode { "◌ " } else { ". " },
-            Style::default().fg(app.palette.warning),
-        )
-    };
-    let host_short = app
-        .api
-        .base_url()
-        .trim_start_matches("http://")
-        .trim_start_matches("https://");
-    let status = Paragraph::new(vec![
-        Line::from(vec![
-            ws_dot,
-            Span::styled(
-                format!("{} {}", tr(app.lang, Key::StatusLive), truncate_display(host_short, 13)),
-                app.palette.style_muted(),
-            ),
-        ]),
-        Line::from(Span::styled(
-            format!("v{}", app.service_version),
-            app.palette.style_muted(),
-        )),
-    ]);
-    f.render_widget(status, chunks[1]);
-}
-
-fn render_nav_topbar(f: &mut Frame, area: Rect, app: &App) {
-    let mut spans = Vec::new();
-    for (i, &ws) in Workspace::ALL.iter().enumerate() {
-        let is_cur = ws == app.workspace;
-        let key_lbl = if i == 9 { "0".to_string() } else { (i + 1).to_string() };
-        let label = format!(" {}:{} ", key_lbl, truncate_display(ws.label(app.lang), 8));
-        spans.push(Span::styled(
-            label,
-            if is_cur {
-                app.palette.style_selected()
-            } else {
-                app.palette.style_muted()
-            },
-        ));
-    }
-    let p = Paragraph::new(Line::from(spans)).block(
-        Block::default()
-            .borders(Borders::BOTTOM)
-            .border_style(app.palette.style_border(false)),
-    );
-    f.render_widget(p, area);
-}
-
-fn render_header(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
-    let live_dot = if app.ws_connected {
-        Span::styled(
-            if app.palette.unicode { "● " } else { "[LIVE] " },
-            Style::default().fg(app.palette.success),
-        )
-    } else {
-        Span::styled(
-            if app.palette.unicode { "○ " } else { "[SYNC] " },
-            Style::default().fg(app.palette.warning),
-        )
-    };
-
-    if bp == Breakpoint::Compact {
-        let mark = if app.palette.unicode { "◉" } else { "(*)" };
-        let line = Line::from(vec![
-            Span::styled(
-                mark,
-                Style::default()
-                    .fg(app.palette.brand_gradient_color(0.4))
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(" "),
-            live_dot,
-            Span::styled(
-                format!(
-                    "[{}/9] {}",
-                    (app.workspace as usize) + 1,
-                    app.workspace.label(app.lang)
-                ),
-                Style::default()
-                    .fg(app.palette.text_primary)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  "),
-            Span::styled(
-                if app.downloads.summary.active > 0 {
-                    format!("↓{}", app.downloads.summary.active)
-                } else if app.notifications.unread_count > 0 {
-                    format!("!{}", app.notifications.unread_count)
-                } else {
-                    String::new()
-                },
-                Style::default().fg(app.palette.accent),
-            ),
-        ]);
-        f.render_widget(Paragraph::new(line), area);
-        return;
-    }
-
-    let dl = &app.downloads.summary;
-    let right_meta = format!(
-        "Profiles: {} · Active DL: {} ({}) · Unread: {}",
-        app.targets.len(),
-        dl.active,
-        format_speed(dl.total_speed_bps),
-        app.notifications.unread_count
-    );
-    let line = Line::from(vec![
-        Span::raw(" "),
-        live_dot,
-        Span::styled(
-            app.workspace.label(app.lang),
-            Style::default()
-                .fg(app.palette.text_primary)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::raw("   "),
-        Span::styled(
-            truncate_display(&right_meta, area.width.saturating_sub(24) as usize),
-            app.palette.style_muted(),
-        ),
-    ]);
-    let p = Paragraph::new(line).block(
-        Block::default()
-            .borders(Borders::BOTTOM)
-            .border_style(app.palette.style_border(false)),
-    );
-    f.render_widget(p, area);
-}
-
-fn render_profiles(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
+pub(super) fn render_profiles(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
     let filter_labels = ["All", "Active", "Paused", "Turbo", "Private", "Error"];
     let title = format!(
         " {} · Filter: {} {} ",
@@ -532,7 +109,7 @@ fn render_profiles(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
     f.render_stateful_widget(widget, inner, &mut state);
 }
 
-fn render_downloads(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
+pub(super) fn render_downloads(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
     let s = &app.downloads.summary;
     let paused_banner = if s.paused_all { " · ALL PAUSED" } else { "" };
     let block = Block::default()
@@ -676,7 +253,7 @@ fn render_downloads(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
     );
 }
 
-fn render_alerts(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoint) {
+pub(super) fn render_alerts(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoint) {
     if app.notif_rules_mode {
         let block = Block::default()
             .borders(Borders::ALL)
@@ -784,11 +361,8 @@ fn render_alerts(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoint) {
     f.render_stateful_widget(List::new(items).highlight_style(app.palette.style_selected()), inner, &mut st);
 }
 
-fn yn(b: bool) -> &'static str {
-    if b { "✓" } else { "·" }
-}
 
-fn render_trackers(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoint) {
+pub(super) fn render_trackers(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoint) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(app.palette.style_border(true))
@@ -825,7 +399,7 @@ fn render_trackers(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoint) {
     f.render_stateful_widget(List::new(items).highlight_style(app.palette.style_selected()), inner, &mut st);
 }
 
-fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
+pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
     let gw = &app.gateway;
     let block = Block::default()
         .borders(Borders::ALL)
@@ -948,15 +522,8 @@ fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
     f.render_stateful_widget(List::new(items).highlight_style(app.palette.style_selected()), chunks[1], &mut st);
 }
 
-fn scope_pill(p: &crate::theme::Palette, label: &str, enabled: bool) -> Span<'static> {
-    if enabled {
-        Span::styled(label.to_string(), Style::default().fg(p.success))
-    } else {
-        Span::styled(label.to_string(), p.style_muted())
-    }
-}
 
-fn render_account(f: &mut Frame, area: Rect, app: &App) {
+pub(super) fn render_account(f: &mut Frame, area: Rect, app: &App) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(app.palette.style_border(true))
@@ -1011,7 +578,7 @@ fn render_account(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
-fn render_storage(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
+pub(super) fn render_storage(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
     let st = &app.storage;
     let block = Block::default()
         .borders(Borders::ALL)
@@ -1086,7 +653,7 @@ fn render_storage(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
     f.render_stateful_widget(List::new(items).highlight_style(app.palette.style_selected()), chunks[1], &mut state);
 }
 
-fn render_backup(f: &mut Frame, area: Rect, app: &App) {
+pub(super) fn render_backup(f: &mut Frame, area: Rect, app: &App) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(app.palette.style_border(true))
@@ -1118,7 +685,7 @@ fn render_backup(f: &mut Frame, area: Rect, app: &App) {
     f.render_stateful_widget(List::new(items).highlight_style(app.palette.style_selected()), inner, &mut st);
 }
 
-fn render_system(f: &mut Frame, area: Rect, app: &App) {
+pub(super) fn render_system(f: &mut Frame, area: Rect, app: &App) {
     let tabs = format!(
         " {} {} {} · [←/→] Switch ",
         if app.system_tab == SystemTab::Settings { "[Settings]" } else { "Settings" },
@@ -1165,32 +732,68 @@ fn render_system(f: &mut Frame, area: Rect, app: &App) {
             f.render_stateful_widget(List::new(items).highlight_style(app.palette.style_selected()), inner, &mut st);
         }
         SystemTab::Logs => {
-            let w = inner.width.saturating_sub(2) as usize;
-            let items: Vec<ListItem> = app
-                .logs
-                .iter()
-                .map(|e| {
-                    let ts = e.timestamp.get(11..19).unwrap_or(&e.timestamp);
-                    let lvl_col = match e.level.as_str() {
-                        "E" => app.palette.danger,
-                        "W" => app.palette.warning,
-                        "D" => app.palette.text_muted,
-                        _ => app.palette.success,
-                    };
-                    let msg_w = w.saturating_sub(26);
-                    ListItem::new(Line::from(vec![
-                        Span::styled(format!("{} ", ts), app.palette.style_muted()),
-                        Span::styled(format!("[{}] ", e.level), Style::default().fg(lvl_col)),
-                        Span::styled(format!("{:<11} ", truncate_display(&e.tag, 11)), Style::default().fg(app.palette.accent)),
-                        Span::raw(truncate_display(&e.message, msg_w)),
-                    ]))
-                })
-                .collect();
-            let mut st = ListState::default();
-            if !items.is_empty() {
+            let log_chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(1), Constraint::Min(3)])
+                .split(inner);
+
+            let lvl_lbl = app.logs_level.as_deref().unwrap_or("ALL");
+            let search_lbl = if app.logs_search.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" · Search: \"{}\"", truncate_display(&app.logs_search, 16))
+            };
+            let bar = format!(
+                "  Level: [{}]{} · Follow: {} · ({} entries)  [/] Search  [l] Level  [f] Follow  [e] Export  [Enter] Inspect",
+                lvl_lbl,
+                search_lbl,
+                if app.logs_follow { "ON" } else { "OFF" },
+                app.logs.len()
+            );
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    truncate_display(&bar, log_chunks[0].width as usize),
+                    app.palette.style_muted(),
+                )),
+                log_chunks[0],
+            );
+
+            if app.logs.is_empty() {
+                f.render_widget(
+                    Paragraph::new(format!("\n  {}", tr(app.lang, Key::EmptyLogs)))
+                        .style(app.palette.style_muted()),
+                    log_chunks[1],
+                );
+            } else {
+                let w = log_chunks[1].width.saturating_sub(2) as usize;
+                let items: Vec<ListItem> = app
+                    .logs
+                    .iter()
+                    .map(|e| {
+                        let ts = e.timestamp.get(11..19).unwrap_or(&e.timestamp);
+                        let lvl_col = match e.level.as_str() {
+                            "E" => app.palette.danger,
+                            "W" => app.palette.warning,
+                            "D" => app.palette.text_muted,
+                            _ => app.palette.success,
+                        };
+                        let msg_w = w.saturating_sub(26);
+                        ListItem::new(Line::from(vec![
+                            Span::styled(format!("{} ", ts), app.palette.style_muted()),
+                            Span::styled(format!("[{}] ", e.level), Style::default().fg(lvl_col)),
+                            Span::styled(format!("{:<11} ", truncate_display(&e.tag, 11)), Style::default().fg(app.palette.accent)),
+                            Span::raw(truncate_display(&e.message, msg_w)),
+                        ]))
+                    })
+                    .collect();
+                let mut st = ListState::default();
                 st.select(Some(app.logs_selected.min(items.len() - 1)));
+                f.render_stateful_widget(
+                    List::new(items).highlight_style(app.palette.style_selected()),
+                    log_chunks[1],
+                    &mut st,
+                );
             }
-            f.render_stateful_widget(List::new(items).highlight_style(app.palette.style_selected()), inner, &mut st);
         }
         SystemTab::Daemon => {
             let mut lines = vec![
@@ -1226,327 +829,8 @@ fn render_system(f: &mut Frame, area: Rect, app: &App) {
     }
 }
 
-fn on_off(b: bool) -> &'static str {
-    if b { "Enabled" } else { "Disabled" }
-}
 
-fn render_inspector(f: &mut Frame, area: Rect, app: &App) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(app.palette.style_border(false))
-        .title(" Inspector ");
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
-    let lines = match app.workspace {
-        Workspace::Profiles => {
-            if let Some(t) = app.filtered_targets().get(app.targets_selected) {
-                vec![
-                    Line::from(Span::styled(format!("@{}", t.username), app.palette.style_accent())),
-                    Line::from(Span::styled(t.full_name.clone(), app.palette.style_muted())),
-                    Line::from(""),
-                    Line::from(format!("Followers: {}", format_count(t.followers_count))),
-                    Line::from(format!("Following: {}", format_count(t.following_count))),
-                    Line::from(format!("Posts:     {}", format_count(t.media_count))),
-                    Line::from(format!("Status:    {}", t.status)),
-                    Line::from(format!("Interval:  {}s", t.check_interval_seconds)),
-                    Line::from(format!("Session:   {}", t.session_policy)),
-                    Line::from(format!("Cloud API: {}", t.api_gateway_policy)),
-                    Line::from(""),
-                    Line::from(Span::styled("[Enter] Full Profile Studio", app.palette.style_accent())),
-                    Line::from(Span::styled("[c] Check  [s] Sync  [p] Pause", app.palette.style_muted())),
-                    Line::from(Span::styled("[t] Turbo  [d] Remove", app.palette.style_muted())),
-                ]
-            } else {
-                vec![Line::from(Span::styled("No profile selected", app.palette.style_muted()))]
-            }
-        }
-        Workspace::Downloads => {
-            if let Some(d) = app.filtered_downloads().get(app.downloads_selected) {
-                vec![
-                    Line::from(Span::styled(format!("@{}", d.username), app.palette.style_accent())),
-                    Line::from(format!("Item:     {} ({})", d.shortcode, d.media_type)),
-                    Line::from(format!("Status:   {}", d.status)),
-                    Line::from(format!("Progress: {}%", d.progress)),
-                    Line::from(format!("Speed:    {}", format_speed(d.speed_bps))),
-                    Line::from(format!("Size:     {}", format_bytes(d.file_size_bytes.max(0) as u64))),
-                    Line::from(format!("Engine:   {}", d.provider.as_deref().map(human_provider_name).unwrap_or("-"))),
-                    Line::from(""),
-                    Line::from(Span::styled(d.error.clone().unwrap_or_default(), Style::default().fg(app.palette.danger))),
-                    Line::from(""),
-                    Line::from(Span::styled("[p] Pause/Resume  [r] Retry", app.palette.style_muted())),
-                    Line::from(Span::styled("[x] Cancel  [c] Clear Done", app.palette.style_muted())),
-                ]
-            } else {
-                vec![Line::from(Span::styled("Queue idle", app.palette.style_muted()))]
-            }
-        }
-        _ => vec![
-            Line::from(Span::styled("InstaLogger Studio", app.palette.style_accent())),
-            Line::from(""),
-            Line::from(format!("Profiles:   {}", app.targets.len())),
-            Line::from(format!("Active DL:  {}", app.downloads.summary.active)),
-            Line::from(format!("Unread:     {}", app.notifications.unread_count)),
-            Line::from(format!("Storage:    {}", format_bytes(app.storage.total_bytes))),
-            Line::from(""),
-            Line::from(Span::styled("[Ctrl+K / :] Quick Jump", app.palette.style_muted())),
-            Line::from(Span::styled("[i] Hide Inspector", app.palette.style_muted())),
-            Line::from(Span::styled("[?] All Shortcuts", app.palette.style_muted())),
-        ],
-    };
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
-}
-
-fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(3), Constraint::Min(6), Constraint::Length(1)])
-        .split(area);
-
-    let uname = app
-        .detail_target
-        .as_ref()
-        .map(|t| format!("@{}", t.username))
-        .unwrap_or_else(|| "Profile".into());
-
-    let mut tab_spans = vec![Span::styled(format!(" {}  ", uname), app.palette.style_accent())];
-    for t in ProfileTab::ALL {
-        let active = t == app.detail_tab;
-        tab_spans.push(Span::styled(
-            format!(" {} ", t.title()),
-            if active { app.palette.style_selected() } else { app.palette.style_muted() },
-        ));
-    }
-    f.render_widget(
-        Paragraph::new(Line::from(tab_spans)).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(app.palette.style_border(false)),
-        ),
-        chunks[0],
-    );
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(app.palette.style_border(true))
-        .title(format!(" {} · {} ", uname, app.detail_tab.title()));
-    let inner = block.inner(chunks[1]);
-    f.render_widget(block, chunks[1]);
-
-    if let Some(ref t) = app.detail_target {
-        match app.detail_tab {
-            ProfileTab::Overview => {
-                let ranges = ["24h", "7d", "30d", "all"];
-                let counts: Vec<i64> = app.detail_history.iter().map(|p| p.followers_count).collect();
-                let spark = render_sparkline(
-                    &counts,
-                    inner.width.saturating_sub(16).clamp(12, 56) as usize,
-                    app.palette.unicode,
-                );
-                let lines = vec![
-                    Line::from(vec![
-                        Span::styled(format!("  @{} ", t.username), app.palette.style_accent()),
-                        Span::styled(t.full_name.clone(), app.palette.style_muted()),
-                    ]),
-                    Line::from(Span::styled(format!("  {}", t.biography.replace('\n', " / ")), app.palette.style_muted())),
-                    Line::from(""),
-                    Line::from(format!(
-                        "  Followers: {}  ·  Following: {}  ·  Posts: {}",
-                        format_count(t.followers_count),
-                        format_count(t.following_count),
-                        format_count(t.media_count)
-                    )),
-                    Line::from(format!(
-                        "  Status: {}  ·  Privacy: {}  ·  Interval: {}s {}",
-                        t.status,
-                        if t.is_private { "Private" } else { "Public" },
-                        t.check_interval_seconds,
-                        if t.turbo_mode { "(Turbo)" } else { "" }
-                    )),
-                    Line::from(""),
-                    Line::from(vec![
-                        Span::styled(format!("  Growth ({}) [ / ] : ", ranges[app.detail_range_idx]), app.palette.style_muted()),
-                        Span::styled(spark, Style::default().fg(app.palette.success)),
-                    ]),
-                    Line::from(""),
-                    Line::from(Span::styled("  [c] Check Now   [s] Sync Media   [←/→] Switch Tabs   [Esc] Back", app.palette.style_muted())),
-                ];
-                f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
-            }
-            ProfileTab::Media => {
-                if app.detail_media.is_empty() {
-                    f.render_widget(Paragraph::new(format!("\n  {}", tr(app.lang, Key::EmptyMedia))).style(app.palette.style_muted()), inner);
-                } else {
-                    let items: Vec<ListItem> = app
-                        .detail_media
-                        .iter()
-                        .map(|m| {
-                            let tag = if m.is_vanished { " [VANISHED]" } else { "" };
-                            ListItem::new(Line::from(format!(
-                                "  [{:<9}] {:<16} {:>9}  {}{}",
-                                m.media_type,
-                                truncate_display(&m.id, 16),
-                                format_bytes(m.file_size_bytes.max(0) as u64),
-                                m.download_status,
-                                tag
-                            )))
-                        })
-                        .collect();
-                    let mut st = ListState::default();
-                    st.select(Some(app.detail_media_sel.min(items.len().saturating_sub(1))));
-                    f.render_stateful_widget(List::new(items).highlight_style(app.palette.style_selected()), inner, &mut st);
-                }
-            }
-            ProfileTab::Avatars => {
-                let items: Vec<ListItem> = app
-                    .detail_avatars
-                    .iter()
-                    .map(|a| ListItem::new(format!("  {}", a.rsplit('/').next().unwrap_or(a))))
-                    .collect();
-                let mut st = ListState::default();
-                if !items.is_empty() {
-                    st.select(Some(app.detail_avatars_sel.min(items.len() - 1)));
-                }
-                f.render_stateful_widget(List::new(items).highlight_style(app.palette.style_selected()), inner, &mut st);
-            }
-            ProfileTab::Followers => {
-                let items: Vec<ListItem> = match app.detail_rels_kind {
-                    0 => app
-                        .detail_rels
-                        .followers
-                        .iter()
-                        .map(|u| ListItem::new(format!("  @{:<20} {}", u.username, u.full_name)))
-                        .collect(),
-                    1 => app
-                        .detail_rels
-                        .following
-                        .iter()
-                        .map(|u| ListItem::new(format!("  @{:<20} {}", u.username, u.full_name)))
-                        .collect(),
-                    _ => app
-                        .detail_rels
-                        .audits
-                        .iter()
-                        .map(|a| {
-                            ListItem::new(format!(
-                                "  {:<16} @{:<18} {}",
-                                a.event_type,
-                                a.username,
-                                format_relative_time(Some(&a.timestamp))
-                            ))
-                        })
-                        .collect(),
-                };
-                let mut st = ListState::default();
-                if !items.is_empty() {
-                    st.select(Some(app.detail_rels_sel.min(items.len() - 1)));
-                }
-                f.render_stateful_widget(List::new(items).highlight_style(app.palette.style_selected()), inner, &mut st);
-            }
-            ProfileTab::Comments => {
-                let mut lines = Vec::new();
-                let b = &app.detail_batch_comments;
-                if b.running || b.total_posts > 0 {
-                    lines.push(Line::from(Span::styled(
-                        format!(
-                            "  Batch Archive: {}/{} posts · {} comments {}",
-                            b.processed_posts,
-                            b.total_posts,
-                            b.total_comments_collected,
-                            if b.running { "(Running · [X] Cancel)" } else { "(Idle)" }
-                        ),
-                        Style::default().fg(app.palette.accent),
-                    )));
-                }
-                lines.push(Line::from(Span::styled(
-                    "  [s] Sync Post Shortcode   [A] Archive All Posts   [X] Cancel Batch",
-                    app.palette.style_muted(),
-                )));
-                lines.push(Line::from(""));
-                for c in app.detail_comments.iter().take(40) {
-                    let del = if c.is_deleted { "[DELETED] " } else { "" };
-                    lines.push(Line::from(format!(
-                        "  @{}: {}{}",
-                        c.author_username,
-                        del,
-                        c.text.replace('\n', " ")
-                    )));
-                }
-                f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
-            }
-            ProfileTab::Reposts => {
-                if app.detail_reposts.is_empty() {
-                    f.render_widget(Paragraph::new(format!("\n  {}", tr(app.lang, Key::EmptyReposts))).style(app.palette.style_muted()), inner);
-                } else {
-                    let items: Vec<ListItem> = app
-                        .detail_reposts
-                        .iter()
-                        .map(|r| {
-                            ListItem::new(format!(
-                                "  @{:<16} {:<12} [{}] {}",
-                                r.original_author_username,
-                                r.original_shortcode,
-                                r.quick_source,
-                                if r.is_vanished { "Removed" } else { "Live" }
-                            ))
-                        })
-                        .collect();
-                    let mut st = ListState::default();
-                    st.select(Some(app.detail_reposts_sel.min(items.len().saturating_sub(1))));
-                    f.render_stateful_widget(List::new(items).highlight_style(app.palette.style_selected()), inner, &mut st);
-                }
-            }
-            ProfileTab::Timeline => {
-                let lines: Vec<Line> = app
-                    .detail_logs
-                    .iter()
-                    .take(40)
-                    .map(|l| {
-                        Line::from(format!(
-                            "  {:>4}  {:<18} {} -> {}",
-                            format_relative_time(Some(&l.timestamp)),
-                            l.event_type,
-                            l.old_value,
-                            l.new_value
-                        ))
-                    })
-                    .collect();
-                f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
-            }
-            ProfileTab::Policies => {
-                let rows = [
-                    ("Monitoring Status", t.status.clone()),
-                    ("Turbo Mode", on_off(t.turbo_mode).into()),
-                    ("Check Interval", format!("{} seconds", t.check_interval_seconds)),
-                    ("Session Policy", t.session_policy.clone()),
-                    ("Cloud API Policy", t.api_gateway_policy.clone()),
-                    ("Follower Pool Override", app.detail_pool.override_mode.clone()),
-                ];
-                let items: Vec<ListItem> = rows
-                    .iter()
-                    .map(|(k, v)| {
-                        ListItem::new(Line::from(vec![
-                            Span::styled(format!("  {:<24} ", k), app.palette.style_muted()),
-                            Span::styled(v.clone(), Style::default().fg(app.palette.text_primary).add_modifier(Modifier::BOLD)),
-                        ]))
-                    })
-                    .collect();
-                let mut st = ListState::default();
-                st.select(Some(app.detail_policy_sel.min(items.len().saturating_sub(1))));
-                f.render_stateful_widget(List::new(items).highlight_style(app.palette.style_selected()), inner, &mut st);
-            }
-        }
-    }
-
-    let hint = if bp == Breakpoint::Compact {
-        "[Esc]Back [Tab]Section [R]Sync"
-    } else {
-        "[Esc] Back to Profiles   [←/→ / Tab] Switch Section   [Enter/Space] Edit   [d] Delete   [R] Refresh"
-    };
-    f.render_widget(Paragraph::new(Span::styled(hint, app.palette.style_muted())), chunks[2]);
-}
-
-fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
+pub(super) fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
     let st = &app.shield;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -1707,30 +991,3 @@ fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
     }
 }
 
-fn render_footer(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
-    let hints = if bp == Breakpoint::Compact {
-        match app.workspace {
-            Workspace::Profiles => "[a]Add [Enter]Open [s]Sync [Tab]Next [?]",
-            Workspace::Downloads => "[p]Pause [P]All [r]Retry [c]Clear [Tab] [?]",
-            Workspace::Alerts => "[m]Read [M]All [g]Rules [Tab]Next [?]",
-            Workspace::Gateway => "[a]Key [m]Mode [t]Test [Tab]Next [?]",
-            Workspace::Shield => "[m]Mode [r]IP [t]Test [K]Kill [a]Proxy [?]",
-            _ => "[1-0/Tab]Views [:]Jump [L]Lock [?] [q]",
-        }
-    } else {
-        match app.workspace {
-            Workspace::Profiles => "[a] Add  [Enter] Open  [c] Check  [s] Sync  [p] Pause  [t] Turbo  [/] Search  [f] Filter  [Ctrl+K] Jump  [?]",
-            Workspace::Downloads => "[p] Pause/Resume  [P] All  [r] Retry  [x] Cancel  [c] Clear Done  [f] Filter  [+/-] Workers  [Ctrl+K] Jump  [?]",
-            Workspace::Alerts => "[m] Read  [M] All Read  [u] Unread  [d] Delete  [C] Clear  [g] Rules Tree  [Ctrl+K] Jump  [?]",
-            Workspace::Trackers => "[a] Add Tracker  [Space] Toggle  [d] Delete  [Ctrl+K] Jump  [?]",
-            Workspace::Gateway => "[a] Add Key  [Space] Pause  [p] Plan  [z] Reset  [m] Mode  [u] URL  [t] Test  [S/C/P/O/A] Scopes  [?]",
-            Workspace::Shield => "[m] Mode  [r] New IP  [t] Test  [K] Kill-Switch  [o] Auto-Rot  [y] Sticky  [b] Bridge  [e] Tor Src  [s] Media  [a] Add Proxy  [?]",
-            Workspace::Account => "[s] Link Session  [x] Unlink  [p] Setup/Change PIN  [t] Timeout  [d] Disable PIN  [L] Lock Now  [?]",
-            Workspace::Storage => "[z] Export ZIP  [m] Clean Profile  [l] Clean Logs  [c] Clear Cache  [o] Prune Orphans  [?]",
-            Workspace::Backup => "[↑/↓] Choose Export or Restore Mode  [Enter] Execute  [Ctrl+K] Jump  [?]",
-            Workspace::System => "[←/→] Settings / Logs / Daemon  [Enter] Edit  [f] Follow  [l] Level  [u] Updates  [d] Restart  [?]",
-        }
-    };
-    let text = truncate_display(hints, area.width as usize);
-    f.render_widget(Paragraph::new(Span::styled(text, app.palette.style_muted())), area);
-}

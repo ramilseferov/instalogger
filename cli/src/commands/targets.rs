@@ -7,7 +7,11 @@ use crate::i18n::{tr, Key};
 use crate::output::progress::spinner;
 use crate::output::prompt;
 use crate::output::table::{render_responsive, Column};
-use crate::output::{format_bytes, format_count, format_relative_time, render_sparkline};
+use crate::output::{
+    format_bytes, format_count, format_relative_time, render_braille_chart,
+};
+use crate::theme::ColorTier;
+use crate::tui::media_viewer;
 
 pub async fn run(ctx: &AppCtx, action: TargetsCmd) -> Result<(), ApiError> {
     match action {
@@ -396,25 +400,53 @@ pub async fn run(ctx: &AppCtx, action: TargetsCmd) -> Result<(), ApiError> {
                 ctx.out.warn("No growth history recorded in this range.");
                 return Ok(());
             }
-            let counts: Vec<i64> = pts.iter().map(|p| p.followers_count).collect();
-            let chart_w = (ctx.out.width as usize).saturating_sub(14).clamp(16, 60);
-            let spark = render_sparkline(&counts, chart_w, ctx.out.caps.unicode);
-            let first = counts.first().copied().unwrap_or(0);
-            let last = counts.last().copied().unwrap_or(0);
-            let delta = last - first;
-            let sign = if delta >= 0 { "+" } else { "" };
-            ctx.out.kv("Trend", &spark);
+            let followers: Vec<i64> = pts.iter().map(|p| p.followers_count).collect();
+            let following: Vec<i64> = pts.iter().map(|p| p.following_count).collect();
+            let timestamps: Vec<String> = pts.iter().map(|p| p.recorded_at.clone()).collect();
+            let chart_w = (ctx.out.width as usize).saturating_sub(14).clamp(24, 68);
+            let chart = render_braille_chart(
+                &followers,
+                &following,
+                &timestamps,
+                chart_w,
+                9,
+                ctx.out.caps.unicode,
+            );
+            print!("{}", chart);
+
+            let f_first = followers.first().copied().unwrap_or(0);
+            let f_last = followers.last().copied().unwrap_or(0);
+            let f_delta = f_last - f_first;
+            let f_sign = if f_delta >= 0 { "+" } else { "" };
+
+            let g_first = following.first().copied().unwrap_or(0);
+            let g_last = following.last().copied().unwrap_or(0);
+            let g_delta = g_last - g_first;
+            let g_sign = if g_delta >= 0 { "+" } else { "" };
+
             ctx.out.kv(
-                "Summary",
+                "Followers",
                 &format!(
                     "{} -> {} ({}{}, {} samples)",
-                    format_count(first),
-                    format_count(last),
-                    sign,
-                    delta,
+                    format_count(f_first),
+                    format_count(f_last),
+                    f_sign,
+                    f_delta,
                     pts.len()
                 ),
             );
+            if following.iter().any(|&v| v > 0) {
+                ctx.out.kv(
+                    "Following",
+                    &format!(
+                        "{} -> {} ({}{})",
+                        format_count(g_first),
+                        format_count(g_last),
+                        g_sign,
+                        g_delta
+                    ),
+                );
+            }
             Ok(())
         }
         TargetsCmd::Logs { target, limit } => {
@@ -562,6 +594,117 @@ pub async fn run(ctx: &AppCtx, action: TargetsCmd) -> Result<(), ApiError> {
                 })
                 .collect::<Vec<_>>();
             print!("{}", render_responsive(&ctx.out, &cols, &rows));
+            Ok(())
+        }
+        TargetsCmd::Open {
+            target,
+            media_id,
+            no_native,
+        } => {
+            let t = with_auth(ctx, || ctx.api.resolve_target(&target)).await?;
+            let items = with_auth(ctx, || ctx.api.list_target_media(&t.id, None)).await?;
+            let q = media_id.trim();
+
+            let matched = items
+                .iter()
+                .find(|m| m.id == q)
+                .or_else(|| items.iter().find(|m| m.id.starts_with(q) || m.relative_file_path.ends_with(q)));
+
+            let (rel_path, media_type, size_bytes, caption, posted_at, vanished, label) =
+                if let Some(m) = matched {
+                    (
+                        m.relative_file_path.clone(),
+                        m.media_type.clone(),
+                        m.file_size_bytes.max(0) as u64,
+                        m.caption.clone().unwrap_or_default(),
+                        m.posted_at.clone(),
+                        m.is_vanished,
+                        m.id.clone(),
+                    )
+                } else {
+                    let avatars = with_auth(ctx, || ctx.api.get_target_avatars(&t.id)).await?;
+                    let av = avatars
+                        .into_iter()
+                        .find(|a| a == q || a.ends_with(q) || a.rsplit('/').next() == Some(q))
+                        .ok_or_else(|| {
+                            ApiError::NotFound(format!("Media or avatar '{}' not found for @{}", q, t.username))
+                        })?;
+                    let fname = av.rsplit('/').next().unwrap_or(&av).to_string();
+                    (av, "avatar".to_string(), 0, String::new(), String::new(), false, fname)
+                };
+
+            let local_file = media_viewer::find_local_archive_file(&rel_path);
+            let bytes = if let Some(ref lp) = local_file {
+                std::fs::read(lp).ok()
+            } else if !rel_path.is_empty() {
+                with_auth(ctx, || ctx.api.download_archive_bytes(&rel_path))
+                    .await
+                    .ok()
+            } else {
+                None
+            };
+
+            let fname_hint = rel_path
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&label);
+
+            if ctx.out.json {
+                ctx.out.print_json(&json!({
+                    "target": t.username,
+                    "media_id": label,
+                    "media_type": media_type,
+                    "relative_file_path": rel_path,
+                    "local_path": local_file.as_ref().map(|p| p.display().to_string()),
+                    "bytes": bytes.as_ref().map(|b| b.len()).unwrap_or(0),
+                    "is_vanished": vanished
+                }));
+                if !no_native {
+                    let _ = media_viewer::open_in_native_viewer(
+                        local_file.as_deref(),
+                        bytes.as_deref(),
+                        fname_hint,
+                    );
+                }
+                return Ok(());
+            }
+
+            ctx.out.section(&format!("Media · @{} · {}", t.username, label));
+            let is_vid = media_viewer::is_video_hint(&media_type, &rel_path);
+            if !is_vid {
+                if let Some(ref raw) = bytes {
+                    let max_w = ctx.out.width.saturating_sub(6).clamp(16, 68);
+                    let truecolor = matches!(ctx.out.caps.color, ColorTier::Truecolor);
+                    if let Ok((art, (pw, ph))) =
+                        media_viewer::render_image_ansi(raw, max_w, 20, ctx.out.caps.unicode, truecolor)
+                    {
+                        print!("{}", art);
+                        ctx.out.kv("Resolution", &format!("{}x{}", pw, ph));
+                    }
+                }
+            }
+            ctx.out.kv("Type", &media_type);
+            ctx.out.kv("Size", &format_bytes(bytes.as_ref().map(|b| b.len() as u64).unwrap_or(size_bytes)));
+            if vanished {
+                ctx.out.kv("Status", "VANISHED (preserved in archive)");
+            }
+            if !posted_at.is_empty() {
+                ctx.out.kv("Posted", &posted_at);
+            }
+            if !caption.trim().is_empty() {
+                ctx.out.kv("Caption", &caption.replace('\n', " "));
+            }
+            if !no_native {
+                match media_viewer::open_in_native_viewer(
+                    local_file.as_deref(),
+                    bytes.as_deref(),
+                    fname_hint,
+                ) {
+                    Ok(msg) => ctx.out.ok(&msg),
+                    Err(err) => ctx.out.warn(&err),
+                }
+            }
             Ok(())
         }
     }

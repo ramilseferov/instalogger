@@ -28,7 +28,7 @@ interface NotificationsViewProps {
   targets?: Target[];
   onBack?: () => void;
   onOpenSettings: () => void;
-  onOpenTarget?: (username: string, tab?: 'gallery' | 'reposts' | 'timeline') => void;
+  onOpenTarget?: (username: string, tab?: 'gallery' | 'comments' | 'reposts' | 'timeline') => void;
   onUnreadCountChanged?: (count: number) => void;
 }
 
@@ -48,6 +48,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [brokenAvatars, setBrokenAvatars] = useState<Record<string, boolean>>({});
 
   const load = useCallback(
     async (silent = false) => {
@@ -393,7 +394,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                           <div className="flex flex-wrap items-center gap-1.5">
                             {cleanUser && (
                               <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)]">
-                                {matchedTarget?.profile_pic_path ? (
+                                {matchedTarget?.profile_pic_path && !brokenAvatars[matchedTarget.id] ? (
                                   <img
                                     src={
                                       matchedTarget.profile_pic_path.startsWith('/')
@@ -401,6 +402,11 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                                         : `/${matchedTarget.profile_pic_path}`
                                     }
                                     alt=""
+                                    onError={() =>
+                                      setBrokenAvatars((prev) =>
+                                        prev[matchedTarget.id] ? prev : { ...prev, [matchedTarget.id]: true }
+                                      )
+                                    }
                                     className="w-3.5 h-3.5 rounded-full object-cover shrink-0"
                                   />
                                 ) : (

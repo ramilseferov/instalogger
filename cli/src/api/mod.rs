@@ -492,6 +492,20 @@ impl ApiClient {
         .await
     }
 
+    pub async fn download_archive_bytes(&self, rel_path: &str) -> Result<Vec<u8>, ApiError> {
+        let trimmed = rel_path.trim().trim_start_matches('/');
+        let path = if trimmed.starts_with("archives/") {
+            format!("/{}", trimmed)
+        } else {
+            format!("/archives/{}", trimmed)
+        };
+        let resp = self.send_raw(Method::GET, &path, None, &[]).await?;
+        resp.bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|e| ApiError::Transport(e.to_string()))
+    }
+
     // ─── Downloads ───────────────────────────────────────────────────
 
     pub async fn list_downloads(&self) -> Result<DownloadsSnapshot, ApiError> {
@@ -579,6 +593,27 @@ impl ApiClient {
     }
 
     // ─── Comments & Trackers ─────────────────────────────────────────
+
+    pub async fn list_target_comments(
+        &self,
+        target_id: &str,
+        limit: Option<usize>,
+    ) -> Result<Vec<PostComment>, ApiError> {
+        let mut q = Vec::new();
+        if let Some(lim) = limit {
+            q.push(("limit", lim.to_string()));
+        }
+        let v = self
+            .req_value(
+                Method::GET,
+                &format!("/api/targets/{}/comments", target_id),
+                None,
+                &q,
+            )
+            .await?;
+        let arr = v.get("comments").cloned().unwrap_or_else(|| json!([]));
+        serde_json::from_value(arr).map_err(|e| ApiError::Server(e.to_string()))
+    }
 
     pub async fn list_post_comments(
         &self,

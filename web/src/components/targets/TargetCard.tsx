@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { Target } from '../../types';
 import { Card } from '../common/Card';
 import { StatusBadge } from '../common/StatusBadge';
@@ -35,6 +35,10 @@ export const TargetCard: React.FC<TargetCardProps> = ({
   onCheckNow,
 }) => {
   const { t, language } = useI18n();
+  const [avatarFailed, setAvatarFailed] = useState(false);
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [target.id, target.profile_pic_path]);
   const isPaused = target.status === 'paused';
   const latestStoryMs = normalizeEpochMs(target.latest_story_at);
   const hasActiveStory = latestStoryMs > 0 && Date.now() - latestStoryMs < 24 * 60 * 60 * 1000;
@@ -56,7 +60,7 @@ export const TargetCard: React.FC<TargetCardProps> = ({
             }`}
           >
             <div className="w-12 h-12 rounded-full bg-[var(--bg-subtle)] flex items-center justify-center text-[var(--text-muted)] overflow-hidden border-2 border-[var(--bg-surface)]">
-              {target.profile_pic_path ? (
+              {target.profile_pic_path && !avatarFailed ? (
                 <img
                   src={
                     target.profile_pic_path.startsWith('/')
@@ -64,6 +68,7 @@ export const TargetCard: React.FC<TargetCardProps> = ({
                       : `/${target.profile_pic_path}`
                   }
                   alt={target.username}
+                  onError={() => setAvatarFailed(true)}
                   className="w-full h-full object-cover"
                 />
               ) : (

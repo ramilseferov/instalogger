@@ -281,6 +281,17 @@ pub async fn run_events(ctx: &AppCtx, filter: Option<String>) -> Result<(), ApiE
                     WsEvent::RepostVanished { raw } => ("repost_vanished", raw.to_string()),
                     WsEvent::Notification(n) => ("notification", format!("@{}: {} — {}", n.username, n.title, n.body)),
                     WsEvent::DevLog(e) => ("dev_log", format!("[{}] [{}] {}", e.level, e.tag, e.message)),
+                    WsEvent::NetworkShieldUpdated(st) => (
+                        "network_shield_updated",
+                        format!(
+                            "mode={} route={} tor={}({}%) blocked={}",
+                            st.config.mode,
+                            st.active_route_label,
+                            st.tor.state,
+                            st.tor.bootstrap_percent,
+                            st.kill_switch_blocking
+                        ),
+                    ),
                     WsEvent::Other(v) => ("event", v.to_string()),
                 };
                 if let Some(ref f) = filter {

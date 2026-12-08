@@ -1,9 +1,11 @@
 import React from 'react';
+import { Loader2 } from 'lucide-react';
 
 interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: 'primary' | 'secondary' | 'danger' | 'ghost';
   size?: 'sm' | 'md' | 'lg';
   icon?: React.ReactNode;
+  loading?: boolean;
 }
 
 export const Button: React.FC<ButtonProps> = ({
@@ -11,6 +13,8 @@ export const Button: React.FC<ButtonProps> = ({
   variant = 'primary',
   size = 'md',
   icon,
+  loading = false,
+  disabled,
   className = '',
   ...props
 }) => {
@@ -36,10 +40,18 @@ export const Button: React.FC<ButtonProps> = ({
 
   return (
     <button
+      disabled={disabled || loading}
+      aria-busy={loading || undefined}
       className={`${baseStyles} ${sizeStyles[size]} ${variantStyles[variant]} ${className}`}
       {...props}
     >
-      {icon && <span className="flex items-center shrink-0">{icon}</span>}
+      {loading ? (
+        <span className="flex items-center shrink-0">
+          <Loader2 size={size === 'sm' ? 13 : 14} strokeWidth={2} className="animate-spin" />
+        </span>
+      ) : (
+        icon && <span className="flex items-center shrink-0">{icon}</span>
+      )}
       <span className="truncate">{children}</span>
     </button>
   );

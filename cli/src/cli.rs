@@ -372,6 +372,14 @@ pub enum TargetsCmd {
         #[arg(long)]
         rm: Option<String>,
     },
+    /// Preview an archived media item in terminal and/or open in native viewer
+    Open {
+        target: String,
+        media_id: String,
+        /// Show terminal preview only without launching external viewer
+        #[arg(long)]
+        no_native: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -506,13 +514,20 @@ pub enum FollowersCmd {
 
 #[derive(Debug, Subcommand)]
 pub enum CommentsCmd {
-    /// List archived comments for a post shortcode
+    /// List archived comments for a profile or specific post shortcode
     #[command(alias = "list")]
     Ls {
         target: String,
-        shortcode: String,
+        /// Optional post shortcode (omit to list all archived comments for the profile)
+        shortcode: Option<String>,
         #[arg(long, default_value_t = 50)]
         limit: usize,
+        /// Filter comments by author or text substring
+        #[arg(long)]
+        search: Option<String>,
+        /// Show only comments marked as deleted
+        #[arg(long)]
+        deleted_only: bool,
     },
     /// Sync comments for a post shortcode
     Sync {

@@ -56,6 +56,27 @@ impl OutputCtx {
         }
     }
 
+    pub fn info(&self, msg: &str) {
+        if self.quiet || self.json {
+            return;
+        }
+        let p = self.palette();
+        let mark = if p.unicode { "i" } else { "[INFO]" };
+        if self.caps.ansi_enabled() {
+            println!(
+                "{} {}",
+                ansi_wrap(mark, Style::default().fg(p.accent).add_modifier(Modifier::BOLD)),
+                msg
+            );
+        } else {
+            println!("{} {}", mark, msg);
+        }
+    }
+
+    pub fn header(&self, title: &str) {
+        self.section(title);
+    }
+
     pub fn warn(&self, msg: &str) {
         if self.json {
             eprintln!("WARN: {}", msg);
@@ -187,34 +208,199 @@ pub fn render_bar(ratio: f64, width: usize, unicode: bool) -> String {
     }
 }
 
-pub fn render_sparkline(values: &[i64], max_points: usize, unicode: bool) -> String {
-    if values.is_empty() {
-        return "-".to_string();
+/// Renders a multi-line high-resolution Braille (2x4 sub-pixel) or ASCII line chart for CLI history.
+pub fn render_braille_chart(
+    followers: &[i64],
+    following: &[i64],
+    timestamps: &[String],
+    width: usize,
+    height: usize,
+    unicode: bool,
+) -> String {
+    if followers.is_empty() {
+        return "  (no data)\n".to_string();
     }
-    let sampled: Vec<i64> = if values.len() > max_points && max_points > 0 {
-        let step = values.len() as f64 / max_points as f64;
-        (0..max_points)
-            .map(|i| values[((i as f64 * step) as usize).min(values.len() - 1)])
-            .collect()
+    let cols = width.clamp(20, 72);
+    let rows = height.clamp(5, 14);
+
+    let mut min_v = i64::MAX;
+    let mut max_v = i64::MIN;
+    for &v in followers.iter().chain(following.iter()) {
+        if v < min_v {
+            min_v = v;
+        }
+        if v > max_v {
+            max_v = v;
+        }
+    }
+    if min_v == i64::MAX {
+        return "  (no data)\n".to_string();
+    }
+    let pad = ((max_v - min_v) as f64 * 0.1).ceil().max(1.0) as i64;
+    let lo = (min_v - pad).max(0);
+    let hi = (max_v + pad).max(lo + 1);
+    let mid = (lo + hi) / 2;
+    let span = (hi - lo).max(1) as f64;
+
+    let mut out = String::new();
+    let lbl_hi = format_count(hi);
+    let lbl_mid = format_count(mid);
+    let lbl_lo = format_count(lo);
+    let lbl_w = lbl_hi.len().max(lbl_mid.len()).max(lbl_lo.len()).max(5);
+
+    if unicode {
+        let px_w = cols * 2;
+        let px_h = rows * 4;
+        let mut grid = vec![0u8; cols * rows];
+
+        let mut plot_series = |series: &[i64]| {
+            if series.is_empty() {
+                return;
+            }
+            let n = series.len();
+            let mut prev: Option<(usize, usize)> = None;
+            for (i, &val) in series.iter().enumerate() {
+                let x = if n == 1 {
+                    px_w / 2
+                } else {
+                    ((i as f64 / (n - 1) as f64) * (px_w - 1) as f64).round() as usize
+                }
+                .min(px_w - 1);
+                let norm = ((val - lo) as f64 / span).clamp(0.0, 1.0);
+                let y = ((1.0 - norm) * (px_h - 1) as f64).round() as usize;
+                let y = y.min(px_h - 1);
+
+                if let Some((x0, y0)) = prev {
+                    let steps = x.abs_diff(x0).max(y.abs_diff(y0)).max(1);
+                    for s in 0..=steps {
+                        let t = s as f64 / steps as f64;
+                        let ix = (x0 as f64 + (x as f64 - x0 as f64) * t).round() as usize;
+                        let iy = (y0 as f64 + (y as f64 - y0 as f64) * t).round() as usize;
+                        set_braille_dot(&mut grid, cols, ix.min(px_w - 1), iy.min(px_h - 1));
+                    }
+                } else {
+                    set_braille_dot(&mut grid, cols, x, y);
+                }
+                prev = Some((x, y));
+            }
+        };
+
+        plot_series(followers);
+        if !following.is_empty() && following.iter().any(|&v| v > 0) {
+            plot_series(following);
+        }
+
+        for r in 0..rows {
+            let y_lbl = if r == 0 {
+                lbl_hi.as_str()
+            } else if r == rows / 2 {
+                lbl_mid.as_str()
+            } else if r + 1 == rows {
+                lbl_lo.as_str()
+            } else {
+                ""
+            };
+            out.push_str(&format!("  {:>width$} │", y_lbl, width = lbl_w));
+            for c in 0..cols {
+                let bits = grid[r * cols + c];
+                let ch = char::from_u32(0x2800 + bits as u32).unwrap_or(' ');
+                out.push(ch);
+            }
+            out.push('\n');
+        }
+        out.push_str(&format!("  {:>width$} └{}\n", "", "─".repeat(cols), width = lbl_w));
     } else {
-        values.to_vec()
+        let mut grid = vec![vec![' '; cols]; rows];
+        let plot_ascii = |series: &[i64], ch: char, grid: &mut [Vec<char>]| {
+            let n = series.len();
+            if n == 0 {
+                return;
+            }
+            for (i, &val) in series.iter().enumerate() {
+                let x = if n == 1 {
+                    cols / 2
+                } else {
+                    ((i as f64 / (n - 1) as f64) * (cols - 1) as f64).round() as usize
+                }
+                .min(cols - 1);
+                let norm = ((val - lo) as f64 / span).clamp(0.0, 1.0);
+                let y = ((1.0 - norm) * (rows - 1) as f64).round() as usize;
+                grid[y.min(rows - 1)][x] = ch;
+            }
+        };
+        if !following.is_empty() && following.iter().any(|&v| v > 0) {
+            plot_ascii(following, '+', &mut grid);
+        }
+        plot_ascii(followers, '*', &mut grid);
+        for (r, row) in grid.iter().enumerate() {
+            let y_lbl = if r == 0 {
+                lbl_hi.as_str()
+            } else if r == rows / 2 {
+                lbl_mid.as_str()
+            } else if r + 1 == rows {
+                lbl_lo.as_str()
+            } else {
+                ""
+            };
+            let line: String = row.iter().collect();
+            out.push_str(&format!("  {:>width$} |{}\n", y_lbl, line, width = lbl_w));
+        }
+        out.push_str(&format!("  {:>width$} +{}+\n", "", "-".repeat(cols), width = lbl_w));
+    }
+
+    // X-axis date ticks (start / mid / end)
+    let fmt_ts = |s: &str| -> String {
+        if s.len() >= 16 {
+            s[5..16].replace('T', " ")
+        } else {
+            s.chars().take(10).collect()
+        }
     };
-    let min = *sampled.iter().min().unwrap_or(&0);
-    let max = *sampled.iter().max().unwrap_or(&0);
-    let span = (max - min).max(1) as f64;
-    let glyphs: &[char] = if unicode {
-        &['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█']
-    } else {
-        &['.', '_', '-', '=', '+', '*', '#', '@']
+    if !timestamps.is_empty() {
+        let t_start = fmt_ts(timestamps.first().map(String::as_str).unwrap_or(""));
+        let t_mid = fmt_ts(timestamps.get(timestamps.len() / 2).map(String::as_str).unwrap_or(""));
+        let t_end = fmt_ts(timestamps.last().map(String::as_str).unwrap_or(""));
+        let pad_left = " ".repeat(lbl_w + 3);
+        if cols >= t_start.len() + t_mid.len() + t_end.len() + 4 {
+            let rem = cols.saturating_sub(t_start.len() + t_mid.len() + t_end.len());
+            let gap1 = rem / 2;
+            let gap2 = rem - gap1;
+            out.push_str(&format!(
+                "{}{}{}{}{}{}\n",
+                pad_left,
+                t_start,
+                " ".repeat(gap1),
+                t_mid,
+                " ".repeat(gap2),
+                t_end
+            ));
+        } else {
+            let rem = cols.saturating_sub(t_start.len() + t_end.len()).max(1);
+            out.push_str(&format!("{}{}{}{}\n", pad_left, t_start, " ".repeat(rem), t_end));
+        }
+    }
+    out
+}
+
+fn set_braille_dot(grid: &mut [u8], cols: usize, px: usize, py: usize) {
+    let col = px / 2;
+    let row = py / 4;
+    let dx = px % 2;
+    let dy = py % 4;
+    let bit = match (dx, dy) {
+        (0, 0) => 0x01,
+        (0, 1) => 0x02,
+        (0, 2) => 0x04,
+        (0, 3) => 0x40,
+        (1, 0) => 0x08,
+        (1, 1) => 0x10,
+        (1, 2) => 0x20,
+        (1, 3) => 0x80,
+        _ => 0,
     };
-    sampled
-        .into_iter()
-        .map(|v| {
-            let norm = (v - min) as f64 / span;
-            let idx = ((norm * (glyphs.len() - 1) as f64).round() as usize).min(glyphs.len() - 1);
-            glyphs[idx]
-        })
-        .collect()
+    if let Some(cell) = grid.get_mut(row * cols + col) {
+        *cell |= bit;
+    }
 }
 
 pub fn human_provider_name(raw: &str) -> &str {

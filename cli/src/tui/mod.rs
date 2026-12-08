@@ -1,5 +1,6 @@
 pub mod app;
 pub mod layout;
+pub mod media_viewer;
 pub mod views;
 pub mod widgets;
 

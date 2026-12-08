@@ -16,44 +16,86 @@ pub async fn run(ctx: &AppCtx, action: CommentsCmd) -> Result<(), ApiError> {
             target,
             shortcode,
             limit,
+            search,
+            deleted_only,
         } => {
             let t = with_auth(ctx, || ctx.api.resolve_target(&target)).await?;
-            let comments = with_auth(ctx, || ctx.api.list_post_comments(&t.id, &shortcode)).await?;
-            let total = comments.len();
-            let slice: Vec<_> = comments.into_iter().take(limit).collect();
+            let all_comments = if let Some(ref sc) = shortcode {
+                with_auth(ctx, || ctx.api.list_post_comments(&t.id, sc)).await?
+            } else {
+                with_auth(ctx, || ctx.api.list_target_comments(&t.id, Some(limit.max(500)))).await?
+            };
+            let q = search.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+            let filtered: Vec<_> = all_comments
+                .into_iter()
+                .filter(|c| {
+                    if deleted_only && !c.is_deleted {
+                        return false;
+                    }
+                    if !q.is_empty() {
+                        let hit = c.author_username.to_ascii_lowercase().contains(&q)
+                            || c.author_full_name.to_ascii_lowercase().contains(&q)
+                            || c.text.to_ascii_lowercase().contains(&q)
+                            || c.post_id.to_ascii_lowercase().contains(&q);
+                        if !hit {
+                            return false;
+                        }
+                    }
+                    true
+                })
+                .collect();
+            let total = filtered.len();
+            let slice: Vec<_> = filtered.into_iter().take(limit).collect();
             if ctx.out.json {
-                ctx.out
-                    .print_json(&json!({ "shortcode": shortcode, "count": total, "comments": slice }));
+                ctx.out.print_json(&json!({
+                    "target": t.username,
+                    "shortcode": shortcode,
+                    "count": total,
+                    "comments": slice
+                }));
                 return Ok(());
             }
-            ctx.out
-                .section(&format!("Comments · /p/{} ({})", shortcode, total));
+            let heading = match shortcode.as_deref() {
+                Some(sc) => format!("Comments · /p/{} ({})", sc, total),
+                None => format!("Comments · @{} ({})", t.username, total),
+            };
+            ctx.out.section(&heading);
             if slice.is_empty() {
                 ctx.out.warn(tr(ctx.lang, Key::EmptyComments));
                 return Ok(());
             }
-            let cols = vec![
-                Column::new("Author", 18, 1),
-                Column::new("Comment", 36, 1),
-                Column::new("Likes", 6, 2).right(),
-                Column::new("When", 7, 2).right(),
-            ];
+            let show_post_col = shortcode.is_none();
+            let mut cols = vec![Column::new("Author", 18, 1)];
+            if show_post_col {
+                cols.push(Column::new("Post", 12, 2));
+            }
+            cols.push(Column::new("Comment", 34, 1));
+            cols.push(Column::new("Likes", 6, 2).right());
+            cols.push(Column::new("When", 7, 2).right());
             let rows = slice
                 .iter()
                 .map(|c| {
-                    let prefix = if c.parent_comment_id.is_some() { "↳ " } else { "" };
-                    let del = if c.is_deleted { "[DELETED] " } else { "" };
-                    let gif = if c.media_url.as_deref().is_some_and(|u| !u.is_empty()) {
-                        " [Media]"
+                    let prefix = if c.parent_comment_id.is_some() {
+                        if ctx.out.caps.unicode { "↳ " } else { "-> " }
                     } else {
                         ""
                     };
-                    vec![
-                        format!("{}@{}", prefix, c.author_username),
-                        format!("{}{}{}", del, c.text.replace('\n', " "), gif),
-                        c.like_count.to_string(),
-                        format_relative_time(Some(&c.created_at)),
-                    ]
+                    let del = if c.is_deleted { "[DELETED] " } else { "" };
+                    let gif = if c.media_url.as_deref().is_some_and(|u| !u.is_empty())
+                        || c.media_type.as_deref().is_some_and(|m| !m.is_empty())
+                    {
+                        " [Media/GIF]"
+                    } else {
+                        ""
+                    };
+                    let mut row = vec![format!("{}@{}", prefix, c.author_username)];
+                    if show_post_col {
+                        row.push(c.post_id.clone());
+                    }
+                    row.push(format!("{}{}{}", del, c.text.replace('\n', " "), gif));
+                    row.push(c.like_count.to_string());
+                    row.push(format_relative_time(Some(&c.created_at)));
+                    row
                 })
                 .collect::<Vec<_>>();
             print!("{}", render_responsive(&ctx.out, &cols, &rows));

@@ -1,0 +1,702 @@
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::symbols::Marker;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Axis, Block, Borders, Chart, Dataset, GraphType, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::Frame;
+
+use crate::i18n::{tr, Key};
+use crate::output::table::truncate_display;
+use crate::output::{format_bytes, format_count, format_relative_time};
+use crate::tui::app::*;
+use crate::tui::layout::Breakpoint;
+use crate::tui::widgets::progress_spans;
+
+use super::on_off;
+
+pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(3), Constraint::Min(6), Constraint::Length(1)])
+        .split(area);
+
+    let uname = app
+        .detail_target
+        .as_ref()
+        .map(|t| format!("@{}", t.username))
+        .unwrap_or_else(|| "Profile".into());
+
+    let mut tab_spans = vec![Span::styled(format!(" {}  ", uname), app.palette.style_accent())];
+    for t in ProfileTab::ALL {
+        let active = t == app.detail_tab;
+        tab_spans.push(Span::styled(
+            format!(" {} ", t.title()),
+            if active { app.palette.style_selected() } else { app.palette.style_muted() },
+        ));
+    }
+    f.render_widget(
+        Paragraph::new(Line::from(tab_spans)).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(app.palette.style_border(false)),
+        ),
+        chunks[0],
+    );
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(app.palette.style_border(true))
+        .title(format!(" {} · {} ", uname, app.detail_tab.title()));
+    let inner = block.inner(chunks[1]);
+    f.render_widget(block, chunks[1]);
+
+    if let Some(ref t) = app.detail_target {
+        match app.detail_tab {
+            ProfileTab::Overview => {
+                let ranges = ["24h", "7d", "30d", "all"];
+                let mode_labels = ["Both", "Followers", "Following"];
+                let mode_idx = app.detail_chart_mode.min(2);
+                let ov_chunks = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([
+                        Constraint::Length(6),
+                        Constraint::Min(6),
+                        Constraint::Length(1),
+                    ])
+                    .split(inner);
+
+                let summary_lines = vec![
+                    Line::from(vec![
+                        Span::styled(format!("  @{} ", t.username), app.palette.style_accent()),
+                        Span::styled(t.full_name.clone(), app.palette.style_muted()),
+                    ]),
+                    Line::from(Span::styled(
+                        format!(
+                            "  {}",
+                            truncate_display(
+                                &t.biography.replace('\n', " / "),
+                                ov_chunks[0].width.saturating_sub(4) as usize
+                            )
+                        ),
+                        app.palette.style_muted(),
+                    )),
+                    Line::from(""),
+                    Line::from(format!(
+                        "  Followers: {}  ·  Following: {}  ·  Posts: {}",
+                        format_count(t.followers_count),
+                        format_count(t.following_count),
+                        format_count(t.media_count)
+                    )),
+                    Line::from(format!(
+                        "  Status: {}  ·  Privacy: {}  ·  Interval: {}s {}",
+                        t.status,
+                        if t.is_private { "Private" } else { "Public" },
+                        t.check_interval_seconds,
+                        if t.turbo_mode { "(Turbo)" } else { "" }
+                    )),
+                ];
+                f.render_widget(Paragraph::new(summary_lines).wrap(Wrap { trim: false }), ov_chunks[0]);
+
+                let pts = &app.detail_history;
+                if pts.is_empty() {
+                    let empty_chart = Paragraph::new(format!(
+                        "\n  No growth history recorded for range '{}'.\n  Check the profile regularly to build the follower/following timeline.",
+                        ranges[app.detail_range_idx.min(3)]
+                    ))
+                    .style(app.palette.style_muted())
+                    .block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .border_style(app.palette.style_border(false))
+                            .title(format!(
+                                " Growth Chart ({}) · Mode: {} ",
+                                ranges[app.detail_range_idx.min(3)],
+                                mode_labels[mode_idx]
+                            )),
+                    )
+                    .wrap(Wrap { trim: true });
+                    f.render_widget(empty_chart, ov_chunks[1]);
+                } else {
+                    let f_pts: Vec<(f64, f64)> = if pts.len() == 1 {
+                        vec![
+                            (0.0, pts[0].followers_count as f64),
+                            (1.0, pts[0].followers_count as f64),
+                        ]
+                    } else {
+                        pts.iter()
+                            .enumerate()
+                            .map(|(i, p)| (i as f64, p.followers_count as f64))
+                            .collect()
+                    };
+                    let g_pts: Vec<(f64, f64)> = if pts.len() == 1 {
+                        vec![
+                            (0.0, pts[0].following_count as f64),
+                            (1.0, pts[0].following_count as f64),
+                        ]
+                    } else {
+                        pts.iter()
+                            .enumerate()
+                            .map(|(i, p)| (i as f64, p.following_count as f64))
+                            .collect()
+                    };
+
+                    let include_f = mode_idx == 0 || mode_idx == 1;
+                    let include_g = (mode_idx == 0 || mode_idx == 2)
+                        && pts.iter().any(|p| p.following_count > 0);
+
+                    let mut y_min = f64::MAX;
+                    let mut y_max = f64::MIN;
+                    if include_f {
+                        for &(_, y) in &f_pts {
+                            y_min = y_min.min(y);
+                            y_max = y_max.max(y);
+                        }
+                    }
+                    if include_g {
+                        for &(_, y) in &g_pts {
+                            y_min = y_min.min(y);
+                            y_max = y_max.max(y);
+                        }
+                    }
+                    if y_min == f64::MAX {
+                        y_min = 0.0;
+                        y_max = 10.0;
+                    }
+                    let span = (y_max - y_min).max(1.0);
+                    let pad = (span * 0.12).max(1.0);
+                    let lo = (y_min - pad).max(0.0);
+                    let hi = (y_max + pad).max(lo + 2.0);
+                    let mid = (lo + hi) / 2.0;
+
+                    let f_first = pts.first().map(|p| p.followers_count).unwrap_or(0);
+                    let f_last = pts.last().map(|p| p.followers_count).unwrap_or(0);
+                    let f_delta = f_last - f_first;
+                    let f_sign = if f_delta >= 0 { "+" } else { "" };
+
+                    let g_first = pts.first().map(|p| p.following_count).unwrap_or(0);
+                    let g_last = pts.last().map(|p| p.following_count).unwrap_or(0);
+                    let g_delta = g_last - g_first;
+                    let g_sign = if g_delta >= 0 { "+" } else { "" };
+
+                    let marker = if app.palette.unicode {
+                        Marker::Braille
+                    } else {
+                        Marker::Dot
+                    };
+                    let mut datasets = Vec::new();
+                    if include_f {
+                        datasets.push(
+                            Dataset::default()
+                                .name(format!("Followers ({}{})", f_sign, f_delta))
+                                .marker(marker)
+                                .graph_type(GraphType::Line)
+                                .style(Style::default().fg(app.palette.success))
+                                .data(&f_pts),
+                        );
+                    }
+                    if include_g {
+                        datasets.push(
+                            Dataset::default()
+                                .name(format!("Following ({}{})", g_sign, g_delta))
+                                .marker(marker)
+                                .graph_type(GraphType::Line)
+                                .style(Style::default().fg(app.palette.accent))
+                                .data(&g_pts),
+                        );
+                    }
+
+                    let fmt_axis_ts = |raw: &str| -> String {
+                        if ranges[app.detail_range_idx.min(3)] == "24h" && raw.len() >= 16 {
+                            raw[11..16].to_string()
+                        } else if raw.len() >= 10 {
+                            raw[5..10].to_string()
+                        } else {
+                            raw.chars().take(8).collect()
+                        }
+                    };
+                    let x_start = fmt_axis_ts(&pts[0].recorded_at);
+                    let x_mid = fmt_axis_ts(&pts[pts.len() / 2].recorded_at);
+                    let x_end = fmt_axis_ts(&pts[pts.len() - 1].recorded_at);
+                    let x_max = (f_pts.len().saturating_sub(1).max(1)) as f64;
+
+                    let chart_title = format!(
+                        " Growth ({}) · {} · Followers {}{} · Following {}{} · {} pts ",
+                        ranges[app.detail_range_idx.min(3)],
+                        mode_labels[mode_idx],
+                        f_sign,
+                        f_delta,
+                        g_sign,
+                        g_delta,
+                        pts.len()
+                    );
+                    let chart = Chart::new(datasets)
+                        .block(
+                            Block::default()
+                                .borders(Borders::ALL)
+                                .border_style(app.palette.style_border(false))
+                                .title(truncate_display(
+                                    &chart_title,
+                                    ov_chunks[1].width.saturating_sub(2) as usize,
+                                )),
+                        )
+                        .x_axis(
+                            Axis::default()
+                                .style(app.palette.style_muted())
+                                .bounds([0.0, x_max])
+                                .labels(vec![
+                                    Span::raw(x_start),
+                                    Span::raw(x_mid),
+                                    Span::raw(x_end),
+                                ]),
+                        )
+                        .y_axis(
+                            Axis::default()
+                                .style(app.palette.style_muted())
+                                .bounds([lo, hi])
+                                .labels(vec![
+                                    Span::raw(format_count(lo.round() as i64)),
+                                    Span::raw(format_count(mid.round() as i64)),
+                                    Span::raw(format_count(hi.round() as i64)),
+                                ]),
+                        );
+                    f.render_widget(chart, ov_chunks[1]);
+                }
+
+                f.render_widget(
+                    Paragraph::new(Span::styled(
+                        "  [c] Check  [s] Sync Media  [[ / ]] Range  [m] Metric (Both/Followers/Following)  [←/→] Tabs",
+                        app.palette.style_muted(),
+                    )),
+                    ov_chunks[2],
+                );
+            }
+            ProfileTab::Media => {
+                let m_chunks = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([Constraint::Length(1), Constraint::Min(3)])
+                    .split(inner);
+                let filter_labels = ["All", "Posts", "Reels", "Stories", "Highlights", "Vanished"];
+                let fl = filter_labels[app.detail_media_filter.min(5)];
+                let filtered = app.filtered_detail_media();
+                let search_part = if app.detail_media_search.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(" · Search: \"{}\"", truncate_display(&app.detail_media_search, 16))
+                };
+                let bar = format!(
+                    "  Filter: [{}]{} ({}/{})  [Enter] View  [f] Type  [/] Search  [d] Delete",
+                    fl,
+                    search_part,
+                    filtered.len(),
+                    app.detail_media.len()
+                );
+                f.render_widget(
+                    Paragraph::new(Span::styled(
+                        truncate_display(&bar, m_chunks[0].width as usize),
+                        app.palette.style_muted(),
+                    )),
+                    m_chunks[0],
+                );
+
+                if filtered.is_empty() {
+                    f.render_widget(
+                        Paragraph::new(format!("\n  {}", tr(app.lang, Key::EmptyMedia)))
+                            .style(app.palette.style_muted()),
+                        m_chunks[1],
+                    );
+                } else {
+                    let cap_w = m_chunks[1].width.saturating_sub(48) as usize;
+                    let items: Vec<ListItem> = filtered
+                        .iter()
+                        .map(|m| {
+                            let tag = if m.is_vanished { " [VANISHED]" } else { "" };
+                            let cap = m
+                                .caption
+                                .as_deref()
+                                .unwrap_or("")
+                                .replace('\n', " ");
+                            let cap_disp = if cap_w >= 8 && !cap.is_empty() {
+                                format!("  {}", truncate_display(&cap, cap_w))
+                            } else {
+                                String::new()
+                            };
+                            ListItem::new(Line::from(vec![
+                                Span::styled(
+                                    format!("  [{:<9}] ", truncate_display(&m.media_type, 9)),
+                                    Style::default().fg(app.palette.accent),
+                                ),
+                                Span::styled(
+                                    format!("{:<15} ", truncate_display(&m.id, 15)),
+                                    Style::default().fg(app.palette.text_primary),
+                                ),
+                                Span::styled(
+                                    format!("{:>8}  {:<9}", format_bytes(m.file_size_bytes.max(0) as u64), truncate_display(&m.download_status, 9)),
+                                    app.palette.style_muted(),
+                                ),
+                                Span::styled(
+                                    tag,
+                                    Style::default().fg(app.palette.danger).add_modifier(Modifier::BOLD),
+                                ),
+                                Span::styled(cap_disp, app.palette.style_muted()),
+                            ]))
+                        })
+                        .collect();
+                    let mut st = ListState::default();
+                    st.select(Some(app.detail_media_sel.min(items.len().saturating_sub(1))));
+                    f.render_stateful_widget(
+                        List::new(items).highlight_style(app.palette.style_selected()),
+                        m_chunks[1],
+                        &mut st,
+                    );
+                }
+            }
+            ProfileTab::Avatars => {
+                if app.detail_avatars.is_empty() {
+                    f.render_widget(
+                        Paragraph::new("\n  No archived profile photos yet. Run a profile check [c] to archive avatars.")
+                            .style(app.palette.style_muted())
+                            .wrap(Wrap { trim: true }),
+                        inner,
+                    );
+                } else {
+                    let a_chunks = Layout::default()
+                        .direction(Direction::Vertical)
+                        .constraints([Constraint::Length(1), Constraint::Min(3)])
+                        .split(inner);
+                    f.render_widget(
+                        Paragraph::new(Span::styled(
+                            format!("  {} archived avatar(s)   [Enter] Preview   [d] Delete", app.detail_avatars.len()),
+                            app.palette.style_muted(),
+                        )),
+                        a_chunks[0],
+                    );
+                    let items: Vec<ListItem> = app
+                        .detail_avatars
+                        .iter()
+                        .map(|a| ListItem::new(format!("  {}", a.rsplit('/').next().unwrap_or(a))))
+                        .collect();
+                    let mut st = ListState::default();
+                    st.select(Some(app.detail_avatars_sel.min(items.len() - 1)));
+                    f.render_stateful_widget(
+                        List::new(items).highlight_style(app.palette.style_selected()),
+                        a_chunks[1],
+                        &mut st,
+                    );
+                }
+            }
+            ProfileTab::Followers => {
+                let f_chunks = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([Constraint::Length(1), Constraint::Min(3)])
+                    .split(inner);
+
+                let tabs = [
+                    format!("Followers ({})", app.detail_rels.followers.len()),
+                    format!("Following ({})", app.detail_rels.following.len()),
+                    format!("Audits ({})", app.detail_rels.audits.len()),
+                ];
+                let mut hdr = vec![Span::raw("  ")];
+                for (i, lbl) in tabs.iter().enumerate() {
+                    if i > 0 {
+                        hdr.push(Span::styled(" | ", app.palette.style_muted()));
+                    }
+                    hdr.push(Span::styled(
+                        format!(" {} ", lbl),
+                        if i == app.detail_rels_kind {
+                            app.palette.style_selected()
+                        } else {
+                            app.palette.style_muted()
+                        },
+                    ));
+                }
+                if !app.detail_rels_search.trim().is_empty() {
+                    hdr.push(Span::styled(
+                        format!("  /\"{}\"", truncate_display(&app.detail_rels_search, 14)),
+                        app.palette.style_accent(),
+                    ));
+                }
+                hdr.push(Span::styled("   [f] Switch  [/] Search  [s] Sync", app.palette.style_muted()));
+                f.render_widget(Paragraph::new(Line::from(hdr)), f_chunks[0]);
+
+                let items: Vec<ListItem> = match app.detail_rels_kind {
+                    0 => app
+                        .filtered_detail_followers()
+                        .iter()
+                        .map(|u| ListItem::new(format!("  @{:<20} {}", u.username, u.full_name)))
+                        .collect(),
+                    1 => app
+                        .filtered_detail_following()
+                        .iter()
+                        .map(|u| ListItem::new(format!("  @{:<20} {}", u.username, u.full_name)))
+                        .collect(),
+                    _ => app
+                        .filtered_detail_audits()
+                        .iter()
+                        .map(|a| {
+                            ListItem::new(format!(
+                                "  {:<16} @{:<18} {}",
+                                a.event_type,
+                                a.username,
+                                format_relative_time(Some(&a.timestamp))
+                            ))
+                        })
+                        .collect(),
+                };
+                if items.is_empty() {
+                    let msg = match app.detail_rels_kind {
+                        0 => "No followers captured yet. Press [s] to sync relationships.",
+                        1 => "No following accounts captured yet. Press [s] to sync relationships.",
+                        _ => "No gained/lost follower audits recorded yet.",
+                    };
+                    f.render_widget(
+                        Paragraph::new(format!("\n  {}", msg))
+                            .style(app.palette.style_muted())
+                            .wrap(Wrap { trim: true }),
+                        f_chunks[1],
+                    );
+                } else {
+                    let mut st = ListState::default();
+                    st.select(Some(app.detail_rels_sel.min(items.len() - 1)));
+                    f.render_stateful_widget(
+                        List::new(items).highlight_style(app.palette.style_selected()),
+                        f_chunks[1],
+                        &mut st,
+                    );
+                }
+            }
+            ProfileTab::Comments => {
+                let b = &app.detail_batch_comments;
+                let has_batch = b.running || b.total_posts > 0;
+                let c_chunks = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([
+                        Constraint::Length(if has_batch { 3 } else { 2 }),
+                        Constraint::Min(3),
+                    ])
+                    .split(inner);
+
+                let post_lbl = app
+                    .detail_comments_post_filter
+                    .as_deref()
+                    .map(|sc| format!("/p/{}", sc))
+                    .unwrap_or_else(|| "All Posts".into());
+                let filter_labels = ["All", "Deleted", "Replies", "Tracked"];
+                let fl = filter_labels[app.detail_comments_filter.min(3)];
+                let filtered = app.filtered_detail_comments();
+                let search_lbl = if app.detail_comments_search.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(" · /\"{}\"", truncate_display(&app.detail_comments_search, 14))
+                };
+
+                let mut hdr_lines = Vec::new();
+                if has_batch {
+                    let pct = if b.total_posts > 0 {
+                        ((b.processed_posts * 100) / b.total_posts).min(100) as u8
+                    } else {
+                        0
+                    };
+                    let mut bar_spans = vec![Span::styled("  Batch: ", app.palette.style_accent())];
+                    bar_spans.extend(progress_spans(&app.palette, pct, 16, b.running && pct == 0, app.tick_count));
+                    bar_spans.push(Span::styled(
+                        format!(
+                            " {}/{} posts · {} comments {}",
+                            b.processed_posts,
+                            b.total_posts,
+                            b.total_comments_collected,
+                            if b.running { "(Running · [X] Cancel)" } else { "(Done)" }
+                        ),
+                        Style::default().fg(app.palette.text_primary),
+                    ));
+                    hdr_lines.push(Line::from(bar_spans));
+                }
+                hdr_lines.push(Line::from(vec![
+                    Span::styled(format!("  Post: [{}] ", post_lbl), app.palette.style_accent()),
+                    Span::styled(format!("Filter: [{}]{} ", fl, search_lbl), Style::default().fg(app.palette.text_primary)),
+                    Span::styled(
+                        format!("({}/{})", filtered.len(), app.detail_comments.len()),
+                        app.palette.style_muted(),
+                    ),
+                ]));
+                hdr_lines.push(Line::from(Span::styled(
+                    truncate_display(
+                        "  [p] Post  [s] Sync  [A] Archive All  [X] Cancel  [f] Filter  [/] Search  [t] Track Author  [e] Export  [Enter] Detail",
+                        c_chunks[0].width as usize,
+                    ),
+                    app.palette.style_muted(),
+                )));
+                f.render_widget(Paragraph::new(hdr_lines), c_chunks[0]);
+
+                if filtered.is_empty() {
+                    f.render_widget(
+                        Paragraph::new(format!("\n  {}", tr(app.lang, Key::EmptyComments)))
+                            .style(app.palette.style_muted()),
+                        c_chunks[1],
+                    );
+                } else {
+                    let tracked_set: std::collections::HashSet<String> = app
+                        .trackers
+                        .iter()
+                        .filter(|tk| tk.enabled)
+                        .map(|tk| tk.tracked_username.trim().trim_start_matches('@').to_ascii_lowercase())
+                        .collect();
+                    let w = c_chunks[1].width.saturating_sub(4) as usize;
+                    let show_post = app.detail_comments_post_filter.is_none();
+                    let items: Vec<ListItem> = filtered
+                        .iter()
+                        .map(|c| {
+                            let reply_arrow = if c.parent_comment_id.is_some() {
+                                if app.palette.unicode { "  ↳ " } else { "  -> " }
+                            } else {
+                                "  "
+                            };
+                            let is_tracked = tracked_set
+                                .contains(&c.author_username.trim().trim_start_matches('@').to_ascii_lowercase());
+                            let author_style = if is_tracked {
+                                Style::default().fg(app.palette.warning).add_modifier(Modifier::BOLD)
+                            } else {
+                                app.palette.style_accent()
+                            };
+                            let has_media = c.media_url.as_deref().is_some_and(|u| !u.is_empty())
+                                || c.media_type.as_deref().is_some_and(|m| !m.is_empty());
+                            let like_sym = if app.palette.unicode { "♥" } else { "L:" };
+                            let meta_tail = format!(
+                                " {}{}{}",
+                                like_sym,
+                                c.like_count,
+                                if has_media { " [Media/GIF]" } else { "" }
+                            );
+                            let post_tag = if show_post && !c.post_id.is_empty() {
+                                format!("[{}] ", truncate_display(&c.post_id, 10))
+                            } else {
+                                String::new()
+                            };
+                            let reserved = reply_arrow.len()
+                                + c.author_username.len()
+                                + post_tag.len()
+                                + meta_tail.len()
+                                + if c.is_deleted { 12 } else { 4 };
+                            let txt_w = w.saturating_sub(reserved).max(12);
+                            let mut spans = vec![Span::styled(reply_arrow, app.palette.style_muted())];
+                            if c.is_deleted {
+                                spans.push(Span::styled(
+                                    "[DELETED] ",
+                                    Style::default().fg(app.palette.danger).add_modifier(Modifier::BOLD),
+                                ));
+                            }
+                            if !post_tag.is_empty() {
+                                spans.push(Span::styled(post_tag, app.palette.style_muted()));
+                            }
+                            spans.push(Span::styled(format!("@{}", c.author_username), author_style));
+                            spans.push(Span::styled(": ", app.palette.style_muted()));
+                            spans.push(Span::styled(
+                                truncate_display(&c.text.replace('\n', " "), txt_w),
+                                Style::default().fg(app.palette.text_primary),
+                            ));
+                            spans.push(Span::styled(meta_tail, app.palette.style_muted()));
+                            ListItem::new(Line::from(spans))
+                        })
+                        .collect();
+                    let mut st = ListState::default();
+                    st.select(Some(app.detail_comments_sel.min(items.len() - 1)));
+                    f.render_stateful_widget(
+                        List::new(items).highlight_style(app.palette.style_selected()),
+                        c_chunks[1],
+                        &mut st,
+                    );
+                }
+            }
+            ProfileTab::Reposts => {
+                if app.detail_reposts.is_empty() {
+                    f.render_widget(Paragraph::new(format!("\n  {}", tr(app.lang, Key::EmptyReposts))).style(app.palette.style_muted()), inner);
+                } else {
+                    let items: Vec<ListItem> = app
+                        .detail_reposts
+                        .iter()
+                        .map(|r| {
+                            ListItem::new(format!(
+                                "  @{:<16} {:<12} [{}] {}",
+                                r.original_author_username,
+                                r.original_shortcode,
+                                r.quick_source,
+                                if r.is_vanished { "Removed" } else { "Live" }
+                            ))
+                        })
+                        .collect();
+                    let mut st = ListState::default();
+                    st.select(Some(app.detail_reposts_sel.min(items.len().saturating_sub(1))));
+                    f.render_stateful_widget(List::new(items).highlight_style(app.palette.style_selected()), inner, &mut st);
+                }
+            }
+            ProfileTab::Timeline => {
+                if app.detail_logs.is_empty() {
+                    f.render_widget(
+                        Paragraph::new("\n  No timeline changes recorded for this profile yet.")
+                            .style(app.palette.style_muted()),
+                        inner,
+                    );
+                } else {
+                    let w = inner.width.saturating_sub(30) as usize;
+                    let items: Vec<ListItem> = app
+                        .detail_logs
+                        .iter()
+                        .map(|l| {
+                            let change = format!("{} -> {}", l.old_value, l.new_value);
+                            ListItem::new(Line::from(vec![
+                                Span::styled(
+                                    format!("  {:>4}  ", format_relative_time(Some(&l.timestamp))),
+                                    app.palette.style_muted(),
+                                ),
+                                Span::styled(
+                                    format!("{:<18} ", truncate_display(&l.event_type, 18)),
+                                    app.palette.style_accent(),
+                                ),
+                                Span::styled(
+                                    truncate_display(&change.replace('\n', " "), w.max(12)),
+                                    Style::default().fg(app.palette.text_primary),
+                                ),
+                            ]))
+                        })
+                        .collect();
+                    let mut st = ListState::default();
+                    st.select(Some(app.detail_logs_sel.min(items.len() - 1)));
+                    f.render_stateful_widget(
+                        List::new(items).highlight_style(app.palette.style_selected()),
+                        inner,
+                        &mut st,
+                    );
+                }
+            }
+            ProfileTab::Policies => {
+                let rows = [
+                    ("Monitoring Status", t.status.clone()),
+                    ("Turbo Mode", on_off(t.turbo_mode).into()),
+                    ("Check Interval", format!("{} seconds", t.check_interval_seconds)),
+                    ("Session Policy", t.session_policy.clone()),
+                    ("Cloud API Policy", t.api_gateway_policy.clone()),
+                    ("Follower Pool Override", app.detail_pool.override_mode.clone()),
+                ];
+                let items: Vec<ListItem> = rows
+                    .iter()
+                    .map(|(k, v)| {
+                        ListItem::new(Line::from(vec![
+                            Span::styled(format!("  {:<24} ", k), app.palette.style_muted()),
+                            Span::styled(v.clone(), Style::default().fg(app.palette.text_primary).add_modifier(Modifier::BOLD)),
+                        ]))
+                    })
+                    .collect();
+                let mut st = ListState::default();
+                st.select(Some(app.detail_policy_sel.min(items.len().saturating_sub(1))));
+                f.render_stateful_widget(List::new(items).highlight_style(app.palette.style_selected()), inner, &mut st);
+            }
+        }
+    }
+
+    let hint = if bp == Breakpoint::Compact {
+        "[Esc]Back [Tab]Section [R]Sync"
+    } else {
+        "[Esc] Back to Profiles   [←/→ / Tab] Switch Section   [Enter/Space] Edit   [d] Delete   [R] Refresh"
+    };
+    f.render_widget(Paragraph::new(Span::styled(hint, app.palette.style_muted())), chunks[2]);
+}
+

@@ -7,6 +7,7 @@ import {
   TargetPoolConfig,
   TargetPoolOverrideMode,
   RepostRecord,
+  PostComment,
 } from '../../types';
 import { api } from '../../api/client';
 import { Card } from '../common/Card';
@@ -23,6 +24,7 @@ import { FollowerGrowthChart } from './FollowerGrowthChart';
 import { HighlightCirclesRow } from './HighlightCirclesRow';
 import { InstagramStoryViewerModal } from './InstagramStoryViewerModal';
 import { RepostsGallery } from './RepostsGallery';
+import { CommentsAnalyzerSection } from './CommentsAnalyzerSection';
 import { useWebSocket } from '../../hooks/useWebSocket';
 import { useI18n } from '../../i18n';
 import {
@@ -43,11 +45,14 @@ import {
   Play,
   Clock,
   Repeat2,
+  MessageSquare,
 } from 'lucide-react';
+
+type ProfileDetailTab = 'gallery' | 'comments' | 'reposts' | 'timeline';
 
 interface ProfileDetailProps {
   target: Target;
-  initialTab?: 'gallery' | 'reposts' | 'timeline';
+  initialTab?: ProfileDetailTab;
   onBack: () => void;
   onOpenSettings: () => void;
   onOpenDownloads?: () => void;
@@ -63,9 +68,10 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
   onTargetUpdated,
 }) => {
   const { language, t } = useI18n();
-  const [activeTab, setActiveTab] = useState<'gallery' | 'reposts' | 'timeline'>(initialTab);
+  const [activeTab, setActiveTab] = useState<ProfileDetailTab>(initialTab);
   const [logs, setLogs] = useState<ChangeLog[]>([]);
   const [media, setMedia] = useState<ArchivedMedia[]>([]);
+  const [comments, setComments] = useState<PostComment[]>([]);
   const [reposts, setReposts] = useState<RepostRecord[]>([]);
   const [repostsEnabled, setRepostsEnabled] = useState(true);
   const [syncingReposts, setSyncingReposts] = useState(false);
@@ -107,11 +113,19 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
     } catch {}
   }, [target.id]);
 
+  const loadComments = useCallback(async () => {
+    try {
+      const list = await api.getTargetComments(target.id);
+      setComments(list);
+    } catch {}
+  }, [target.id]);
+
   const loadData = useCallback(async () => {
     try {
-      const [l, m, rp, p, s, gw] = await Promise.all([
+      const [l, m, cm, rp, p, s, gw] = await Promise.all([
         api.getLogs(target.id),
         api.getMedia(target.id),
+        api.getTargetComments(target.id).catch(() => [] as PostComment[]),
         api.getTargetReposts(target.id).catch(() => [] as RepostRecord[]),
         api.getTargetPool(target.id).catch(() => null),
         api.getSettings().catch(() => null),
@@ -119,6 +133,7 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
       ]);
       setLogs(l);
       setMedia(m);
+      setComments(cm);
       setReposts(rp);
       if (p) setPool(p);
       if (s) {
@@ -169,7 +184,13 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
       loadData();
       loadDownloadsState();
       onTargetUpdated();
-    } else if (msg.type === 'media_discovered' || msg.type === 'media_updated' || msg.type === 'repost_added' || msg.type === 'repost_vanished') {
+    } else if (
+      msg.type === 'media_discovered' ||
+      msg.type === 'media_updated' ||
+      msg.type === 'repost_added' ||
+      msg.type === 'repost_vanished' ||
+      msg.type === 'comments_synced'
+    ) {
       loadData();
       loadDownloadsState();
     } else if (msg.type === 'download_update') {
@@ -867,7 +888,7 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
           onSelectHighlight={(title, items) => setActiveStoryGroup({ title, items })}
         />
 
-        <SegmentedControl<'gallery' | 'reposts' | 'timeline'>
+        <SegmentedControl<ProfileDetailTab>
           value={activeTab}
           onChange={setActiveTab}
           options={[
@@ -876,6 +897,19 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
               label: t.archive_gallery,
               count: media.length,
               icon: <Layers size={14} strokeWidth={1.75} />,
+            },
+            {
+              value: 'comments',
+              label:
+                language === 'az'
+                  ? 'Rəylər'
+                  : language === 'tr'
+                  ? 'Yorumlar'
+                  : language === 'ru'
+                  ? 'Комментарии'
+                  : 'Comments',
+              count: comments.length,
+              icon: <MessageSquare size={14} strokeWidth={1.75} />,
             },
             {
               value: 'reposts',
@@ -902,6 +936,16 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
               downloadMap={downloadMap}
               onSyncMedia={!target.is_private ? handleSyncMedia : undefined}
               onDeleteMedia={handleDeleteMediaItem}
+            />
+          ) : activeTab === 'comments' ? (
+            <CommentsAnalyzerSection
+              targetId={target.id}
+              username={target.username}
+              posts={media}
+              comments={comments}
+              loading={loadingData}
+              onReloadComments={loadComments}
+              onToast={showToast}
             />
           ) : activeTab === 'reposts' ? (
             <RepostsGallery

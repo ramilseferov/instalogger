@@ -36,7 +36,7 @@ export interface EventVisualSpec {
   pipIcon?: React.ComponentType<{ size?: number; strokeWidth?: number; className?: string }>;
   tone: EventTone;
   category: EventCategory;
-  profileTab: 'gallery' | 'reposts' | 'timeline';
+  profileTab: 'gallery' | 'comments' | 'reposts' | 'timeline';
   badgeText: string;
 }
 
@@ -386,7 +386,7 @@ export function resolveEventVisual(
         icon: MessageSquare,
         tone: 'blue',
         category: 'activity',
-        profileTab: 'gallery',
+        profileTab: 'comments',
         badgeText: labelFor('comment', lang),
       };
     case 'comment_tracker_deleted':
@@ -395,7 +395,7 @@ export function resolveEventVisual(
         icon: MessageSquareOff,
         tone: 'rose',
         category: 'activity',
-        profileTab: 'gallery',
+        profileTab: 'comments',
         badgeText: labelFor('comment_deleted', lang),
       };
     default:
