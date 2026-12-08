@@ -823,6 +823,119 @@ impl App {
                 );
                 self.spawn_shield_config(cfg, msg);
             }
+            KeyCode::Char('A') => {
+                let mut cfg = self.shield.config.clone();
+                cfg.routing_scope.instagram_api = !cfg.routing_scope.instagram_api;
+                let msg = format!(
+                    "API via Shield: {}",
+                    if cfg.routing_scope.instagram_api { "ON" } else { "OFF" }
+                );
+                self.spawn_shield_config(cfg, msg);
+            }
+            KeyCode::Char('W') => {
+                let mut cfg = self.shield.config.clone();
+                cfg.routing_scope.webview = !cfg.routing_scope.webview;
+                let msg = format!(
+                    "Web via Shield: {}",
+                    if cfg.routing_scope.webview { "ON" } else { "OFF" }
+                );
+                self.spawn_shield_config(cfg, msg);
+            }
+            KeyCode::Char('G') => {
+                let mut cfg = self.shield.config.clone();
+                cfg.routing_scope.gateway_and_updates = !cfg.routing_scope.gateway_and_updates;
+                let msg = format!(
+                    "Gateway via Shield: {}",
+                    if cfg.routing_scope.gateway_and_updates { "ON" } else { "OFF" }
+                );
+                self.spawn_shield_config(cfg, msg);
+            }
+            KeyCode::Char('E') => {
+                self.modal = Some(Modal::Input {
+                    title: "External Tor SOCKS5".into(),
+                    hint: "host:port (e.g. 127.0.0.1:9050)".into(),
+                    value: format!(
+                        "{}:{}",
+                        self.shield.config.external_tor_host,
+                        self.shield.config.external_tor_port
+                    ),
+                    masked: false,
+                    action: InputAction::EditExternalTor,
+                });
+            }
+            KeyCode::Char('B') => {
+                self.modal = Some(Modal::Input {
+                    title: "Custom obfs4 Bridges".into(),
+                    hint: "Separate bridge lines with ';' (empty to clear)".into(),
+                    value: self.shield.config.custom_bridge_lines.join("; "),
+                    masked: false,
+                    action: InputAction::EditTorBridges,
+                });
+            }
+            KeyCode::Char('x') => {
+                let tor_running = matches!(
+                    self.shield.tor.state.as_str(),
+                    "bootstrapping" | "ready" | "connecting"
+                );
+                self.toast(
+                    ToastKind::Info,
+                    if tor_running { "Stopping Tor..." } else { "Starting Tor..." },
+                );
+                let api = self.api.clone();
+                let tx = self.bg_tx.clone();
+                tokio::spawn(async move {
+                    let res = if tor_running {
+                        api.stop_network_tor().await
+                    } else {
+                        api.start_network_tor().await
+                    };
+                    match res {
+                        Ok(st) => {
+                            let _ = tx.send(BgResult::Shield(st)).await;
+                            let _ = tx
+                                .send(BgResult::Toast(
+                                    ToastKind::Ok,
+                                    if tor_running { "Tor stopped" } else { "Tor start requested" }.into(),
+                                ))
+                                .await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BgResult::Toast(ToastKind::Err, e.to_string())).await;
+                        }
+                    }
+                });
+            }
+            KeyCode::Char('T') => {
+                let ids: Vec<String> = self.shield.proxies.iter().map(|p| p.id.clone()).collect();
+                if ids.is_empty() {
+                    self.toast(ToastKind::Warn, "No proxies to test");
+                } else {
+                    self.toast(ToastKind::Info, format!("Testing {} proxy node(s)...", ids.len()));
+                    let api = self.api.clone();
+                    let tx = self.bg_tx.clone();
+                    tokio::spawn(async move {
+                        let mut ok_cnt = 0usize;
+                        let mut last_st = None;
+                        for id in &ids {
+                            if let Ok((pr, st)) = api.test_network_proxy(id).await {
+                                if pr.ok {
+                                    ok_cnt += 1;
+                                }
+                                last_st = Some(st);
+                            }
+                        }
+                        if let Some(st) = last_st {
+                            let _ = tx.send(BgResult::Shield(st)).await;
+                        }
+                        let _ = tx
+                            .send(BgResult::Toast(
+                                ToastKind::Ok,
+                                format!("Tested {}: {}/{} healthy", ids.len(), ok_cnt, ids.len()),
+                            ))
+                            .await;
+                    });
+                }
+            }
             KeyCode::Char('a') => {
                 self.modal = Some(Modal::Input {
                     title: "Add Proxy to Pool".into(),
@@ -1126,7 +1239,7 @@ impl App {
         match self.system_tab {
             SystemTab::Settings => match key.code {
                 KeyCode::Down | KeyCode::Char('j') => {
-                    self.settings_selected = (self.settings_selected + 1).min(13);
+                    self.settings_selected = (self.settings_selected + 1).min(21);
                 }
                 KeyCode::Up | KeyCode::Char('k') => {
                     self.settings_selected = self.settings_selected.saturating_sub(1);
@@ -1199,6 +1312,7 @@ impl App {
                         }
                     }
                     KeyCode::Char('l') => {
+                        self.logs_problems_only = false;
                         self.logs_level = match self.logs_level.as_deref() {
                             None => Some("I".into()),
                             Some("I") => Some("W".into()),
@@ -1206,6 +1320,19 @@ impl App {
                             Some("E") => Some("D".into()),
                             _ => None,
                         };
+                        self.refresh_workspace(Workspace::System);
+                    }
+                    KeyCode::Char('n') => {
+                        self.logs_network_only = !self.logs_network_only;
+                        self.logs_selected = 0;
+                        self.refresh_workspace(Workspace::System);
+                    }
+                    KeyCode::Char('w') => {
+                        self.logs_problems_only = !self.logs_problems_only;
+                        if self.logs_problems_only {
+                            self.logs_level = None;
+                        }
+                        self.logs_selected = 0;
                         self.refresh_workspace(Workspace::System);
                     }
                     KeyCode::Char('C') => {
@@ -1269,10 +1396,19 @@ impl App {
                 self.spawn_update_setting("download_workers", json!(next), format!("Workers: {}", next));
             }
             2 => {
+                self.modal = Some(Modal::Input {
+                    title: tr(self.lang, Key::SetMaxPostsLimit).into(),
+                    hint: "0 = unlimited, or 10..10000".into(),
+                    value: s.max_posts_sync_limit.to_string(),
+                    masked: false,
+                    action: InputAction::EditMaxPostsLimit,
+                });
+            }
+            3 => {
                 let next = !s.auto_download_media;
                 self.spawn_update_setting("auto_download_media", json!(next), format!("Auto download: {}", if next { "ON" } else { "OFF" }));
             }
-            3 => {
+            4 => {
                 let next = match s.yt_dlp_quality.as_str() {
                     "BEST" => "HD_1080",
                     "HD_1080" => "HD_720",
@@ -1281,11 +1417,24 @@ impl App {
                 };
                 self.spawn_update_setting("yt_dlp_quality", json!(next), format!("Video quality: {}", next));
             }
-            4 => {
+            5 => {
                 let next = !s.yt_dlp_enabled;
                 self.spawn_update_setting("yt_dlp_enabled", json!(next), format!("Video engine: {}", if next { "ON" } else { "OFF" }));
             }
-            5 => {
+            6 => {
+                let next = if s.comment_archive_concurrency >= 8 { 1 } else { s.comment_archive_concurrency.max(0) + 1 };
+                self.spawn_update_setting("comment_archive_concurrency", json!(next), format!("Comment workers: {}", next));
+            }
+            7 => {
+                self.modal = Some(Modal::Input {
+                    title: tr(self.lang, Key::SetCommentMaxPerPost).into(),
+                    hint: "0 = unlimited, or 50..50000".into(),
+                    value: s.comment_archive_max_per_post.to_string(),
+                    masked: false,
+                    action: InputAction::EditCommentMaxPerPost,
+                });
+            }
+            8 => {
                 let next = match s.pool_mode.as_str() {
                     "OFF" => "FIXED_COUNT",
                     "FIXED_COUNT" => "PERCENTAGE",
@@ -1294,48 +1443,88 @@ impl App {
                 };
                 self.spawn_update_setting("pool_mode", json!(next), format!("Follower pool: {}", next));
             }
-            6 => {
-                let next = !s.pool_anti_flicker;
-                self.spawn_update_setting("pool_anti_flicker", json!(next), format!("Anti-flicker: {}", if next { "ON" } else { "OFF" }));
-            }
-            7 => {
-                let next = !s.reposts_enabled;
-                self.spawn_update_setting("reposts_enabled", json!(next), format!("Reposts: {}", if next { "ON" } else { "OFF" }));
-            }
-            8 => {
-                let next = !s.reposts_cache_on_open;
-                self.spawn_update_setting("reposts_cache_on_open", json!(next), format!("Cache reposts on open: {}", if next { "ON" } else { "OFF" }));
-            }
             9 => {
-                let next = !s.enable_termux_api;
-                self.spawn_update_setting("enable_termux_api", json!(next), format!("Termux notifications: {}", if next { "ON" } else { "OFF" }));
+                self.modal = Some(Modal::Input {
+                    title: tr(self.lang, Key::SetPoolDigest).into(),
+                    hint: "Minutes (5..1440)".into(),
+                    value: s.pool_digest_minutes.to_string(),
+                    masked: false,
+                    action: InputAction::EditPoolDigest,
+                });
             }
             10 => {
                 self.modal = Some(Modal::Input {
-                    title: "Telegram Bot Token".into(),
-                    hint: "Paste BotFather token (masked)".into(),
+                    title: tr(self.lang, Key::SetPoolCooldown).into(),
+                    hint: "Minutes (1..1440)".into(),
+                    value: s.pool_cooldown_minutes.to_string(),
+                    masked: false,
+                    action: InputAction::EditPoolCooldown,
+                });
+            }
+            11 => {
+                let next = !s.pool_anti_flicker;
+                self.spawn_update_setting("pool_anti_flicker", json!(next), format!("Anti-flicker: {}", if next { "ON" } else { "OFF" }));
+            }
+            12 => {
+                let next = !s.list_completeness_guard;
+                self.spawn_update_setting("list_completeness_guard", json!(next), format!("Completeness guard: {}", if next { "ON" } else { "OFF" }));
+            }
+            13 => {
+                let next = !s.reposts_enabled;
+                self.spawn_update_setting("reposts_enabled", json!(next), format!("Reposts: {}", if next { "ON" } else { "OFF" }));
+            }
+            14 => {
+                let next = !s.reposts_cache_on_open;
+                self.spawn_update_setting("reposts_cache_on_open", json!(next), format!("Cache reposts on open: {}", if next { "ON" } else { "OFF" }));
+            }
+            15 => {
+                self.modal = Some(Modal::Input {
+                    title: tr(self.lang, Key::SetLogMaxEntries).into(),
+                    hint: "0 = unlimited, or 100..50000".into(),
+                    value: s.log_max_entries.to_string(),
+                    masked: false,
+                    action: InputAction::EditLogMaxEntries,
+                });
+            }
+            16 => {
+                let next = match s.log_min_level.as_str() {
+                    "D" => "I",
+                    "I" => "W",
+                    "W" => "E",
+                    _ => "D",
+                };
+                self.spawn_update_setting("log_min_level", json!(next), format!("Log min level: {}", next));
+            }
+            17 => {
+                let next = !s.enable_termux_api;
+                self.spawn_update_setting("enable_termux_api", json!(next), format!("Termux notifications: {}", if next { "ON" } else { "OFF" }));
+            }
+            18 => {
+                self.modal = Some(Modal::Input {
+                    title: tr(self.lang, Key::SetTelegramToken).into(),
+                    hint: "BotFather token (masked)".into(),
                     value: String::new(),
                     masked: true,
                     action: InputAction::EditTelegramToken,
                 });
             }
-            11 => {
+            19 => {
                 self.modal = Some(Modal::Input {
-                    title: "Telegram Chat ID".into(),
-                    hint: "Numeric Telegram chat ID".into(),
+                    title: tr(self.lang, Key::SetTelegramChatId).into(),
+                    hint: "Telegram chat ID".into(),
                     value: s.telegram_chat_id,
                     masked: false,
                     action: InputAction::EditTelegramChatId,
                 });
             }
-            12 => {
+            20 => {
                 self.lang = self.lang.next();
                 self.cfg.language = self.lang.code().to_string();
                 let _ = self.cfg.save();
                 self.spawn_update_setting(
                     "notification_language",
                     json!(self.lang.code()),
-                    format!("Language: {}", self.lang.code().to_uppercase()),
+                    format!("{}: {}", tr(self.lang, Key::SetLanguage), self.lang.code().to_uppercase()),
                 );
             }
             _ => {
@@ -1343,7 +1532,7 @@ impl App {
                 self.caps.polarity = self.cfg.theme;
                 self.palette = self.caps.palette();
                 let _ = self.cfg.save();
-                self.toast(ToastKind::Ok, format!("Theme: {}", self.cfg.theme.as_str()));
+                self.toast(ToastKind::Ok, format!("{}: {}", tr(self.lang, Key::SetTheme), self.cfg.theme.as_str()));
             }
         }
     }

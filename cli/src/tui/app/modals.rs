@@ -495,6 +495,71 @@ impl App {
                     }
                 });
             }
+            InputAction::EditExternalTor => {
+                let Some((host, port_s)) = val.rsplit_once(':') else {
+                    self.toast(ToastKind::Err, "Use host:port (e.g. 127.0.0.1:9050)");
+                    return;
+                };
+                let Ok(port) = port_s.trim().parse::<u16>() else {
+                    self.toast(ToastKind::Err, "Invalid port (1-65535)");
+                    return;
+                };
+                let mut cfg = self.shield.config.clone();
+                cfg.external_tor_host = host.trim().to_string();
+                cfg.external_tor_port = port;
+                cfg.tor_engine_source = "external".into();
+                self.spawn_shield_config(cfg, format!("External Tor: {}:{}", host.trim(), port));
+            }
+            InputAction::EditTorBridges => {
+                let mut cfg = self.shield.config.clone();
+                cfg.custom_bridge_lines = val
+                    .split(';')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let count = cfg.custom_bridge_lines.len();
+                self.spawn_shield_config(cfg, format!("Saved {} obfs4 bridge line(s)", count));
+            }
+            InputAction::EditMaxPostsLimit => {
+                let Ok(n) = val.parse::<i64>() else {
+                    self.toast(ToastKind::Err, "Enter integer (0 = unlimited)");
+                    return;
+                };
+                let clamped = n.clamp(0, 10000);
+                self.spawn_update_setting("max_posts_sync_limit", json!(clamped), format!("Max posts limit: {}", clamped));
+            }
+            InputAction::EditCommentMaxPerPost => {
+                let Ok(n) = val.parse::<i64>() else {
+                    self.toast(ToastKind::Err, "Enter integer (0 = unlimited)");
+                    return;
+                };
+                let clamped = n.clamp(0, 50000);
+                self.spawn_update_setting("comment_archive_max_per_post", json!(clamped), format!("Max comments/post: {}", clamped));
+            }
+            InputAction::EditLogMaxEntries => {
+                let Ok(n) = val.parse::<i64>() else {
+                    self.toast(ToastKind::Err, "Enter integer (0 = unlimited)");
+                    return;
+                };
+                let clamped = n.clamp(0, 50000);
+                self.spawn_update_setting("log_max_entries", json!(clamped), format!("Log capacity: {}", clamped));
+            }
+            InputAction::EditPoolDigest => {
+                let Ok(n) = val.parse::<i64>() else {
+                    self.toast(ToastKind::Err, "Enter minutes (5-1440)");
+                    return;
+                };
+                let clamped = n.clamp(5, 1440);
+                self.spawn_update_setting("pool_digest_minutes", json!(clamped), format!("Pool digest: {}m", clamped));
+            }
+            InputAction::EditPoolCooldown => {
+                let Ok(n) = val.parse::<i64>() else {
+                    self.toast(ToastKind::Err, "Enter minutes (1-1440)");
+                    return;
+                };
+                let clamped = n.clamp(1, 1440);
+                self.spawn_update_setting("pool_cooldown_minutes", json!(clamped), format!("Pool cooldown: {}m", clamped));
+            }
             InputAction::EditGatewayUrl => {
                 tokio::spawn(async move {
                     match api.update_gateway(json!({ "base_url": val })).await {
@@ -794,6 +859,12 @@ impl App {
                     "txt"
                 };
                 let lvl = self.logs_level.clone();
+                let cat = if self.logs_network_only {
+                    Some("network".to_string())
+                } else {
+                    None
+                };
+                let probs = self.logs_problems_only;
                 let q = if self.logs_search.trim().is_empty() {
                     None
                 } else {
@@ -801,7 +872,7 @@ impl App {
                 };
                 tokio::spawn(async move {
                     match api
-                        .export_dev_logs(fmt, lvl.as_deref(), None, q.as_deref())
+                        .export_dev_logs_filtered(fmt, lvl.as_deref(), None, q.as_deref(), cat.as_deref(), probs)
                         .await
                     {
                         Ok(body) => match std::fs::write(&val, body) {

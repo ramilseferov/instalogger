@@ -114,7 +114,7 @@ export const TargetCard: React.FC<TargetCardProps> = ({
       </div>
 
       {/* Aligned 3-Column Tabular Metrics */}
-      <div className="grid grid-cols-3 gap-2 rounded-xl bg-[var(--bg-subtle)]/75 border border-[var(--border-subtle)] p-2.5">
+      <div className="grid grid-cols-3 gap-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] p-2.5">
         <div className="px-1.5">
           <div className="text-[11px] text-[var(--text-muted)] truncate">{t.followers}</div>
           <div className="mt-0.5 text-sm font-medium text-[var(--text-primary)] tabular-nums font-mono">
@@ -128,7 +128,7 @@ export const TargetCard: React.FC<TargetCardProps> = ({
           </div>
         </div>
         <div className="px-1.5 border-l border-[var(--border-subtle)]">
-          <div className="text-[11px] text-[var(--text-muted)] truncate">{t.posts}</div>
+          <div className="text-[11px] text-[var(--text-muted)] truncate">{t.instagram_posts}</div>
           <div className="mt-0.5 text-sm font-medium text-[var(--text-primary)] tabular-nums font-mono">
             {(target.media_count || 0).toLocaleString()}
           </div>
@@ -168,7 +168,7 @@ export const TargetCard: React.FC<TargetCardProps> = ({
             aria-label={t.turbo_mode}
             className={`w-8 h-8 rounded-lg border flex items-center justify-center transition-colors duration-150 ${
               target.turbo_mode
-                ? 'bg-[var(--accent-soft)] border-[var(--accent)]/25 text-[var(--accent)]'
+                ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
                 : 'border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
             }`}
           >

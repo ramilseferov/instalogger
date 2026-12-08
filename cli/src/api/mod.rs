@@ -1014,6 +1014,19 @@ impl ApiClient {
         q: Option<&str>,
         limit: Option<usize>,
     ) -> Result<DevLogsResponse, ApiError> {
+        self.get_dev_logs_filtered(level, tag, q, limit, None, false)
+            .await
+    }
+
+    pub async fn get_dev_logs_filtered(
+        &self,
+        level: Option<&str>,
+        tag: Option<&str>,
+        q: Option<&str>,
+        limit: Option<usize>,
+        category: Option<&str>,
+        problems: bool,
+    ) -> Result<DevLogsResponse, ApiError> {
         let mut query = Vec::new();
         if let Some(l) = level {
             if !l.is_empty() && !l.eq_ignore_ascii_case("all") {
@@ -1032,6 +1045,14 @@ impl ApiClient {
         }
         if let Some(lim) = limit {
             query.push(("limit", lim.to_string()));
+        }
+        if let Some(cat) = category {
+            if !cat.is_empty() && !cat.eq_ignore_ascii_case("all") {
+                query.push(("category", cat.to_string()));
+            }
+        }
+        if problems {
+            query.push(("problems", "true".to_string()));
         }
         self.req_json(Method::GET, "/api/dev-logs", None, &query)
             .await
@@ -1061,6 +1082,19 @@ impl ApiClient {
         tag: Option<&str>,
         q: Option<&str>,
     ) -> Result<String, ApiError> {
+        self.export_dev_logs_filtered(format, level, tag, q, None, false)
+            .await
+    }
+
+    pub async fn export_dev_logs_filtered(
+        &self,
+        format: &str,
+        level: Option<&str>,
+        tag: Option<&str>,
+        q: Option<&str>,
+        category: Option<&str>,
+        problems: bool,
+    ) -> Result<String, ApiError> {
         let mut query = vec![("format", format.to_string())];
         if let Some(l) = level {
             query.push(("level", l.to_string()));
@@ -1070,6 +1104,14 @@ impl ApiClient {
         }
         if let Some(s) = q {
             query.push(("q", s.to_string()));
+        }
+        if let Some(cat) = category {
+            if !cat.is_empty() && !cat.eq_ignore_ascii_case("all") {
+                query.push(("category", cat.to_string()));
+            }
+        }
+        if problems {
+            query.push(("problems", "true".to_string()));
         }
         let resp = self
             .send_raw(Method::GET, "/api/dev-logs/export", None, &query)

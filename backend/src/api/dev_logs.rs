@@ -61,6 +61,8 @@ pub struct DevLogEntry {
 pub struct DevLogsQuery {
     pub level: Option<String>,
     pub tag: Option<String>,
+    pub category: Option<String>,
+    pub problems: Option<bool>,
     pub q: Option<String>,
     pub limit: Option<usize>,
 }
@@ -76,6 +78,8 @@ pub struct DevLogsExportQuery {
     pub format: Option<String>,
     pub level: Option<String>,
     pub tag: Option<String>,
+    pub category: Option<String>,
+    pub problems: Option<bool>,
     pub q: Option<String>,
 }
 
@@ -414,9 +418,33 @@ fn parse_line_timestamp(line: &str) -> Option<String> {
     None
 }
 
+fn is_network_log_entry(e: &DevLogEntry) -> bool {
+    let tag_l = e.tag.to_lowercase();
+    if matches!(
+        tag_l.as_str(),
+        "networkshield" | "network" | "tor" | "proxy" | "nettransport" | "relaygateway" | "relaygatewaypy" | "socks"
+    ) || tag_l.contains("proxy")
+        || tag_l.contains("tor")
+        || tag_l.contains("shield")
+        || tag_l.contains("network")
+    {
+        return true;
+    }
+    let msg_l = e.message.to_lowercase();
+    msg_l.contains("socks5")
+        || msg_l.contains("tor ")
+        || msg_l.contains("proxy")
+        || msg_l.contains("kill-switch")
+        || msg_l.contains("newnym")
+        || msg_l.contains("snowflake")
+        || msg_l.contains("obfs4")
+}
+
 fn collect_filtered_entries(
     level_filter: Option<&str>,
     tag_filter: Option<&str>,
+    category_filter: Option<&str>,
+    problems_only: bool,
     q_filter: Option<&str>,
     limit: Option<usize>,
 ) -> Vec<DevLogEntry> {
@@ -466,6 +494,9 @@ fn collect_filtered_entries(
     let tag_norm = tag_filter
         .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty() && s != "all");
+    let cat_norm = category_filter
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty() && s != "all");
     let q_norm = q_filter
         .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty());
@@ -473,13 +504,24 @@ fn collect_filtered_entries(
     let mut filtered: Vec<DevLogEntry> = entries
         .into_iter()
         .filter(|e| {
+            let norm_e = normalize_level_code(&e.level);
+            let ok_problems = if problems_only {
+                norm_e == "W" || norm_e == "E"
+            } else {
+                true
+            };
             let ok_lvl = match lvl_norm.as_deref() {
-                Some(l) => normalize_level_code(&e.level) == normalize_level_code(l),
+                Some("WE") | Some("W+E") => norm_e == "W" || norm_e == "E",
+                Some(l) => norm_e == normalize_level_code(l),
                 None => true,
             };
             let ok_tag = match tag_norm.as_deref() {
                 Some(t) => e.tag.to_lowercase() == t,
                 None => true,
+            };
+            let ok_cat = match cat_norm.as_deref() {
+                Some("network") | Some("proxy") | Some("network_proxy") => is_network_log_entry(e),
+                _ => true,
             };
             let ok_q = match q_norm.as_deref() {
                 Some(q) => {
@@ -487,7 +529,7 @@ fn collect_filtered_entries(
                 }
                 None => true,
             };
-            ok_lvl && ok_tag && ok_q
+            ok_problems && ok_lvl && ok_tag && ok_cat && ok_q
         })
         .collect();
 
@@ -504,6 +546,8 @@ pub async fn get_dev_logs(Query(query): Query<DevLogsQuery>) -> impl IntoRespons
     let entries = collect_filtered_entries(
         query.level.as_deref(),
         query.tag.as_deref(),
+        query.category.as_deref(),
+        query.problems.unwrap_or(false),
         query.q.as_deref(),
         query.limit,
     );
@@ -561,6 +605,8 @@ pub async fn export_dev_logs(Query(query): Query<DevLogsExportQuery>) -> impl In
     let entries = collect_filtered_entries(
         query.level.as_deref(),
         query.tag.as_deref(),
+        query.category.as_deref(),
+        query.problems.unwrap_or(false),
         query.q.as_deref(),
         None,
     );

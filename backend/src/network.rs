@@ -910,6 +910,23 @@ impl NetworkShieldService {
         }
 
         info!("Network Shield updated: mode={}, kill_switch={}", new_cfg.mode, new_cfg.kill_switch_enabled);
+        crate::api::dev_logs::push_dev_log(
+            "I",
+            "NetworkShield",
+            &format!(
+                "Shield config saved: mode={}, source={}, bridge={}, kill_switch={}, auto_rotate={}, sticky={}, scopes(api={}, web={}, media={}, gw={})",
+                new_cfg.mode,
+                new_cfg.tor_engine_source,
+                new_cfg.tor_bridge_mode,
+                new_cfg.kill_switch_enabled,
+                new_cfg.auto_rotate_on_rate_limit,
+                new_cfg.sticky_session_protection,
+                new_cfg.routing_scope.instagram_api,
+                new_cfg.routing_scope.webview,
+                new_cfg.routing_scope.media_downloads,
+                new_cfg.routing_scope.gateway_and_updates
+            ),
+        );
         self.emit_ws_status();
         Ok(self.status())
     }
@@ -925,14 +942,27 @@ impl NetworkShieldService {
 
         if cfg.tor_engine_source == "external" {
             self.stop_tor();
-            let host = cfg.external_tor_host.trim().to_string();
-            let port = cfg.external_tor_port;
-            let ok = probe_tcp(&host, port, Duration::from_millis(1800));
+            let host = if cfg.external_tor_host.trim().is_empty() {
+                "127.0.0.1".to_string()
+            } else {
+                cfg.external_tor_host.trim().to_string()
+            };
+            let port = if cfg.external_tor_port == 0 {
+                9050
+            } else {
+                cfg.external_tor_port
+            };
+            let ok = probe_tcp(&host, port, Duration::from_millis(2000));
             let st = if ok {
+                crate::api::dev_logs::push_dev_log(
+                    "I",
+                    "Tor",
+                    &format!("External Tor SOCKS5 connected at {}:{}", host, port),
+                );
                 TorStatusDto {
                     state: "ready".into(),
                     bootstrap_percent: 100,
-                    summary: "External Tor connected".into(),
+                    summary: format!("External Tor connected ({}:{})", host, port),
                     socks_host: host,
                     socks_port: port,
                     control_port: 0,
@@ -940,6 +970,11 @@ impl NetworkShieldService {
                     error_message: None,
                 }
             } else {
+                let err_msg = format!(
+                    "External Tor/Orbot is not listening on {}:{}. Start Orbot or `tor` daemon and verify the port.",
+                    host, port
+                );
+                crate::api::dev_logs::push_dev_log("E", "Tor", &err_msg);
                 TorStatusDto {
                     state: "error".into(),
                     bootstrap_percent: 0,
@@ -948,7 +983,7 @@ impl NetworkShieldService {
                     socks_port: 0,
                     control_port: 0,
                     active_bridge_mode: "none".into(),
-                    error_message: Some("External Tor is not listening on the configured port".into()),
+                    error_message: Some(err_msg),
                 }
             };
             if let Ok(mut g) = self.inner.lock() {
@@ -959,11 +994,20 @@ impl NetworkShieldService {
         }
 
         let Some(tor_bin) = find_binary(&["tor"]) else {
+            let ext_hint = if probe_tcp("127.0.0.1", 9050, Duration::from_millis(400)) {
+                " Detected external Tor on 127.0.0.1:9050 — switch Tor Engine Source to 'External Tor'."
+            } else if probe_tcp("127.0.0.1", 9150, Duration::from_millis(400)) {
+                " Detected external Tor on 127.0.0.1:9150 — switch Tor Engine Source to 'External Tor' (port 9150)."
+            } else {
+                " Install via `pkg install tor` (Termux) or `sudo apt install tor`, or switch to External Tor/Orbot."
+            };
+            let err_msg = format!("Tor binary not found in PATH.{}", ext_hint);
+            crate::api::dev_logs::push_dev_log("E", "Tor", &err_msg);
             let st = TorStatusDto {
                 state: "error".into(),
                 bootstrap_percent: 0,
-                summary: "Tor binary not installed (run: pkg install tor)".into(),
-                error_message: Some("Install tor via Termux (`pkg install tor`) or system package manager".into()),
+                summary: "Tor binary not installed (pkg install tor)".into(),
+                error_message: Some(err_msg),
                 ..Default::default()
             };
             if let Ok(mut g) = self.inner.lock() {
@@ -977,14 +1021,21 @@ impl NetworkShieldService {
 
         let socks_port = allocate_local_port(19050);
         let control_port = allocate_local_port(socks_port.saturating_add(1));
-        let tor_dir = crate::vault::archives_root()
+        let raw_tor_dir = crate::vault::archives_root()
             .parent()
             .map(|p| p.join("tor_state"))
             .unwrap_or_else(|| PathBuf::from("data/tor_state"));
-        crate::vault::ensure_private_dir(&tor_dir);
+        crate::vault::ensure_private_dir(&raw_tor_dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&raw_tor_dir, fs::Permissions::from_mode(0o700));
+        }
+        let tor_dir = fs::canonicalize(&raw_tor_dir).unwrap_or(raw_tor_dir);
         let cookie_path = tor_dir.join("control_auth_cookie");
         let torrc_path = tor_dir.join("torrc");
 
+        let mut active_bridge_mode = cfg.tor_bridge_mode.clone();
         let mut torrc = format!(
             "DataDirectory {}\nSocksPort 127.0.0.1:{} IsolateDestAddr IsolateDestPort\nControlPort 127.0.0.1:{}\nCookieAuthentication 1\nCookieAuthFile {}\nAvoidDiskWrites 1\nClientOnly 1\nLog notice stdout\n",
             tor_dir.display(),
@@ -998,9 +1049,24 @@ impl NetworkShieldService {
                 torrc.push_str("UseBridges 1\n");
                 torrc.push_str(&format!("ClientTransportPlugin snowflake exec {}\n", sf_bin.display()));
                 torrc.push_str("Bridge snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn77.com,www.phpmyadmin.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478 utls-imitate=hellorandomizedalpn\n");
+                crate::api::dev_logs::push_dev_log("I", "Tor", &format!("Snowflake PT enabled: {}", sf_bin.display()));
+            } else {
+                active_bridge_mode = "none".into();
+                crate::api::dev_logs::push_dev_log(
+                    "W",
+                    "Tor",
+                    "snowflake-client binary not found — starting Tor without Snowflake bridge",
+                );
             }
-        } else if cfg.tor_bridge_mode == "obfs4" && !cfg.custom_bridge_lines.is_empty() {
-            if let Some(pt_bin) = find_binary(&["lyrebird", "obfs4proxy"]) {
+        } else if cfg.tor_bridge_mode == "obfs4" {
+            if cfg.custom_bridge_lines.is_empty() {
+                active_bridge_mode = "none".into();
+                crate::api::dev_logs::push_dev_log(
+                    "W",
+                    "Tor",
+                    "obfs4 bridge mode selected but no bridge lines configured — starting direct Tor",
+                );
+            } else if let Some(pt_bin) = find_binary(&["lyrebird", "obfs4proxy"]) {
                 torrc.push_str("UseBridges 1\n");
                 torrc.push_str(&format!("ClientTransportPlugin obfs4 exec {}\n", pt_bin.display()));
                 for line in &cfg.custom_bridge_lines {
@@ -1011,27 +1077,66 @@ impl NetworkShieldService {
                         .unwrap_or(line.trim());
                     torrc.push_str(&format!("Bridge {}\n", clean));
                 }
+                crate::api::dev_logs::push_dev_log(
+                    "I",
+                    "Tor",
+                    &format!("obfs4 PT enabled ({} bridges via {})", cfg.custom_bridge_lines.len(), pt_bin.display()),
+                );
+            } else {
+                active_bridge_mode = "none".into();
+                crate::api::dev_logs::push_dev_log(
+                    "W",
+                    "Tor",
+                    "lyrebird/obfs4proxy binary not found — starting Tor without obfs4 bridges",
+                );
             }
         }
 
-        fs::write(&torrc_path, torrc)?;
+        if let Err(e) = fs::write(&torrc_path, torrc) {
+            let err_msg = format!("Failed to write torrc ({}): {}", torrc_path.display(), e);
+            crate::api::dev_logs::push_dev_log("E", "Tor", &err_msg);
+            return Err(anyhow!(err_msg));
+        }
 
-        let mut child = Command::new(&tor_bin)
+        let spawn_res = Command::new(&tor_bin)
             .arg("-f")
             .arg(&torrc_path)
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
+            .stderr(Stdio::piped())
+            .spawn();
+
+        let mut child = match spawn_res {
+            Ok(c) => c,
+            Err(e) => {
+                let err_msg = format!("Failed to spawn Tor ({}): {}", tor_bin.display(), e);
+                crate::api::dev_logs::push_dev_log("E", "Tor", &err_msg);
+                let st = TorStatusDto {
+                    state: "error".into(),
+                    bootstrap_percent: 0,
+                    summary: "Failed to launch Tor binary".into(),
+                    error_message: Some(err_msg),
+                    ..Default::default()
+                };
+                if let Ok(mut g) = self.inner.lock() {
+                    g.tor_status = st.clone();
+                }
+                self.emit_ws_status();
+                return Ok(st);
+            }
+        };
 
         let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let last_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+
         let initial = TorStatusDto {
             state: "starting".into(),
             bootstrap_percent: 5,
-            summary: "Starting isolated Tor...".into(),
+            summary: format!("Starting Tor ({}:{})...", "127.0.0.1", socks_port),
             socks_host: "127.0.0.1".into(),
             socks_port,
             control_port,
-            active_bridge_mode: cfg.tor_bridge_mode.clone(),
+            active_bridge_mode: active_bridge_mode.clone(),
             error_message: None,
         };
         if let Ok(mut g) = self.inner.lock() {
@@ -1042,14 +1147,65 @@ impl NetworkShieldService {
                 cookie_path,
             });
         }
+        crate::api::dev_logs::push_dev_log(
+            "I",
+            "Tor",
+            &format!(
+                "Launching Tor ({}) on socks=127.0.0.1:{}, control=127.0.0.1:{}, bridge={}",
+                tor_bin.display(),
+                socks_port,
+                control_port,
+                active_bridge_mode
+            ),
+        );
         self.emit_ws_status();
+
+        if let Some(err_pipe) = stderr {
+            let last_err_clone = last_err.clone();
+            std::thread::spawn(move || {
+                let reader = BufReader::new(err_pipe);
+                for line in reader.lines().map_while(Result::ok) {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let lvl = if trimmed.contains("[err]") || trimmed.to_lowercase().contains("error") || trimmed.to_lowercase().contains("failed") {
+                        "E"
+                    } else {
+                        "W"
+                    };
+                    crate::api::dev_logs::push_dev_log(lvl, "Tor", trimmed);
+                    if let Ok(mut slot) = last_err_clone.lock() {
+                        *slot = Some(trimmed.to_string());
+                    }
+                }
+            });
+        }
 
         if let Some(out) = stdout {
             let svc = self.clone();
-            let bridge_mode = cfg.tor_bridge_mode.clone();
+            let bridge_mode = active_bridge_mode;
+            let last_err_out = last_err.clone();
             std::thread::spawn(move || {
                 let reader = BufReader::new(out);
                 for line in reader.lines().map_while(Result::ok) {
+                    let trimmed = line.trim();
+                    if trimmed.contains("[err]") {
+                        crate::api::dev_logs::push_dev_log("E", "Tor", trimmed);
+                        if let Ok(mut slot) = last_err_out.lock() {
+                            *slot = Some(trimmed.to_string());
+                        }
+                    } else if trimmed.contains("[warn]") {
+                        crate::api::dev_logs::push_dev_log("W", "Tor", trimmed);
+                        if let Ok(mut slot) = last_err_out.lock() {
+                            if slot.is_none() {
+                                *slot = Some(trimmed.to_string());
+                            }
+                        }
+                    } else if trimmed.contains("Bootstrapped") || trimmed.contains("Opened Socks listener") {
+                        crate::api::dev_logs::push_dev_log("I", "Tor", trimmed);
+                    }
+
                     if let Some((pct, summary)) = parse_bootstrap_line(&line) {
                         let ready = pct >= 100;
                         if let Ok(mut g) = svc.inner.lock() {
@@ -1068,10 +1224,18 @@ impl NetworkShieldService {
                                 error_message: None,
                             };
                         }
+                        if ready {
+                            crate::api::dev_logs::push_dev_log(
+                                "I",
+                                "Tor",
+                                &format!("Tor circuit ready (100%) on socks5h://127.0.0.1:{}", socks_port),
+                            );
+                        }
                         svc.emit_ws_status();
                     }
                 }
                 // Detect unexpected Tor termination (ignore deliberate stop_tor())
+                let captured_err = last_err_out.lock().ok().and_then(|s| s.clone());
                 let transitioned_to_error = {
                     let mut g = svc.lock_inner();
                     let still_same_instance = g.tor_status.socks_port == socks_port
@@ -1079,15 +1243,18 @@ impl NetworkShieldService {
                         && g.tor_status.state != "stopped";
                     if still_same_instance {
                         g.tor_handle = None;
+                        let detail = captured_err
+                            .clone()
+                            .unwrap_or_else(|| "Isolated Tor daemon terminated unexpectedly (check Tor logs)".into());
                         g.tor_status = TorStatusDto {
                             state: "error".into(),
                             bootstrap_percent: 0,
-                            summary: "Tor process exited unexpectedly".into(),
+                            summary: "Tor exited unexpectedly".into(),
                             socks_host: "127.0.0.1".into(),
                             socks_port: 0,
                             control_port: 0,
                             active_bridge_mode: bridge_mode,
-                            error_message: Some("Isolated Tor daemon terminated unexpectedly".into()),
+                            error_message: Some(detail),
                         };
                         true
                     } else {
@@ -1095,7 +1262,13 @@ impl NetworkShieldService {
                     }
                 };
                 if transitioned_to_error {
-                    warn!("Isolated Tor process on port {} exited unexpectedly", socks_port);
+                    let err_summary = captured_err.unwrap_or_else(|| "unknown reason".into());
+                    warn!("Isolated Tor process on port {} exited unexpectedly: {}", socks_port, err_summary);
+                    crate::api::dev_logs::push_dev_log(
+                        "E",
+                        "Tor",
+                        &format!("Tor exited unexpectedly (port {}): {}", socks_port, err_summary),
+                    );
                     svc.emit_ws_status();
                 }
             });
@@ -1106,9 +1279,16 @@ impl NetworkShieldService {
     }
 
     pub fn stop_tor(&self) {
-        if let Ok(mut g) = self.inner.lock() {
+        let was_running = if let Ok(mut g) = self.inner.lock() {
+            let active = g.tor_handle.is_some() || g.tor_status.state != "stopped";
             g.tor_handle = None; // Drop cleanly sends SIGNAL SHUTDOWN + kills child
             g.tor_status = TorStatusDto::default();
+            active
+        } else {
+            false
+        };
+        if was_running {
+            crate::api::dev_logs::push_dev_log("I", "Tor", "Tor engine stopped");
         }
         self.emit_ws_status();
     }
@@ -1162,6 +1342,14 @@ impl NetworkShieldService {
             }
         }
 
+        if !added.is_empty() || !errors.is_empty() {
+            crate::api::dev_logs::push_dev_log(
+                if errors.is_empty() { "I" } else { "W" },
+                "Proxy",
+                &format!("Proxy bulk import: added={}, invalid_lines={}", added.len(), errors.len()),
+            );
+        }
+
         if let Some(first) = added.first() {
             if let Ok(mut g) = self.inner.lock() {
                 if g.active_proxy_id.is_none() {
@@ -1186,6 +1374,11 @@ impl NetworkShieldService {
             rusqlite::params![next, id],
         )?;
         drop(conn);
+        crate::api::dev_logs::push_dev_log(
+            "I",
+            "Proxy",
+            &format!("Proxy {} {}", id, if next { "enabled" } else { "disabled" }),
+        );
         self.emit_ws_status();
         Ok(next)
     }
@@ -1199,6 +1392,7 @@ impl NetworkShieldService {
                 g.active_proxy_id = None;
             }
         }
+        crate::api::dev_logs::push_dev_log("I", "Proxy", &format!("Proxy {} removed from pool", id));
         self.emit_ws_status();
         Ok(())
     }
@@ -1207,6 +1401,7 @@ impl NetworkShieldService {
         if let Ok(mut g) = self.inner.lock() {
             g.active_proxy_id = Some(id.to_string());
         }
+        crate::api::dev_logs::push_dev_log("I", "Proxy", &format!("Active proxy selected: {}", id));
         self.emit_ws_status();
         Ok(())
     }
@@ -1226,12 +1421,33 @@ impl NetworkShieldService {
                  consecutive_failures = 0, cooldown_until = 0, last_tested_at = ?4 WHERE id = ?5",
                 rusqlite::params![res.latency_ms, res.exit_ip, res.exit_country, now, id],
             )?;
+            crate::api::dev_logs::push_dev_log(
+                "I",
+                "Proxy",
+                &format!(
+                    "Proxy OK {} -> exit={} {} ({} ms)",
+                    node.public.safe_uri,
+                    res.exit_ip.as_deref().unwrap_or("?"),
+                    res.exit_country.as_deref().unwrap_or(""),
+                    res.latency_ms
+                ),
+            );
         } else {
             conn.execute(
                 "UPDATE network_proxies SET status = 'offline', latency_ms = ?1,
                  consecutive_failures = consecutive_failures + 1, last_tested_at = ?2 WHERE id = ?3",
                 rusqlite::params![res.latency_ms, now, id],
             )?;
+            crate::api::dev_logs::push_dev_log(
+                "W",
+                "Proxy",
+                &format!(
+                    "Proxy FAIL {} ({} ms): {}",
+                    node.public.safe_uri,
+                    res.latency_ms,
+                    res.error_message.as_deref().unwrap_or("unknown error")
+                ),
+            );
         }
         drop(conn);
         self.emit_ws_status();
@@ -1242,6 +1458,11 @@ impl NetworkShieldService {
         let route_uri = match self.effective_route_uri("instagram_api") {
             Ok(opt) => opt,
             Err(e) => {
+                crate::api::dev_logs::push_dev_log(
+                    "W",
+                    "NetworkShield",
+                    &format!("Route probe blocked by Kill-Switch: {}", e),
+                );
                 return RouteProbeResult {
                     ok: false,
                     exit_ip: None,
@@ -1249,7 +1470,7 @@ impl NetworkShieldService {
                     latency_ms: 0,
                     route_label: "Kill-Switch Blocked".into(),
                     error_message: Some(e.to_string()),
-                }
+                };
             }
         };
         let label = self.status().active_route_label;
@@ -1260,7 +1481,29 @@ impl NetworkShieldService {
                 g.exit_country = res.exit_country.clone();
                 g.latency_ms = res.latency_ms;
             }
+            crate::api::dev_logs::push_dev_log(
+                "I",
+                "NetworkShield",
+                &format!(
+                    "Route check OK [{}]: exit={} {} ({} ms)",
+                    label,
+                    res.exit_ip.as_deref().unwrap_or("?"),
+                    res.exit_country.as_deref().unwrap_or(""),
+                    res.latency_ms
+                ),
+            );
             self.emit_ws_status();
+        } else {
+            crate::api::dev_logs::push_dev_log(
+                "W",
+                "NetworkShield",
+                &format!(
+                    "Route check FAIL [{}] ({} ms): {}",
+                    label,
+                    res.latency_ms,
+                    res.error_message.as_deref().unwrap_or("probe failed")
+                ),
+            );
         }
         res
     }
@@ -1280,6 +1523,11 @@ impl NetworkShieldService {
         if let Ok(mut g) = self.inner.lock() {
             g.total_rotations = g.total_rotations.saturating_add(1);
         }
+        crate::api::dev_logs::push_dev_log(
+            "I",
+            "NetworkShield",
+            &format!("Exit IP rotation triggered (mode={})", mode),
+        );
         let probe = self.test_current_route().await;
         self.emit_ws_status();
         probe
@@ -1311,6 +1559,11 @@ impl NetworkShieldService {
         };
         if should_rotate {
             warn!("Rate limit ({}) detected — auto-rotating Network Shield exit", source);
+            crate::api::dev_logs::push_dev_log(
+                "W",
+                "NetworkShield",
+                &format!("Rate limit ({}) detected — auto-rotating exit route", source),
+            );
             let svc = self.clone();
             tokio::spawn(async move {
                 let _ = svc.rotate_ip().await;
@@ -1364,8 +1617,14 @@ impl NetworkShieldService {
         });
         if let Some((port, cookie)) = control_info {
             match send_tor_control_cmd(port, &cookie, "SIGNAL NEWNYM") {
-                Ok(_) => info!("Tor SIGNAL NEWNYM sent — fresh exit circuit active"),
-                Err(e) => warn!("Tor SIGNAL NEWNYM failed: {}", e),
+                Ok(_) => {
+                    info!("Tor SIGNAL NEWNYM sent — fresh exit circuit active");
+                    crate::api::dev_logs::push_dev_log("I", "Tor", "SIGNAL NEWNYM sent — fresh exit circuit requested");
+                }
+                Err(e) => {
+                    warn!("Tor SIGNAL NEWNYM failed: {}", e);
+                    crate::api::dev_logs::push_dev_log("W", "Tor", &format!("SIGNAL NEWNYM failed: {}", e));
+                }
             }
         }
     }
@@ -1373,7 +1632,8 @@ impl NetworkShieldService {
 
 async fn probe_proxy_url(proxy_uri: Option<&str>, route_label: &str) -> RouteProbeResult {
     let mut builder = reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(14))
+        .connect_timeout(Duration::from_secs(9))
         .user_agent("InstaLogger-NetworkShield/1.0");
 
     if let Some(uri) = proxy_uri {
@@ -1394,15 +1654,18 @@ async fn probe_proxy_url(proxy_uri: Option<&str>, route_label: &str) -> RoutePro
         }
     }
 
-    let Ok(client) = builder.build() else {
-        return RouteProbeResult {
-            ok: false,
-            exit_ip: None,
-            exit_country: None,
-            latency_ms: 0,
-            route_label: route_label.to_string(),
-            error_message: Some("Failed to build HTTP probe client".into()),
-        };
+    let client = match builder.build() {
+        Ok(c) => c,
+        Err(e) => {
+            return RouteProbeResult {
+                ok: false,
+                exit_ip: None,
+                exit_country: None,
+                latency_ms: 0,
+                route_label: route_label.to_string(),
+                error_message: Some(redact_proxy_secrets(&format!("Failed to build probe client: {}", e))),
+            };
+        }
     };
 
     let started = Instant::now();
@@ -1410,25 +1673,48 @@ async fn probe_proxy_url(proxy_uri: Option<&str>, route_label: &str) -> RoutePro
         "https://www.cloudflare.com/cdn-cgi/trace",
         "https://api.myip.com",
         "https://check.torproject.org/api/ip",
+        "https://api.ipify.org?format=json",
     ];
+    let mut last_error: Option<String> = None;
 
     for ep in endpoints {
-        if let Ok(resp) = client.get(ep).send().await {
-            if resp.status().is_success() {
-                if let Ok(body) = resp.text().await {
-                    let ms = started.elapsed().as_millis().max(1) as i64;
-                    let (ip, cc) = parse_ip_probe(&body);
-                    if ip.is_some() {
-                        return RouteProbeResult {
-                            ok: true,
-                            exit_ip: ip,
-                            exit_country: cc,
-                            latency_ms: ms,
-                            route_label: route_label.to_string(),
-                            error_message: None,
-                        };
+        match client.get(ep).send().await {
+            Ok(resp) => {
+                let code = resp.status();
+                if code.is_success() {
+                    match resp.text().await {
+                        Ok(body) => {
+                            let ms = started.elapsed().as_millis().max(1) as i64;
+                            let (ip, cc) = parse_ip_probe(&body);
+                            if ip.is_some() {
+                                return RouteProbeResult {
+                                    ok: true,
+                                    exit_ip: ip,
+                                    exit_country: cc,
+                                    latency_ms: ms,
+                                    route_label: route_label.to_string(),
+                                    error_message: None,
+                                };
+                            }
+                            last_error = Some(format!("{} returned 200 without IP payload", ep));
+                        }
+                        Err(e) => {
+                            last_error = Some(redact_proxy_secrets(&format!("Body read failed ({}): {}", ep, e)));
+                        }
                     }
+                } else {
+                    last_error = Some(format!("{} returned HTTP {}", ep, code.as_u16()));
                 }
+            }
+            Err(e) => {
+                let cause = if e.is_timeout() {
+                    format!("Connection timed out ({})", ep)
+                } else if e.is_connect() {
+                    format!("Proxy/endpoint connection refused or unreachable ({})", e)
+                } else {
+                    format!("{}", e)
+                };
+                last_error = Some(redact_proxy_secrets(&cause));
             }
         }
     }
@@ -1439,7 +1725,9 @@ async fn probe_proxy_url(proxy_uri: Option<&str>, route_label: &str) -> RoutePro
         exit_country: None,
         latency_ms: started.elapsed().as_millis() as i64,
         route_label: route_label.to_string(),
-        error_message: Some(format!("Route probe failed ({})", route_label)),
+        error_message: Some(
+            last_error.unwrap_or_else(|| format!("Route probe failed ({})", route_label)),
+        ),
     }
 }
 

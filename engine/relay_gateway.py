@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 DEFAULT_BASE_URL = "https://scraperapi.to/scrape/instagram-scraper"
 DEFAULT_DB_PATH = os.environ.get("INSTALOGGER_DB_PATH", "data/instalogger.db")
 MAX_KEYS = 10
-BURST_COOLDOWN_SEC = 60
+BURST_COOLDOWN_SEC = 15
 
 PLANS: Dict[str, Dict[str, Any]] = {
     "free": {"limit": 1_000, "min_interval": 0.65, "max_rps": 2},

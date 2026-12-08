@@ -100,6 +100,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [ytDlpEnabled, setYtDlpEnabled] = useState(true);
   const [ytDlpQuality, setYtDlpQuality] = useState<YtDlpQuality>('BEST');
   const [autoDownloadMedia, setAutoDownloadMedia] = useState(true);
+  const [commentConcurrency, setCommentConcurrency] = useState(2);
+  const [commentMaxPerPost, setCommentMaxPerPost] = useState(0);
 
   const [poolMode, setPoolMode] = useState<PoolMode>('OFF');
   const [poolFixed, setPoolFixed] = useState(50);
@@ -185,6 +187,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setYtDlpEnabled(s.yt_dlp_enabled ?? true);
       setYtDlpQuality(s.yt_dlp_quality || 'BEST');
       setAutoDownloadMedia(s.auto_download_media ?? true);
+      setCommentConcurrency(s.comment_archive_concurrency ?? 2);
+      setCommentMaxPerPost(s.comment_archive_max_per_post ?? 0);
       setPoolMode(s.pool_mode || 'OFF');
       setPoolFixed(s.pool_fixed_threshold ?? 50);
       setPoolPercent(s.pool_percent_threshold ?? 0.5);
@@ -233,6 +237,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         yt_dlp_enabled: ytDlpEnabled,
         yt_dlp_quality: ytDlpQuality,
         auto_download_media: autoDownloadMedia,
+        comment_archive_concurrency: commentConcurrency,
+        comment_archive_max_per_post: commentMaxPerPost,
         pool_mode: poolMode,
         pool_fixed_threshold: poolFixed,
         pool_percent_threshold: poolPercent,
@@ -411,7 +417,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       className={`group rounded-xl p-2.5 border text-left transition-[border-color,background-color,transform] duration-150 active:scale-[0.98] ${
                         active
                           ? 'border-[#0C7FF2] bg-[var(--accent-soft)]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 hover:border-[var(--border-strong)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] hover:border-[var(--border-strong)]'
                       }`}
                     >
                       <div
@@ -466,7 +472,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition-[border-color,background-color,transform] duration-150 active:scale-[0.98] ${
                         active
                           ? 'border-[#0C7FF2] bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-primary)] hover:border-[var(--border-strong)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)] hover:border-[var(--border-strong)]'
                       }`}
                     >
                       <div className="min-w-0">
@@ -621,7 +627,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition-[border-color,background-color,transform] duration-150 active:scale-[0.98] ${
                           active
                             ? 'border-[#0C7FF2] bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
-                            : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-primary)] hover:border-[var(--border-strong)]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)] hover:border-[var(--border-strong)]'
                         }`}
                       >
                         <span className="text-xs font-medium truncate">{opt.nativeName}</span>
@@ -811,6 +817,64 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   checked={autoDownloadMedia}
                   onChange={setAutoDownloadMedia}
                 />
+              </div>
+
+              <div className="border-t border-[var(--border-subtle)] pt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                    {language === 'az'
+                      ? 'Şərh arxivatoru paralellik'
+                      : language === 'ru'
+                      ? 'Потоки архиватора комментариев'
+                      : language === 'tr'
+                      ? 'Yorum arşivleyici eşzamanlılık'
+                      : 'Comment archiver concurrency'}
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[1, 2, 3, 4].map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => setCommentConcurrency(c)}
+                        className={`h-8 px-3 rounded-lg text-xs font-mono tabular-nums border transition-colors duration-150 ${
+                          commentConcurrency === c
+                            ? 'bg-[var(--accent-soft)] border-[#0C7FF2] text-[#0C7FF2] dark:text-[#58A6FF] font-medium'
+                            : 'bg-[var(--bg-subtle)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+                        }`}
+                      >
+                        {c}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                    {language === 'az'
+                      ? 'Post üzrə maks. şərh limiti'
+                      : language === 'ru'
+                      ? 'Лимит комментариев на пост'
+                      : language === 'tr'
+                      ? 'Gönderi başına maks. yorum'
+                      : 'Max comments per post'}
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[0, 100, 500, 2000].map((lim) => (
+                      <button
+                        key={lim}
+                        type="button"
+                        onClick={() => setCommentMaxPerPost(lim)}
+                        className={`h-8 px-2.5 rounded-lg text-xs tabular-nums border transition-colors duration-150 ${
+                          commentMaxPerPost === lim
+                            ? 'bg-[var(--accent-soft)] border-[#0C7FF2] text-[#0C7FF2] dark:text-[#58A6FF] font-medium'
+                            : 'bg-[var(--bg-subtle)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+                        }`}
+                      >
+                        {lim === 0 ? t.dl_max_posts_unlimited : lim}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
             </Card>
           </section>
@@ -1500,7 +1564,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         ? updateInfo.changelog_ru || updateInfo.changelog_en || updateInfo.changelog_az
                         : updateInfo.changelog_en || updateInfo.changelog_az;
                   return notes?.trim() ? (
-                    <div className="rounded-xl bg-[var(--bg-subtle)]/70 border border-[var(--border-subtle)] p-3 text-xs text-[var(--text-secondary)] whitespace-pre-line max-h-40 overflow-y-auto">
+                    <div className="rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] p-3 text-xs text-[var(--text-secondary)] whitespace-pre-line max-h-40 overflow-y-auto">
                       {notes.trim()}
                     </div>
                   ) : null;

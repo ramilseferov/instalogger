@@ -286,12 +286,16 @@ export const api = {
     tag?: string;
     search?: string;
     limit?: number;
+    category?: string;
+    problems?: boolean;
   }): Promise<DevLogsResponse> {
     const qs = new URLSearchParams();
     if (params?.level && params.level !== 'ALL') qs.set('level', params.level);
     if (params?.tag) qs.set('tag', params.tag);
     if (params?.search) qs.set('q', params.search);
     if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.category && params.category !== 'all') qs.set('category', params.category);
+    if (params?.problems) qs.set('problems', 'true');
     const q = qs.toString();
     const res = await fetch(`${BASE_URL}/dev-logs${q ? `?${q}` : ''}`);
     const data = await parseJsonOrThrow(res);
@@ -324,11 +328,15 @@ export const api = {
     level?: string;
     tag?: string;
     search?: string;
+    category?: string;
+    problems?: boolean;
   }): string {
     const qs = new URLSearchParams({ format: params.format });
     if (params.level && params.level !== 'ALL') qs.set('level', params.level);
     if (params.tag) qs.set('tag', params.tag);
     if (params.search) qs.set('q', params.search);
+    if (params.category && params.category !== 'all') qs.set('category', params.category);
+    if (params.problems) qs.set('problems', 'true');
     return `${BASE_URL}/dev-logs/export?${qs.toString()}`;
   },
 

@@ -14,11 +14,20 @@ use crate::tui::widgets::{progress_spans, segmented_bar_spans};
 use super::{on_off, scope_pill, yn};
 
 pub(super) fn render_profiles(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
-    let filter_labels = ["All", "Active", "Paused", "Turbo", "Private", "Error"];
+    let l = app.lang;
+    let filter_labels = [
+        tr(l, Key::All),
+        tr(l, Key::Active),
+        tr(l, Key::Paused),
+        tr(l, Key::Turbo),
+        tr(l, Key::Private),
+        tr(l, Key::Failed),
+    ];
     let title = format!(
-        " {} · Filter: {} {} ",
-        tr(app.lang, Key::NavProfiles),
-        filter_labels[app.targets_status_filter],
+        " {} · {}: {} {} ",
+        tr(l, Key::NavProfiles),
+        tr(l, Key::Filter),
+        filter_labels[app.targets_status_filter.min(5)],
         if app.targets_filter.is_empty() {
             String::new()
         } else {
@@ -35,7 +44,7 @@ pub(super) fn render_profiles(f: &mut Frame, area: Rect, app: &App, bp: Breakpoi
     let list = app.filtered_targets();
     if list.is_empty() {
         f.render_widget(
-            Paragraph::new(format!("\n  {}", tr(app.lang, Key::EmptyProfiles)))
+            Paragraph::new(format!("\n  {}", tr(l, Key::EmptyProfiles)))
                 .style(app.palette.style_muted())
                 .wrap(Wrap { trim: true }),
             inner,
@@ -58,7 +67,11 @@ pub(super) fn render_profiles(f: &mut Frame, area: Rect, app: &App, bp: Breakpoi
                 ("●", app.palette.success)
             };
             let turbo_tag = if t.turbo_mode { " TURBO" } else { "" };
-            let priv_tag = if t.is_private { " [Private]" } else { "" };
+            let priv_tag = if t.is_private {
+                format!(" [{}]", tr(l, Key::Private))
+            } else {
+                String::new()
+            };
 
             if bp == Breakpoint::Compact {
                 let l1 = Line::from(vec![
@@ -73,9 +86,11 @@ pub(super) fn render_profiles(f: &mut Frame, area: Rect, app: &App, bp: Breakpoi
                 let l2 = Line::from(Span::styled(
                     truncate_display(
                         &format!(
-                            "  {} flw · {} posts · {}{}",
+                            "  {} {} · {} {} · {}{}",
                             format_count(t.followers_count),
+                            tr(l, Key::LblFollowers),
                             format_count(t.media_count),
+                            tr(l, Key::LblPosts),
                             format_relative_time(t.last_checked_at.as_deref()),
                             priv_tag
                         ),
@@ -86,7 +101,7 @@ pub(super) fn render_profiles(f: &mut Frame, area: Rect, app: &App, bp: Breakpoi
                 ListItem::new(vec![l1, l2])
             } else {
                 let row = format!(
-                    "{:<18} {:>8} flw  {:>5} posts  {:>4}s  {}{}{}",
+                    "{:<18} {:>8} · {:>5} · {:>4}s  {}{}{}",
                     truncate_display(&format!("@{}", t.username), 18),
                     format_count(t.followers_count),
                     format_count(t.media_count),
@@ -110,12 +125,17 @@ pub(super) fn render_profiles(f: &mut Frame, area: Rect, app: &App, bp: Breakpoi
 }
 
 pub(super) fn render_downloads(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
+    let l = app.lang;
     let s = &app.downloads.summary;
-    let paused_banner = if s.paused_all { " · ALL PAUSED" } else { "" };
+    let paused_banner = if s.paused_all {
+        format!(" · {}", tr(l, Key::Paused).to_uppercase())
+    } else {
+        String::new()
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(app.palette.style_border(true))
-        .title(format!(" {}{} ", tr(app.lang, Key::NavDownloads), paused_banner));
+        .title(format!(" {}{} ", tr(l, Key::NavDownloads), paused_banner));
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -124,12 +144,11 @@ pub(super) fn render_downloads(f: &mut Frame, area: Rect, app: &App, bp: Breakpo
         .constraints([Constraint::Length(2), Constraint::Min(4)])
         .split(inner);
 
-    // Live Summary + Filter Strip
     let mut filter_spans = Vec::new();
     for flt in DownloadFilter::ALL {
         let active = flt == app.download_filter;
         filter_spans.push(Span::styled(
-            format!("[{}] ", flt.label()),
+            format!("[{}] ", flt.label(l)),
             if active {
                 app.palette.style_accent()
             } else {
@@ -139,13 +158,16 @@ pub(super) fn render_downloads(f: &mut Frame, area: Rect, app: &App, bp: Breakpo
     }
     let summary_line = Line::from(vec![
         Span::styled(
-            format!("Active: {} ", s.active),
+            format!("{}: {} ", tr(l, Key::Active), s.active),
             Style::default().fg(app.palette.accent).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(format!("· Queued: {} ", s.queued), app.palette.style_muted()),
-        Span::styled(format!("· Done: {} ", s.completed), Style::default().fg(app.palette.success)),
+        Span::styled(format!("· {}: {} ", tr(l, Key::Queued), s.queued), app.palette.style_muted()),
         Span::styled(
-            format!("· Failed: {} ", s.failed),
+            format!("· {}: {} ", tr(l, Key::Completed), s.completed),
+            Style::default().fg(app.palette.success),
+        ),
+        Span::styled(
+            format!("· {}: {} ", tr(l, Key::Failed), s.failed),
             if s.failed > 0 {
                 Style::default().fg(app.palette.danger)
             } else {
@@ -153,7 +175,7 @@ pub(super) fn render_downloads(f: &mut Frame, area: Rect, app: &App, bp: Breakpo
             },
         ),
         Span::styled(
-            format!("· {} · Workers: {}", format_speed(s.total_speed_bps), s.workers),
+            format!("· {} · {}: {}", format_speed(s.total_speed_bps), tr(l, Key::Workers), s.workers),
             app.palette.style_muted(),
         ),
     ]);
@@ -162,7 +184,7 @@ pub(super) fn render_downloads(f: &mut Frame, area: Rect, app: &App, bp: Breakpo
     let items = app.filtered_downloads();
     if items.is_empty() {
         f.render_widget(
-            Paragraph::new(format!("\n  {}", tr(app.lang, Key::EmptyDownloads)))
+            Paragraph::new(format!("\n  {}", tr(l, Key::EmptyDownloads)))
                 .style(app.palette.style_muted()),
             chunks[1],
         );
@@ -208,7 +230,7 @@ pub(super) fn render_downloads(f: &mut Frame, area: Rect, app: &App, bp: Breakpo
                             if d.speed_bps > 0 {
                                 format_speed(d.speed_bps)
                             } else {
-                                "working...".to_string()
+                                "...".to_string()
                             }
                         ),
                         app.palette.style_muted(),
@@ -218,7 +240,7 @@ pub(super) fn render_downloads(f: &mut Frame, area: Rect, app: &App, bp: Breakpo
                 "completed" => Line::from(Span::styled(
                     format!(
                         "  {} · {}",
-                        tr(app.lang, Key::Completed),
+                        tr(l, Key::Completed),
                         format_bytes(d.file_size_bytes.max(0) as u64)
                     ),
                     Style::default().fg(app.palette.success),
@@ -227,8 +249,8 @@ pub(super) fn render_downloads(f: &mut Frame, area: Rect, app: &App, bp: Breakpo
                     truncate_display(
                         &format!(
                             "  {} · {}",
-                            tr(app.lang, Key::Failed),
-                            d.error.as_deref().unwrap_or("retry with [r]")
+                            tr(l, Key::Failed),
+                            d.error.as_deref().unwrap_or("[r]")
                         ),
                         w,
                     ),
@@ -254,11 +276,16 @@ pub(super) fn render_downloads(f: &mut Frame, area: Rect, app: &App, bp: Breakpo
 }
 
 pub(super) fn render_alerts(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoint) {
+    let l = app.lang;
     if app.notif_rules_mode {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(app.palette.style_border(true))
-            .title(" Notification Rules · [g] Feed · [Space] Enable · [p/b/v/m/s/f] Events · [h] Quiet ");
+            .title(format!(
+                " {} · [g] {} · [Space] +/- · [p/b/v/m/s/f] · [h] Quiet ",
+                tr(l, Key::AlertsRulesTitle),
+                tr(l, Key::Back)
+            ));
         let inner = block.inner(area);
         f.render_widget(block, area);
         let items: Vec<ListItem> = app
@@ -266,7 +293,7 @@ pub(super) fn render_alerts(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoin
             .iter()
             .map(|r| {
                 let scope = if r.scope_key == "global" {
-                    "Global Default".to_string()
+                    tr(l, Key::AlertsGlobalDefault).to_string()
                 } else {
                     app.targets
                         .iter()
@@ -276,7 +303,7 @@ pub(super) fn render_alerts(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoin
                 };
                 let on = if r.enabled { "[ON] " } else { "[OFF]" };
                 let quiet = match (&r.quiet_start, &r.quiet_end) {
-                    (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => format!(" Quiet {}-{}", a, b),
+                    (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => format!(" {}-{}", a, b),
                     _ => String::new(),
                 };
                 let flags = format!(
@@ -309,10 +336,12 @@ pub(super) fn render_alerts(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoin
         .borders(Borders::ALL)
         .border_style(app.palette.style_border(true))
         .title(format!(
-            " {} · {} unread {} · [g] Rules ",
-            tr(app.lang, Key::NavAlerts),
+            " {} · {}: {} {} · [g] {} ",
+            tr(l, Key::NavAlerts),
+            tr(l, Key::HdrUnread),
             app.notifications.unread_count,
-            if app.notif_unread_only { "(Unread only)" } else { "" }
+            if app.notif_unread_only { tr(l, Key::AlertsUnreadOnly) } else { "" },
+            tr(l, Key::AlertsRulesTitle)
         ));
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -320,7 +349,7 @@ pub(super) fn render_alerts(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoin
     let list = app.filtered_notifications();
     if list.is_empty() {
         f.render_widget(
-            Paragraph::new(format!("\n  {}", tr(app.lang, Key::EmptyNotifications)))
+            Paragraph::new(format!("\n  {}", tr(l, Key::EmptyNotifications)))
                 .style(app.palette.style_muted()),
             inner,
         );
@@ -361,18 +390,18 @@ pub(super) fn render_alerts(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoin
     f.render_stateful_widget(List::new(items).highlight_style(app.palette.style_selected()), inner, &mut st);
 }
 
-
 pub(super) fn render_trackers(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoint) {
+    let l = app.lang;
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(app.palette.style_border(true))
-        .title(format!(" {} ({}) ", tr(app.lang, Key::NavTrackers), app.trackers.len()));
+        .title(format!(" {} ({}) ", tr(l, Key::NavTrackers), app.trackers.len()));
     let inner = block.inner(area);
     f.render_widget(block, area);
 
     if app.trackers.is_empty() {
         f.render_widget(
-            Paragraph::new(format!("\n  {}", tr(app.lang, Key::EmptyTrackers)))
+            Paragraph::new(format!("\n  {}", tr(l, Key::EmptyTrackers)))
                 .style(app.palette.style_muted()),
             inner,
         );
@@ -400,14 +429,16 @@ pub(super) fn render_trackers(f: &mut Frame, area: Rect, app: &App, _bp: Breakpo
 }
 
 pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
+    let l = app.lang;
     let gw = &app.gateway;
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(app.palette.style_border(true))
         .title(format!(
-            " {} · {} · Mode: {} ",
-            tr(app.lang, Key::NavGateway),
-            if gw.is_operational { tr(app.lang, Key::Ready) } else { tr(app.lang, Key::Off) },
+            " {} · {} · {}: {} ",
+            tr(l, Key::NavGateway),
+            if gw.is_operational { tr(l, Key::Ready) } else { tr(l, Key::Off) },
+            tr(l, Key::ShieldMode),
             gw.mode
         ));
     let inner = block.inner(area);
@@ -423,7 +454,7 @@ pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
     } else {
         0
     };
-    let mut quota_line = vec![Span::styled(" Quota: ", app.palette.style_muted())];
+    let mut quota_line = vec![Span::styled(format!(" {}: ", tr(l, Key::GatewayQuota)), app.palette.style_muted())];
     quota_line.extend(progress_spans(
         &app.palette,
         pct,
@@ -437,7 +468,7 @@ pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
     ));
 
     let scope_line = Line::from(vec![
-        Span::styled(" Scopes: ", app.palette.style_muted()),
+        Span::styled(format!(" {}: ", tr(l, Key::GatewayScopes)), app.palette.style_muted()),
         scope_pill(&app.palette, "[S]Stories", gw.features.stories),
         Span::raw(" "),
         scope_pill(&app.palette, "[C]Comments", gw.features.comments),
@@ -449,7 +480,7 @@ pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
         scope_pill(&app.palette, "[A]Audience", gw.features.audience),
     ]);
     let endpoint_line = Line::from(vec![
-        Span::styled(" Endpoint: ", app.palette.style_muted()),
+        Span::styled(format!(" {}: ", tr(l, Key::GatewayEndpoint)), app.palette.style_muted()),
         Span::styled(
             truncate_display(&gw.base_url, chunks[0].width.saturating_sub(14) as usize),
             Style::default().fg(app.palette.text_primary),
@@ -458,15 +489,16 @@ pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
     let test_line = if let Some(ref rep) = app.gateway_last_test {
         Line::from(Span::styled(
             format!(
-                " Last Test: {} (HTTP {} · {} ms)",
-                if rep.ok { "OK" } else { "Failed" },
+                " {}: {} (HTTP {} · {} ms)",
+                tr(l, Key::GatewayLastTest),
+                if rep.ok { "OK" } else { tr(l, Key::Failed) },
                 rep.http_code,
                 rep.latency_ms
             ),
             Style::default().fg(if rep.ok { app.palette.success } else { app.palette.danger }),
         ))
     } else {
-        Line::from(Span::styled(" Press [t] to test Cloud API connection", app.palette.style_muted()))
+        Line::from(Span::styled(format!(" {}", tr(l, Key::GatewayTestHint)), app.palette.style_muted()))
     };
 
     f.render_widget(
@@ -476,7 +508,7 @@ pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
 
     if gw.keys.is_empty() {
         f.render_widget(
-            Paragraph::new(format!("\n  {}", tr(app.lang, Key::EmptyGatewayKeys)))
+            Paragraph::new(format!("\n  {}", tr(l, Key::EmptyGatewayKeys)))
                 .style(app.palette.style_muted()),
             chunks[1],
         );
@@ -522,12 +554,12 @@ pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
     f.render_stateful_widget(List::new(items).highlight_style(app.palette.style_selected()), chunks[1], &mut st);
 }
 
-
 pub(super) fn render_account(f: &mut Frame, area: Rect, app: &App) {
+    let l = app.lang;
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(app.palette.style_border(true))
-        .title(format!(" {} ", tr(app.lang, Key::NavAccount)));
+        .title(format!(" {} ", tr(l, Key::NavAccount)));
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -535,41 +567,38 @@ pub(super) fn render_account(f: &mut Frame, area: Rect, app: &App) {
     let pin_on = app.auth.enabled;
     let lines = vec![
         Line::from(""),
-        Line::from(Span::styled("  Instagram Account Session", app.palette.style_accent())),
+        Line::from(Span::styled(format!("  {}", tr(l, Key::AccSessionTitle)), app.palette.style_accent())),
         Line::from(vec![
-            Span::styled("    Status: ", app.palette.style_muted()),
+            Span::styled(format!("    {}: ", tr(l, Key::Status)), app.palette.style_muted()),
             Span::styled(
-                if sess_ok { tr(app.lang, Key::Connected) } else { tr(app.lang, Key::NotLinked) },
+                if sess_ok { tr(l, Key::Connected) } else { tr(l, Key::NotLinked) },
                 Style::default().fg(if sess_ok { app.palette.success } else { app.palette.warning }),
             ),
         ]),
-        Line::from(Span::styled("    [s] Link / Update Cookie (masked)   [x] Unlink Session", app.palette.style_muted())),
+        Line::from(Span::styled(format!("    {}", tr(l, Key::AccSessionActions)), app.palette.style_muted())),
         Line::from(""),
-        Line::from(Span::styled("  Dashboard PIN Lock", app.palette.style_accent())),
+        Line::from(Span::styled(format!("  {}", tr(l, Key::AccPinTitle)), app.palette.style_accent())),
         Line::from(vec![
-            Span::styled("    Status: ", app.palette.style_muted()),
+            Span::styled(format!("    {}: ", tr(l, Key::Status)), app.palette.style_muted()),
             Span::styled(
                 if pin_on {
-                    format!("{} (auto-lock: {} min)", tr(app.lang, Key::Enabled), app.auth.timeout_minutes)
+                    format!("{} ({}: {} min)", tr(l, Key::Enabled), tr(l, Key::AccAutoLock), app.auth.timeout_minutes)
                 } else {
-                    tr(app.lang, Key::Disabled).to_string()
+                    tr(l, Key::Disabled).to_string()
                 },
                 Style::default().fg(if pin_on { app.palette.success } else { app.palette.warning }),
             ),
         ]),
-        Line::from(Span::styled(
-            "    [p] Setup / Change PIN   [t] Set Timeout   [d] Disable PIN   [L] Lock Now",
-            app.palette.style_muted(),
-        )),
+        Line::from(Span::styled(format!("    {}", tr(l, Key::AccPinActions)), app.palette.style_muted())),
         Line::from(""),
-        Line::from(Span::styled("  Archive Vault Protection", app.palette.style_accent())),
+        Line::from(Span::styled(format!("  {}", tr(l, Key::AccVaultTitle)), app.palette.style_accent())),
         Line::from(vec![
-            Span::styled("    Vault:  ", app.palette.style_muted()),
+            Span::styled(format!("    {}:  ", tr(l, Key::AccVaultLabel)), app.palette.style_muted()),
             Span::styled(
                 if app.auth.vault_isolated {
-                    tr(app.lang, Key::VaultProtected)
+                    tr(l, Key::VaultProtected)
                 } else {
-                    tr(app.lang, Key::VaultStandard)
+                    tr(l, Key::VaultStandard)
                 },
                 Style::default().fg(app.palette.success),
             ),
@@ -579,13 +608,14 @@ pub(super) fn render_account(f: &mut Frame, area: Rect, app: &App) {
 }
 
 pub(super) fn render_storage(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
+    let l = app.lang;
     let st = &app.storage;
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(app.palette.style_border(true))
         .title(format!(
             " {} · {} ",
-            tr(app.lang, Key::NavStorage),
+            tr(l, Key::NavStorage),
             format_bytes(st.total_bytes)
         ));
     let inner = block.inner(area);
@@ -607,15 +637,16 @@ pub(super) fn render_storage(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
     bar_line.extend(segmented_bar_spans(&app.palette, &segs, st.total_bytes, bar_w));
 
     let legend = Line::from(vec![
-        Span::styled(format!(" Archives: {} ", format_bytes(st.archives_bytes)), Style::default().fg(app.palette.accent)),
-        Span::styled(format!("· DB: {} ", format_bytes(st.db_bytes)), Style::default().fg(app.palette.success)),
-        Span::styled(format!("· Cache: {} ", format_bytes(st.repost_cache_bytes + st.comment_cache_bytes)), Style::default().fg(app.palette.warning)),
-        Span::styled(format!("· Logs/Orphans: {}", format_bytes(st.logs_bytes + st.orphan_bytes)), Style::default().fg(app.palette.danger)),
+        Span::styled(format!(" {}: {} ", tr(l, Key::StorageArchives), format_bytes(st.archives_bytes)), Style::default().fg(app.palette.accent)),
+        Span::styled(format!("· {}: {} ", tr(l, Key::StorageDb), format_bytes(st.db_bytes)), Style::default().fg(app.palette.success)),
+        Span::styled(format!("· {}: {} ", tr(l, Key::StorageCache), format_bytes(st.repost_cache_bytes + st.comment_cache_bytes)), Style::default().fg(app.palette.warning)),
+        Span::styled(format!("· {}: {}", tr(l, Key::StorageLogsOrphans), format_bytes(st.logs_bytes + st.orphan_bytes)), Style::default().fg(app.palette.danger)),
     ]);
     let vault_line = Line::from(Span::styled(
         format!(
-            " Vault: {} · [z] Export ZIP · [m] Clean Profile · [l] Logs · [c] Cache · [o] Orphans",
-            if st.vault_isolated { tr(app.lang, Key::VaultProtected) } else { tr(app.lang, Key::VaultStandard) }
+            " {}: {} · [z] ZIP · [m] Media · [l] Logs · [c] Cache · [o] Orphans",
+            tr(l, Key::AccVaultLabel),
+            if st.vault_isolated { tr(l, Key::VaultProtected) } else { tr(l, Key::VaultStandard) }
         ),
         app.palette.style_muted(),
     ));
@@ -630,18 +661,21 @@ pub(super) fn render_storage(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
         .map(|t| {
             let line = if bp == Breakpoint::Compact {
                 format!(
-                    "@{} · {} ({} files)",
+                    "@{} · {} ({} {})",
                     t.username,
                     format_bytes(t.total_bytes),
-                    t.file_count
+                    t.file_count,
+                    tr(l, Key::StorageFiles)
                 )
             } else {
                 format!(
-                    "@{:<18} {:>9}  Posts {:>8}  Reels {:>8}  Files {:>4}",
+                    "@{:<18} {:>9}  {} {:>8}  Reels {:>8}  {} {:>4}",
                     truncate_display(&t.username, 18),
                     format_bytes(t.total_bytes),
+                    tr(l, Key::LblPosts),
                     format_bytes(t.posts_bytes),
                     format_bytes(t.reels_bytes),
+                    tr(l, Key::StorageFiles),
                     t.file_count
                 )
             };
@@ -654,19 +688,20 @@ pub(super) fn render_storage(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
 }
 
 pub(super) fn render_backup(f: &mut Frame, area: Rect, app: &App) {
+    let l = app.lang;
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(app.palette.style_border(true))
-        .title(format!(" {} · [Enter] Run ", tr(app.lang, Key::NavBackup)));
+        .title(format!(" {} · [Enter] ", tr(l, Key::NavBackup)));
     let inner = block.inner(area);
     f.render_widget(block, area);
 
     let options = [
-        ("Export Full Backup (JSON)", "Profiles, settings, follower pools & notification rules"),
-        ("Export Profiles Only (JSON)", "Portable profile list with policies"),
-        ("Export Profiles Table (CSV)", "Spreadsheet-ready CSV export"),
-        ("Restore Backup (Merge)", "Import JSON or CSV file, updating matching profiles"),
-        ("Restore Backup (Skip Existing)", "Import only new profiles without overwriting"),
+        (tr(l, Key::BackupFullJson), tr(l, Key::BackupFullJsonDesc)),
+        (tr(l, Key::BackupTargetsJson), tr(l, Key::BackupTargetsJsonDesc)),
+        (tr(l, Key::BackupTargetsCsv), tr(l, Key::BackupTargetsCsvDesc)),
+        (tr(l, Key::BackupRestoreMerge), tr(l, Key::BackupRestoreMergeDesc)),
+        (tr(l, Key::BackupRestoreSkip), tr(l, Key::BackupRestoreSkipDesc)),
     ];
     let items: Vec<ListItem> = options
         .iter()
@@ -686,11 +721,15 @@ pub(super) fn render_backup(f: &mut Frame, area: Rect, app: &App) {
 }
 
 pub(super) fn render_system(f: &mut Frame, area: Rect, app: &App) {
+    let l = app.lang;
+    let t_set = tr(l, Key::SysTabSettings);
+    let t_log = tr(l, Key::SysTabLogs);
+    let t_dae = tr(l, Key::SysTabDaemon);
     let tabs = format!(
-        " {} {} {} · [←/→] Switch ",
-        if app.system_tab == SystemTab::Settings { "[Settings]" } else { "Settings" },
-        if app.system_tab == SystemTab::Logs { "[Live Logs]" } else { "Live Logs" },
-        if app.system_tab == SystemTab::Daemon { "[Daemon & Engines]" } else { "Daemon & Engines" },
+        " {}  {}  {} · [←/→] ",
+        if app.system_tab == SystemTab::Settings { format!("[{}]", t_set) } else { t_set.to_string() },
+        if app.system_tab == SystemTab::Logs { format!("[{}]", t_log) } else { t_log.to_string() },
+        if app.system_tab == SystemTab::Daemon { format!("[{}]", t_dae) } else { t_dae.to_string() },
     );
     let block = Block::default()
         .borders(Borders::ALL)
@@ -702,27 +741,42 @@ pub(super) fn render_system(f: &mut Frame, area: Rect, app: &App) {
     match app.system_tab {
         SystemTab::Settings => {
             let s = &app.settings;
-            let rows = [
-                ("Speed Preset", s.archiver_speed_preset.clone()),
-                ("Download Workers", s.download_workers.to_string()),
-                ("Auto Download Media", on_off(s.auto_download_media).into()),
-                ("Video Quality", s.yt_dlp_quality.clone()),
-                ("Video Engine", on_off(s.yt_dlp_enabled).into()),
-                ("Follower Batching Pool", s.pool_mode.clone()),
-                ("Follower Anti-Flicker", on_off(s.pool_anti_flicker).into()),
-                ("Reposts Tracking", on_off(s.reposts_enabled).into()),
-                ("Cache Reposts On Open", on_off(s.reposts_cache_on_open).into()),
-                ("Termux Alerts", on_off(s.enable_termux_api).into()),
-                ("Telegram Bot Token", if s.telegram_bot_token.is_empty() { "Not set".into() } else { "Configured".into() }),
-                ("Telegram Chat ID", if s.telegram_chat_id.is_empty() { "Not set".into() } else { s.telegram_chat_id.clone() }),
-                ("Language", app.lang.code().to_uppercase()),
-                ("Terminal Theme", app.cfg.theme.as_str().to_string()),
+            let unlim = |n: i64| if n <= 0 { "∞".to_string() } else { n.to_string() };
+            let rows: Vec<(&str, String)> = vec![
+                (tr(l, Key::SetSpeedPreset), s.archiver_speed_preset.clone()),
+                (tr(l, Key::SetDownloadWorkers), s.download_workers.to_string()),
+                (tr(l, Key::SetMaxPostsLimit), unlim(s.max_posts_sync_limit)),
+                (tr(l, Key::SetAutoDownload), on_off(l, s.auto_download_media).into()),
+                (tr(l, Key::SetVideoQuality), s.yt_dlp_quality.clone()),
+                (tr(l, Key::SetVideoEngine), on_off(l, s.yt_dlp_enabled).into()),
+                (tr(l, Key::SetCommentConcurrency), s.comment_archive_concurrency.to_string()),
+                (tr(l, Key::SetCommentMaxPerPost), unlim(s.comment_archive_max_per_post)),
+                (tr(l, Key::SetFollowerPool), s.pool_mode.clone()),
+                (tr(l, Key::SetPoolDigest), format!("{}m", s.pool_digest_minutes)),
+                (tr(l, Key::SetPoolCooldown), format!("{}m", s.pool_cooldown_minutes)),
+                (tr(l, Key::SetAntiFlicker), on_off(l, s.pool_anti_flicker).into()),
+                (tr(l, Key::SetCompletenessGuard), on_off(l, s.list_completeness_guard).into()),
+                (tr(l, Key::SetRepostsTracking), on_off(l, s.reposts_enabled).into()),
+                (tr(l, Key::SetCacheReposts), on_off(l, s.reposts_cache_on_open).into()),
+                (tr(l, Key::SetLogMaxEntries), unlim(s.log_max_entries)),
+                (tr(l, Key::SetLogMinLevel), if s.log_min_level.is_empty() { "D".into() } else { s.log_min_level.clone() }),
+                (tr(l, Key::SetTermuxAlerts), on_off(l, s.enable_termux_api).into()),
+                (
+                    tr(l, Key::SetTelegramToken),
+                    if s.telegram_bot_token.is_empty() { tr(l, Key::NotSet).into() } else { tr(l, Key::Configured).into() },
+                ),
+                (
+                    tr(l, Key::SetTelegramChatId),
+                    if s.telegram_chat_id.is_empty() { tr(l, Key::NotSet).into() } else { s.telegram_chat_id.clone() },
+                ),
+                (tr(l, Key::SetLanguage), app.lang.code().to_uppercase()),
+                (tr(l, Key::SetTheme), app.cfg.theme.as_str().to_string()),
             ];
             let items: Vec<ListItem> = rows
                 .iter()
                 .map(|(k, v)| {
                     ListItem::new(Line::from(vec![
-                        Span::styled(format!("  {:<24} ", k), app.palette.style_muted()),
+                        Span::styled(format!("  {:<28} ", truncate_display(k, 28)), app.palette.style_muted()),
                         Span::styled(v.clone(), Style::default().fg(app.palette.text_primary).add_modifier(Modifier::BOLD)),
                     ]))
                 })
@@ -734,33 +788,84 @@ pub(super) fn render_system(f: &mut Frame, area: Rect, app: &App) {
         SystemTab::Logs => {
             let log_chunks = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([Constraint::Length(1), Constraint::Min(3)])
+                .constraints([Constraint::Length(2), Constraint::Min(3)])
                 .split(inner);
 
-            let lvl_lbl = app.logs_level.as_deref().unwrap_or("ALL");
+            // Live Diagnostic Health Strip (Session · Cloud API · Shield)
+            let sess_col = if app.settings.has_session_cookie { app.palette.success } else { app.palette.warning };
+            let gw_col = if app.gateway.is_operational { app.palette.success } else { app.palette.text_muted };
+            let sh_col = if app.shield.kill_switch_blocking {
+                app.palette.danger
+            } else if app.shield.config.mode != "direct" {
+                app.palette.success
+            } else {
+                app.palette.text_muted
+            };
+            let diag_line = Line::from(vec![
+                Span::styled(format!("  {}: ", tr(l, Key::LogsDiagSession)), app.palette.style_muted()),
+                Span::styled(
+                    if app.settings.has_session_cookie { tr(l, Key::Connected) } else { tr(l, Key::NotLinked) },
+                    Style::default().fg(sess_col).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("  ·  {}: ", tr(l, Key::LogsDiagGateway)), app.palette.style_muted()),
+                Span::styled(
+                    if app.gateway.is_operational { tr(l, Key::Ready) } else { tr(l, Key::Off) },
+                    Style::default().fg(gw_col).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("  ·  {}: ", tr(l, Key::LogsDiagShield)), app.palette.style_muted()),
+                Span::styled(
+                    format!(
+                        "{}{}",
+                        app.shield.config.mode.to_uppercase(),
+                        if app.shield.kill_switch_blocking { " [BLK]" } else { "" }
+                    ),
+                    Style::default().fg(sh_col).add_modifier(Modifier::BOLD),
+                ),
+            ]);
+
+            let lvl_lbl = if app.logs_problems_only {
+                "W+E"
+            } else {
+                app.logs_level.as_deref().unwrap_or(tr(l, Key::All))
+            };
+            let cat_lbl = if app.logs_network_only {
+                tr(l, Key::LogsCategoryNetwork)
+            } else {
+                tr(l, Key::LogsCategoryAll)
+            };
             let search_lbl = if app.logs_search.trim().is_empty() {
                 String::new()
             } else {
-                format!(" · Search: \"{}\"", truncate_display(&app.logs_search, 16))
+                format!(" · /\"{}\"", truncate_display(&app.logs_search, 14))
             };
-            let bar = format!(
-                "  Level: [{}]{} · Follow: {} · ({} entries)  [/] Search  [l] Level  [f] Follow  [e] Export  [Enter] Inspect",
-                lvl_lbl,
-                search_lbl,
-                if app.logs_follow { "ON" } else { "OFF" },
-                app.logs.len()
-            );
-            f.render_widget(
-                Paragraph::new(Span::styled(
-                    truncate_display(&bar, log_chunks[0].width as usize),
+            let filter_line = Line::from(vec![
+                Span::styled(format!("  {}: ", tr(l, Key::LogsLevel)), app.palette.style_muted()),
+                Span::styled(format!("[{}] ", lvl_lbl), app.palette.style_accent()),
+                Span::styled(
+                    format!("[n:{}] ", cat_lbl),
+                    if app.logs_network_only { app.palette.style_selected() } else { app.palette.style_muted() },
+                ),
+                Span::styled(
+                    format!("[w:{}] ", tr(l, Key::LogsProblemsOnly)),
+                    if app.logs_problems_only { Style::default().fg(app.palette.warning).add_modifier(Modifier::BOLD) } else { app.palette.style_muted() },
+                ),
+                Span::styled(
+                    format!(
+                        "{}· {}: {} ({} {})",
+                        search_lbl,
+                        tr(l, Key::LogsFollow),
+                        if app.logs_follow { "ON" } else { "OFF" },
+                        app.logs.len(),
+                        tr(l, Key::LogsEntries)
+                    ),
                     app.palette.style_muted(),
-                )),
-                log_chunks[0],
-            );
+                ),
+            ]);
+            f.render_widget(Paragraph::new(vec![diag_line, filter_line]), log_chunks[0]);
 
             if app.logs.is_empty() {
                 f.render_widget(
-                    Paragraph::new(format!("\n  {}", tr(app.lang, Key::EmptyLogs)))
+                    Paragraph::new(format!("\n  {}", tr(l, Key::EmptyLogs)))
                         .style(app.palette.style_muted()),
                     log_chunks[1],
                 );
@@ -798,11 +903,11 @@ pub(super) fn render_system(f: &mut Frame, area: Rect, app: &App) {
         SystemTab::Daemon => {
             let mut lines = vec![
                 Line::from(""),
-                Line::from(Span::styled("  Background Service", app.palette.style_accent())),
-                Line::from(format!("    Address: {} · v{}", app.api.base_url(), app.service_version)),
-                Line::from(Span::styled("    [d] Restart Service   [u] Check GitHub Updates   [r] Reset Engines", app.palette.style_muted())),
+                Line::from(Span::styled(format!("  {}", tr(l, Key::DaemonServiceTitle)), app.palette.style_accent())),
+                Line::from(format!("    {}: {} · v{}", tr(l, Key::DaemonAddress), app.api.base_url(), app.service_version)),
+                Line::from(Span::styled("    [d] Restart   [u] GitHub Updates   [r] Reset Engines", app.palette.style_muted())),
                 Line::from(""),
-                Line::from(Span::styled("  Download Engines", app.palette.style_accent())),
+                Line::from(Span::styled(format!("  {}", tr(l, Key::DaemonEnginesTitle)), app.palette.style_accent())),
             ];
             for pr in &app.providers {
                 let col = if pr.status == "healthy" {
@@ -818,9 +923,9 @@ pub(super) fn render_system(f: &mut Frame, area: Rect, app: &App) {
             }
             if let Some(ref u) = app.update_info {
                 lines.push(Line::from(""));
-                lines.push(Line::from(Span::styled("  Release Check", app.palette.style_accent())));
+                lines.push(Line::from(Span::styled(format!("  {}", tr(l, Key::DaemonReleaseTitle)), app.palette.style_accent())));
                 lines.push(Line::from(format!(
-                    "    Current: v{} (b{}) · Latest: {} (b{})",
+                    "    v{} (b{}) · {} (b{})",
                     u.current_version, u.current_version_code, u.latest_tag, u.latest_version_code
                 )));
             }
@@ -829,23 +934,28 @@ pub(super) fn render_system(f: &mut Frame, area: Rect, app: &App) {
     }
 }
 
-
 pub(super) fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
+    let l = app.lang;
     let st = &app.shield;
+    let has_err = st.tor.error_message.as_deref().is_some_and(|e| !e.trim().is_empty());
+    let hero_h = if bp == Breakpoint::Compact {
+        if has_err { 8 } else { 7 }
+    } else if has_err {
+        9
+    } else {
+        8
+    };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(if bp == Breakpoint::Compact { 6 } else { 7 }),
-            Constraint::Min(6),
-        ])
+        .constraints([Constraint::Length(hero_h), Constraint::Min(6)])
         .split(area);
 
     let (status_lbl, status_color) = if st.kill_switch_blocking {
-        ("KILL-SWITCH BLOCKED", app.palette.danger)
+        (tr(l, Key::ShieldBlocked), app.palette.danger)
     } else if st.config.mode == "direct" {
-        ("DIRECT (UNPROXIED)", app.palette.text_muted)
+        (tr(l, Key::ShieldDirect), app.palette.text_muted)
     } else {
-        ("PROTECTED", app.palette.success)
+        (tr(l, Key::ShieldProtected), app.palette.success)
     };
 
     let exit_ip = st.exit_ip.as_deref().unwrap_or("—");
@@ -856,7 +966,20 @@ pub(super) fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint
         "—".into()
     };
 
-    let hero_lines = vec![
+    let tor_endpoint = if st.config.tor_engine_source == "external" {
+        format!("external {}:{}", st.config.external_tor_host, st.config.external_tor_port)
+    } else {
+        st.config.tor_engine_source.clone()
+    };
+    let bin_badge = |name: &str, ok: bool| -> Span<'static> {
+        let sym = if ok { "✓" } else { "✕" };
+        Span::styled(
+            format!("{}{} ", name, sym),
+            Style::default().fg(if ok { app.palette.success } else { app.palette.warning }),
+        )
+    };
+
+    let mut hero_lines = vec![
         Line::from(vec![
             Span::styled(
                 format!(" {} ", status_lbl),
@@ -864,7 +987,7 @@ pub(super) fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint
             ),
             Span::styled(" · ", app.palette.style_muted()),
             Span::styled(
-                format!("Mode: {}", st.config.mode.to_uppercase()),
+                format!("{}: {}", tr(l, Key::ShieldMode), st.config.mode.to_uppercase()),
                 app.palette.style_accent(),
             ),
             Span::styled(" · ", app.palette.style_muted()),
@@ -878,7 +1001,7 @@ pub(super) fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint
             ),
         ]),
         Line::from(vec![
-            Span::styled(" Exit: ", app.palette.style_muted()),
+            Span::styled(format!(" {}: ", tr(l, Key::ShieldExit)), app.palette.style_muted()),
             Span::styled(
                 if exit_cc.is_empty() {
                     exit_ip.to_string()
@@ -887,42 +1010,83 @@ pub(super) fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint
                 },
                 Style::default().fg(app.palette.text_primary).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(format!("  ·  Latency: {}  ·  Rotations: {}", lat_txt, st.total_rotations), app.palette.style_muted()),
-        ]),
-        Line::from(vec![
-            Span::styled(" Tor: ", app.palette.style_muted()),
             Span::styled(
                 format!(
-                    "{} ({}% · {} · Bridges: {})",
-                    if st.tor.state.is_empty() { "stopped" } else { st.tor.state.as_str() },
-                    st.tor.bootstrap_percent,
-                    st.config.tor_engine_source,
-                    st.config.tor_bridge_mode
-                ),
-                Style::default().fg(app.palette.text_primary),
-            ),
-        ]),
-        Line::from(vec![
-            Span::styled(" Shields: ", app.palette.style_muted()),
-            Span::styled(
-                format!(
-                    "Kill-Switch[{}]  Auto-Rotate[{}]  Sticky[{}]  Media[{}]",
-                    if st.config.kill_switch_enabled { "ON" } else { "OFF" },
-                    if st.config.auto_rotate_on_rate_limit { "ON" } else { "OFF" },
-                    if st.config.sticky_session_protection { "ON" } else { "OFF" },
-                    if st.config.routing_scope.media_downloads { "Shield" } else { "Fast Direct" },
+                    "  ·  {}: {}  ·  {}: {}",
+                    tr(l, Key::ShieldLatency),
+                    lat_txt,
+                    tr(l, Key::ShieldRotations),
+                    st.total_rotations
                 ),
                 app.palette.style_muted(),
             ),
         ]),
+        Line::from(vec![
+            Span::styled(format!(" {}: ", tr(l, Key::ShieldTor)), app.palette.style_muted()),
+            Span::styled(
+                format!(
+                    "{} ({}% · {} · {}: {}{})  ",
+                    if st.tor.state.is_empty() { "stopped" } else { st.tor.state.as_str() },
+                    st.tor.bootstrap_percent,
+                    tor_endpoint,
+                    tr(l, Key::ShieldBridges),
+                    st.config.tor_bridge_mode,
+                    if st.config.custom_bridge_lines.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", st.config.custom_bridge_lines.len())
+                    }
+                ),
+                Style::default().fg(app.palette.text_primary),
+            ),
+            Span::styled(format!("{}: ", tr(l, Key::ShieldBinaries)), app.palette.style_muted()),
+            bin_badge("tor", st.tor_binary_installed),
+            bin_badge("snowflake", st.snowflake_installed),
+            bin_badge("obfs4", st.obfs4_installed),
+        ]),
+        Line::from(vec![
+            Span::styled(format!(" {}: ", tr(l, Key::ShieldRouting)), app.palette.style_muted()),
+            scope_pill(&app.palette, "[A]API", st.config.routing_scope.instagram_api),
+            Span::raw(" "),
+            scope_pill(&app.palette, "[W]Web", st.config.routing_scope.webview),
+            Span::raw(" "),
+            scope_pill(
+                &app.palette,
+                if st.config.routing_scope.media_downloads { "[s]Media:Shield" } else { "[s]Media:Direct" },
+                st.config.routing_scope.media_downloads,
+            ),
+            Span::raw(" "),
+            scope_pill(&app.palette, "[G]Gateway", st.config.routing_scope.gateway_and_updates),
+        ]),
+        Line::from(vec![
+            Span::styled(" ", app.palette.style_muted()),
+            scope_pill(&app.palette, &format!("[K]{}", tr(l, Key::ShieldKillSwitch)), st.config.kill_switch_enabled),
+            Span::raw("  "),
+            scope_pill(&app.palette, &format!("[o]{}", tr(l, Key::ShieldAutoRotate)), st.config.auto_rotate_on_rate_limit),
+            Span::raw("  "),
+            scope_pill(&app.palette, &format!("[y]{}", tr(l, Key::ShieldSticky)), st.config.sticky_session_protection),
+        ]),
     ];
+
+    if let Some(ref err) = st.tor.error_message {
+        if !err.trim().is_empty() {
+            hero_lines.push(Line::from(Span::styled(
+                format!(
+                    " ! {}: {}",
+                    tr(l, Key::ShieldTorError),
+                    truncate_display(err, chunks[0].width.saturating_sub(18) as usize)
+                ),
+                Style::default().fg(app.palette.danger).add_modifier(Modifier::BOLD),
+            )));
+        }
+    }
 
     let hero = Paragraph::new(hero_lines)
         .block(
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(app.palette.style_border(true))
-                .title(format!(" {} · [m] Mode  [r] New IP  [t] Test ", tr(app.lang, Key::NavShield))),
+                .title(format!(" {} · [m] {}  [r] IP  [t] Test  [x] Tor  [E] ExtTor ", tr(l, Key::NavShield), tr(l, Key::ShieldMode))),
         )
         .wrap(Wrap { trim: true });
     f.render_widget(hero, chunks[0]);
@@ -931,15 +1095,18 @@ pub(super) fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint
         .borders(Borders::ALL)
         .border_style(app.palette.style_border(false))
         .title(format!(
-            " Proxy Pool ({} healthy / {} total) · [a] Add  [Space] Toggle  [Enter] Select & Test  [d] Remove ",
+            " {} ({} {} / {} {}) · [a] +  [Space] +/-  [Enter] Test  [T] Test All  [d] - ",
+            tr(l, Key::ShieldProxyPool),
             st.healthy_proxy_count,
-            st.proxies.len()
+            tr(l, Key::ShieldHealthy),
+            st.proxies.len(),
+            tr(l, Key::ShieldTotal)
         ));
     let pool_inner = pool_block.inner(chunks[1]);
     f.render_widget(pool_block, chunks[1]);
 
     if st.proxies.is_empty() {
-        let empty = Paragraph::new("No personal proxies configured. Press [a] to add a SOCKS5 / HTTP proxy URI, or press [m] for Tor Shield.")
+        let empty = Paragraph::new(format!(" {}", tr(l, Key::ShieldEmptyProxies)))
             .style(app.palette.style_muted())
             .wrap(Wrap { trim: true });
         f.render_widget(empty, pool_inner);
@@ -990,4 +1157,3 @@ pub(super) fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint
         );
     }
 }
-

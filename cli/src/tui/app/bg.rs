@@ -51,6 +51,12 @@ impl App {
         let api = self.api.clone();
         let tx = self.bg_tx.clone();
         let log_lvl = self.logs_level.clone();
+        let log_cat = if self.logs_network_only {
+            Some("network".to_string())
+        } else {
+            None
+        };
+        let log_problems = self.logs_problems_only;
         let log_q = if self.logs_search.is_empty() {
             None
         } else {
@@ -122,7 +128,14 @@ impl App {
                         let _ = tx.send(BgResult::Providers(pr)).await;
                     }
                     if let Ok(logs) = api
-                        .get_dev_logs(log_lvl.as_deref(), None, log_q.as_deref(), Some(200))
+                        .get_dev_logs_filtered(
+                            log_lvl.as_deref(),
+                            None,
+                            log_q.as_deref(),
+                            Some(300),
+                            log_cat.as_deref(),
+                            log_problems,
+                        )
                         .await
                     {
                         let _ = tx.send(BgResult::Logs(logs)).await;
@@ -161,6 +174,25 @@ impl App {
                 self.toast(ToastKind::Info, toast_msg);
             }
             WsEvent::DevLog(entry) => {
+                if self.logs_network_only && !App::is_network_log(&entry) {
+                    return;
+                }
+                if self.logs_problems_only && !matches!(entry.level.as_str(), "W" | "E") {
+                    return;
+                }
+                if let Some(ref lvl) = self.logs_level {
+                    if !entry.level.eq_ignore_ascii_case(lvl) {
+                        return;
+                    }
+                }
+                if !self.logs_search.trim().is_empty() {
+                    let q = self.logs_search.trim().to_ascii_lowercase();
+                    if !entry.message.to_ascii_lowercase().contains(&q)
+                        && !entry.tag.to_ascii_lowercase().contains(&q)
+                    {
+                        return;
+                    }
+                }
                 self.logs.push(entry);
                 if self.logs.len() > 2000 {
                     self.logs.drain(0..self.logs.len() - 2000);

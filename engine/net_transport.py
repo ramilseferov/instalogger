@@ -99,6 +99,35 @@ def _category_routed(category: str) -> bool:
     return _env_bool("INSTALOGGER_PROXY_SCOPE_API", True)
 
 
+def emit_net_log(level: str, message: str, tag: str = "NetTransport") -> None:
+    """Emit structured [ENGINE_LOG] to stderr so the Rust daemon streams it to DevLogs."""
+    try:
+        import json as _json
+        payload = _json.dumps(
+            {
+                "level": str(level or "I").upper()[:1],
+                "tag": tag,
+                "message": redact_proxy_uri(str(message)),
+            },
+            ensure_ascii=False,
+        )
+        sys.stderr.write(f"[ENGINE_LOG] {payload}\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+_PYSOCKS_WARNED = False
+
+
+def is_pysocks_available() -> bool:
+    try:
+        import socks  # type: ignore  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
 def resolve_proxy_uri(
     category: str = "instagram_api",
     is_authenticated: bool = False,
@@ -126,15 +155,15 @@ def resolve_proxy_uri(
     kill_switch = _env_bool("INSTALOGGER_PROXY_KILLSWITCH", True)
 
     if raw_url == "__BLOCKED__":
-        raise NetworkShieldBlockedError(
-            f"Network Shield Kill-Switch blocked {category} request (no healthy {mode} route)"
-        )
+        msg = f"Network Shield Kill-Switch blocked {category} request (no healthy {mode} route)"
+        emit_net_log("W", msg, tag="NetworkShield")
+        raise NetworkShieldBlockedError(msg)
 
     if not raw_url:
         if kill_switch:
-            raise NetworkShieldBlockedError(
-                f"Network Shield Kill-Switch blocked {category} request ({mode} route not ready)"
-            )
+            msg = f"Network Shield Kill-Switch blocked {category} request ({mode} route not ready)"
+            emit_net_log("W", msg, tag="NetworkShield")
+            raise NetworkShieldBlockedError(msg)
         return None
 
     return normalize_proxy_uri(raw_url)
@@ -143,6 +172,7 @@ def resolve_proxy_uri(
 def emit_rate_limit_signal(source: str) -> None:
     """Notify the parent Rust WorkerBridge that Instagram rate-limited the active exit."""
     try:
+        emit_net_log("W", f"Instagram rate-limit detected ({source}) — signaling Shield rotation", tag="NetworkShield")
         sys.stderr.write(f"[SHIELD_RATE_LIMIT] {source}\n")
         sys.stderr.flush()
     except Exception:
@@ -175,10 +205,18 @@ def apply_shield_to_session(
     source_tag: str = "python",
 ) -> Any:
     """Configure an existing `requests.Session` to obey Network Shield routing & Kill-Switch."""
+    global _PYSOCKS_WARNED
     # Disable ambient OS env proxies so InstaLogger remains strictly app-scoped
     session.trust_env = False
     proxy_uri = resolve_proxy_uri(category=category, is_authenticated=is_authenticated)
     if proxy_uri:
+        if proxy_uri.lower().startswith("socks") and not is_pysocks_available() and not _PYSOCKS_WARNED:
+            _PYSOCKS_WARNED = True
+            emit_net_log(
+                "W",
+                "Python `PySocks` package not installed (`pip install pysocks`) — SOCKS5/Tor requests will use native curl HTTP/2 fallback",
+                tag="NetTransport",
+            )
         session.proxies = {
             "http": proxy_uri,
             "https": proxy_uri,

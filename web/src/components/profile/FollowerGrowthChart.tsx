@@ -264,7 +264,7 @@ export const FollowerGrowthChart: React.FC<FollowerGrowthChartProps> = ({ target
                     : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                {m === 'followers' ? t.followers : m === 'following' ? t.following : t.posts}
+                {m === 'followers' ? t.followers : m === 'following' ? t.following : t.instagram_posts}
               </button>
             ))}
           </div>

@@ -26,11 +26,12 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
         .map(|t| format!("@{}", t.username))
         .unwrap_or_else(|| "Profile".into());
 
+    let l = app.lang;
     let mut tab_spans = vec![Span::styled(format!(" {}  ", uname), app.palette.style_accent())];
     for t in ProfileTab::ALL {
         let active = t == app.detail_tab;
         tab_spans.push(Span::styled(
-            format!(" {} ", t.title()),
+            format!(" {} ", t.title(l)),
             if active { app.palette.style_selected() } else { app.palette.style_muted() },
         ));
     }
@@ -46,7 +47,7 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(app.palette.style_border(true))
-        .title(format!(" {} · {} ", uname, app.detail_tab.title()));
+        .title(format!(" {} · {} ", uname, app.detail_tab.title(l)));
     let inner = block.inner(chunks[1]);
     f.render_widget(block, chunks[1]);
 
@@ -54,7 +55,7 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
         match app.detail_tab {
             ProfileTab::Overview => {
                 let ranges = ["24h", "7d", "30d", "all"];
-                let mode_labels = ["Both", "Followers", "Following"];
+                let mode_labels = [tr(l, Key::All), tr(l, Key::LblFollowers), tr(l, Key::LblFollowing)];
                 let mode_idx = app.detail_chart_mode.min(2);
                 let ov_chunks = Layout::default()
                     .direction(Direction::Vertical)
@@ -82,15 +83,21 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
                     )),
                     Line::from(""),
                     Line::from(format!(
-                        "  Followers: {}  ·  Following: {}  ·  Posts: {}",
+                        "  {}: {}  ·  {}: {}  ·  {}: {}",
+                        tr(l, Key::LblFollowers),
                         format_count(t.followers_count),
+                        tr(l, Key::LblFollowing),
                         format_count(t.following_count),
+                        tr(l, Key::LblPosts),
                         format_count(t.media_count)
                     )),
                     Line::from(format!(
-                        "  Status: {}  ·  Privacy: {}  ·  Interval: {}s {}",
+                        "  {}: {}  ·  {}: {}  ·  {}: {}s {}",
+                        tr(l, Key::Status),
                         t.status,
-                        if t.is_private { "Private" } else { "Public" },
+                        tr(l, Key::LblPrivacy),
+                        if t.is_private { tr(l, Key::Private) } else { tr(l, Key::Public) },
+                        tr(l, Key::LblInterval),
                         t.check_interval_seconds,
                         if t.turbo_mode { "(Turbo)" } else { "" }
                     )),
@@ -99,17 +106,15 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
 
                 let pts = &app.detail_history;
                 if pts.is_empty() {
-                    let empty_chart = Paragraph::new(format!(
-                        "\n  No growth history recorded for range '{}'.\n  Check the profile regularly to build the follower/following timeline.",
-                        ranges[app.detail_range_idx.min(3)]
-                    ))
+                    let empty_chart = Paragraph::new(format!("\n  {}", tr(l, Key::LblNoGrowthData)))
                     .style(app.palette.style_muted())
                     .block(
                         Block::default()
                             .borders(Borders::ALL)
                             .border_style(app.palette.style_border(false))
                             .title(format!(
-                                " Growth Chart ({}) · Mode: {} ",
+                                " {} ({}) · {} ",
+                                tr(l, Key::LblGrowthChart),
                                 ranges[app.detail_range_idx.min(3)],
                                 mode_labels[mode_idx]
                             )),
@@ -187,7 +192,7 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
                     if include_f {
                         datasets.push(
                             Dataset::default()
-                                .name(format!("Followers ({}{})", f_sign, f_delta))
+                                .name(format!("{} ({}{})", tr(l, Key::LblFollowers), f_sign, f_delta))
                                 .marker(marker)
                                 .graph_type(GraphType::Line)
                                 .style(Style::default().fg(app.palette.success))
@@ -197,7 +202,7 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
                     if include_g {
                         datasets.push(
                             Dataset::default()
-                                .name(format!("Following ({}{})", g_sign, g_delta))
+                                .name(format!("{} ({}{})", tr(l, Key::LblFollowing), g_sign, g_delta))
                                 .marker(marker)
                                 .graph_type(GraphType::Line)
                                 .style(Style::default().fg(app.palette.accent))
@@ -220,11 +225,14 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
                     let x_max = (f_pts.len().saturating_sub(1).max(1)) as f64;
 
                     let chart_title = format!(
-                        " Growth ({}) · {} · Followers {}{} · Following {}{} · {} pts ",
+                        " {} ({}) · {} · {} {}{} · {} {}{} · {} pts ",
+                        tr(l, Key::LblGrowthChart),
                         ranges[app.detail_range_idx.min(3)],
                         mode_labels[mode_idx],
+                        tr(l, Key::LblFollowers),
                         f_sign,
                         f_delta,
+                        tr(l, Key::LblFollowing),
                         g_sign,
                         g_delta,
                         pts.len()
@@ -275,20 +283,30 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
                     .direction(Direction::Vertical)
                     .constraints([Constraint::Length(1), Constraint::Min(3)])
                     .split(inner);
-                let filter_labels = ["All", "Posts", "Reels", "Stories", "Highlights", "Vanished"];
+                let filter_labels = [
+                    tr(l, Key::All),
+                    tr(l, Key::LblPosts),
+                    "Reels",
+                    "Stories",
+                    "Highlights",
+                    tr(l, Key::LblVanished),
+                ];
                 let fl = filter_labels[app.detail_media_filter.min(5)];
                 let filtered = app.filtered_detail_media();
                 let search_part = if app.detail_media_search.trim().is_empty() {
                     String::new()
                 } else {
-                    format!(" · Search: \"{}\"", truncate_display(&app.detail_media_search, 16))
+                    format!(" · /\"{}\"", truncate_display(&app.detail_media_search, 16))
                 };
                 let bar = format!(
-                    "  Filter: [{}]{} ({}/{})  [Enter] View  [f] Type  [/] Search  [d] Delete",
+                    "  {}: [{}]{} ({}/{})  [Enter] View  [f] {}  [/] {}  [d] Del",
+                    tr(l, Key::Filter),
                     fl,
                     search_part,
                     filtered.len(),
-                    app.detail_media.len()
+                    app.detail_media.len(),
+                    tr(l, Key::Filter),
+                    tr(l, Key::Search)
                 );
                 f.render_widget(
                     Paragraph::new(Span::styled(
@@ -353,7 +371,7 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
             ProfileTab::Avatars => {
                 if app.detail_avatars.is_empty() {
                     f.render_widget(
-                        Paragraph::new("\n  No archived profile photos yet. Run a profile check [c] to archive avatars.")
+                        Paragraph::new(format!("\n  {}", tr(l, Key::LblNoAvatars)))
                             .style(app.palette.style_muted())
                             .wrap(Wrap { trim: true }),
                         inner,
@@ -365,7 +383,7 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
                         .split(inner);
                     f.render_widget(
                         Paragraph::new(Span::styled(
-                            format!("  {} archived avatar(s)   [Enter] Preview   [d] Delete", app.detail_avatars.len()),
+                            format!("  {} {}   [Enter] Preview   [d] Del", app.detail_avatars.len(), tr(l, Key::TabAvatars)),
                             app.palette.style_muted(),
                         )),
                         a_chunks[0],
@@ -391,9 +409,9 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
                     .split(inner);
 
                 let tabs = [
-                    format!("Followers ({})", app.detail_rels.followers.len()),
-                    format!("Following ({})", app.detail_rels.following.len()),
-                    format!("Audits ({})", app.detail_rels.audits.len()),
+                    format!("{} ({})", tr(l, Key::LblFollowers), app.detail_rels.followers.len()),
+                    format!("{} ({})", tr(l, Key::LblFollowing), app.detail_rels.following.len()),
+                    format!("{} ({})", tr(l, Key::LblAudits), app.detail_rels.audits.len()),
                 ];
                 let mut hdr = vec![Span::raw("  ")];
                 for (i, lbl) in tabs.iter().enumerate() {
@@ -415,7 +433,10 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
                         app.palette.style_accent(),
                     ));
                 }
-                hdr.push(Span::styled("   [f] Switch  [/] Search  [s] Sync", app.palette.style_muted()));
+                hdr.push(Span::styled(
+                    format!("   [f] {}  [/] {}  [s] Sync", tr(l, Key::Filter), tr(l, Key::Search)),
+                    app.palette.style_muted(),
+                ));
                 f.render_widget(Paragraph::new(Line::from(hdr)), f_chunks[0]);
 
                 let items: Vec<ListItem> = match app.detail_rels_kind {
@@ -444,9 +465,9 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
                 };
                 if items.is_empty() {
                     let msg = match app.detail_rels_kind {
-                        0 => "No followers captured yet. Press [s] to sync relationships.",
-                        1 => "No following accounts captured yet. Press [s] to sync relationships.",
-                        _ => "No gained/lost follower audits recorded yet.",
+                        0 => tr(l, Key::LblNoFollowers),
+                        1 => tr(l, Key::LblNoFollowing),
+                        _ => tr(l, Key::LblNoAudits),
                     };
                     f.render_widget(
                         Paragraph::new(format!("\n  {}", msg))
@@ -479,8 +500,13 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
                     .detail_comments_post_filter
                     .as_deref()
                     .map(|sc| format!("/p/{}", sc))
-                    .unwrap_or_else(|| "All Posts".into());
-                let filter_labels = ["All", "Deleted", "Replies", "Tracked"];
+                    .unwrap_or_else(|| tr(l, Key::LblAllPosts).into());
+                let filter_labels = [
+                    tr(l, Key::All),
+                    tr(l, Key::LblDeleted),
+                    tr(l, Key::LblReplies),
+                    tr(l, Key::LblTracked),
+                ];
                 let fl = filter_labels[app.detail_comments_filter.min(3)];
                 let filtered = app.filtered_detail_comments();
                 let search_lbl = if app.detail_comments_search.trim().is_empty() {
@@ -631,7 +657,7 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
             ProfileTab::Timeline => {
                 if app.detail_logs.is_empty() {
                     f.render_widget(
-                        Paragraph::new("\n  No timeline changes recorded for this profile yet.")
+                        Paragraph::new(format!("\n  {}", tr(l, Key::LblNoTimeline)))
                             .style(app.palette.style_muted()),
                         inner,
                     );
@@ -640,15 +666,15 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
                     let items: Vec<ListItem> = app
                         .detail_logs
                         .iter()
-                        .map(|l| {
-                            let change = format!("{} -> {}", l.old_value, l.new_value);
+                        .map(|l_item| {
+                            let change = format!("{} -> {}", l_item.old_value, l_item.new_value);
                             ListItem::new(Line::from(vec![
                                 Span::styled(
-                                    format!("  {:>4}  ", format_relative_time(Some(&l.timestamp))),
+                                    format!("  {:>4}  ", format_relative_time(Some(&l_item.timestamp))),
                                     app.palette.style_muted(),
                                 ),
                                 Span::styled(
-                                    format!("{:<18} ", truncate_display(&l.event_type, 18)),
+                                    format!("{:<18} ", truncate_display(&l_item.event_type, 18)),
                                     app.palette.style_accent(),
                                 ),
                                 Span::styled(
@@ -669,18 +695,18 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
             }
             ProfileTab::Policies => {
                 let rows = [
-                    ("Monitoring Status", t.status.clone()),
-                    ("Turbo Mode", on_off(t.turbo_mode).into()),
-                    ("Check Interval", format!("{} seconds", t.check_interval_seconds)),
-                    ("Session Policy", t.session_policy.clone()),
-                    ("Cloud API Policy", t.api_gateway_policy.clone()),
-                    ("Follower Pool Override", app.detail_pool.override_mode.clone()),
+                    (tr(l, Key::Status), t.status.clone()),
+                    (tr(l, Key::Turbo), on_off(l, t.turbo_mode).into()),
+                    (tr(l, Key::LblInterval), format!("{}s", t.check_interval_seconds)),
+                    (tr(l, Key::LblSessionPolicy), t.session_policy.clone()),
+                    (tr(l, Key::LblGatewayPolicy), t.api_gateway_policy.clone()),
+                    (tr(l, Key::LblPoolOverride), app.detail_pool.override_mode.clone()),
                 ];
                 let items: Vec<ListItem> = rows
                     .iter()
                     .map(|(k, v)| {
                         ListItem::new(Line::from(vec![
-                            Span::styled(format!("  {:<24} ", k), app.palette.style_muted()),
+                            Span::styled(format!("  {:<26} ", truncate_display(k, 26)), app.palette.style_muted()),
                             Span::styled(v.clone(), Style::default().fg(app.palette.text_primary).add_modifier(Modifier::BOLD)),
                         ]))
                     })
@@ -693,9 +719,13 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
     }
 
     let hint = if bp == Breakpoint::Compact {
-        "[Esc]Back [Tab]Section [R]Sync"
+        format!("[Esc]{} [Tab] [R]{}", tr(l, Key::Back), tr(l, Key::Refresh))
     } else {
-        "[Esc] Back to Profiles   [←/→ / Tab] Switch Section   [Enter/Space] Edit   [d] Delete   [R] Refresh"
+        format!(
+            "[Esc] {}   [←/→ / Tab]   [Enter/Space]   [d]   [R] {}",
+            tr(l, Key::Back),
+            tr(l, Key::Refresh)
+        )
     };
     f.render_widget(Paragraph::new(Span::styled(hint, app.palette.style_muted())), chunks[2]);
 }

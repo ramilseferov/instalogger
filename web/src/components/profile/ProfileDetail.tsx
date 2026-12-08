@@ -423,7 +423,7 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
 
   return (
     <div className="pb-20">
-      <header className="sticky top-14 lg:top-0 z-20 bg-[var(--bg-canvas)]/92 backdrop-blur-md border-b border-[var(--border-subtle)]">
+      <header className="static lg:sticky lg:top-0 z-20 bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)]">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -636,40 +636,40 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
             <button
               type="button"
               onClick={() => setFollowersModalTab('followers')}
-              className="bg-[var(--bg-subtle)] hover:border-[#0C7FF2] px-3 py-3 rounded-xl border border-[var(--border-subtle)] text-center transition-colors duration-150 active:scale-[0.98]"
+              className="min-h-[82px] flex flex-col items-center justify-center bg-[var(--bg-subtle)] hover:border-[#0C7FF2] px-3 py-3 rounded-xl border border-[var(--border-subtle)] text-center transition-colors duration-150 active:scale-[0.98]"
             >
               <div className="text-lg font-semibold text-[var(--text-primary)] tabular-nums">
                 {(target.followers_count || 0).toLocaleString()}
               </div>
-              <div className="text-[11px] font-medium text-[#0C7FF2] dark:text-[#58A6FF] mt-0.5">
+              <div className="text-[11px] font-medium text-[#0C7FF2] dark:text-[#58A6FF] mt-0.5 truncate max-w-full">
                 {t.followers}
               </div>
             </button>
             <button
               type="button"
               onClick={() => setFollowersModalTab('following')}
-              className="bg-[var(--bg-subtle)] hover:border-[#0C7FF2] px-3 py-3 rounded-xl border border-[var(--border-subtle)] text-center transition-colors duration-150 active:scale-[0.98]"
+              className="min-h-[82px] flex flex-col items-center justify-center bg-[var(--bg-subtle)] hover:border-[#0C7FF2] px-3 py-3 rounded-xl border border-[var(--border-subtle)] text-center transition-colors duration-150 active:scale-[0.98]"
             >
               <div className="text-lg font-semibold text-[var(--text-primary)] tabular-nums">
                 {(target.following_count || 0).toLocaleString()}
               </div>
-              <div className="text-[11px] font-medium text-[#0C7FF2] dark:text-[#58A6FF] mt-0.5">
+              <div className="text-[11px] font-medium text-[#0C7FF2] dark:text-[#58A6FF] mt-0.5 truncate max-w-full">
                 {t.following}
               </div>
             </button>
-            <div className="bg-[var(--bg-subtle)] px-3 py-3 rounded-xl border border-[var(--border-subtle)] text-center">
+            <div className="min-h-[82px] flex flex-col items-center justify-center bg-[var(--bg-subtle)] px-3 py-3 rounded-xl border border-[var(--border-subtle)] text-center">
               <div className="text-lg font-semibold text-[var(--text-primary)] tabular-nums">
                 {Math.max(target.media_count, archivedPostCount).toLocaleString()}
               </div>
-              <div className="text-[11px] font-medium text-[var(--text-muted)] mt-0.5">
+              <div className="text-[11px] font-medium text-[var(--text-muted)] mt-0.5 truncate max-w-full">
                 {t.instagram_posts}
               </div>
             </div>
-            <div className="bg-[var(--bg-subtle)] px-3 py-3 rounded-xl border border-[var(--border-subtle)] text-center">
+            <div className="min-h-[82px] flex flex-col items-center justify-center bg-[var(--bg-subtle)] px-3 py-3 rounded-xl border border-[var(--border-subtle)] text-center">
               <div className="text-lg font-semibold text-[#0C7FF2] dark:text-[#58A6FF] tabular-nums">
                 {media.length.toLocaleString()}
               </div>
-              <div className="text-[11px] font-medium text-[var(--text-muted)] mt-0.5">
+              <div className="text-[11px] font-medium text-[var(--text-muted)] mt-0.5 truncate max-w-full">
                 {t.archived}
               </div>
             </div>

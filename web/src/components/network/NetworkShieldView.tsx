@@ -35,6 +35,7 @@ import {
   EyeOff,
   Sparkles,
   Power,
+  Save,
 } from 'lucide-react';
 
 interface NetworkShieldViewProps {
@@ -107,9 +108,11 @@ export const NetworkShieldView: React.FC<NetworkShieldViewProps> = ({
         advancedTitle: 'Ətraflı ayarlar',
         advancedDesc: 'Proksi hovuzu, Tor körpüləri, trafik əhatəsi və xarici Tor portu',
         proxyPoolTitle: 'Şəxsi Proksi Hovuzu',
-        proxyPlaceholder:
-          'Hər sətirdə 1 proksi:\nsocks5://user:pass@1.2.3.4:1080\nhttp://host:8080\n1.2.3.4:1080:user:pass',
+        proxyPlaceholder: 'socks5://host:port\nhttp://user:pass@host:port',
         addProxies: 'Əlavə et',
+        testAllProxies: 'Hamısını yoxla',
+        saveAll: 'Yadda saxla',
+        savedMsg: 'Şəbəkə Qalxanı ayarları yadda saxlandı',
         noProxies: 'Hələ proksi əlavə edilməyib.',
         activeTag: 'Aktiv',
         selectBtn: 'Seç',
@@ -168,9 +171,11 @@ export const NetworkShieldView: React.FC<NetworkShieldViewProps> = ({
         advancedTitle: 'Расширенные настройки',
         advancedDesc: 'Пул прокси, мосты Tor, охват трафика и внешний Tor',
         proxyPoolTitle: 'Пул личных прокси',
-        proxyPlaceholder:
-          'По одному на строку:\nsocks5://user:pass@1.2.3.4:1080\nhttp://host:8080\n1.2.3.4:1080:user:pass',
+        proxyPlaceholder: 'socks5://host:port\nhttp://user:pass@host:port',
         addProxies: 'Добавить',
+        testAllProxies: 'Проверить все',
+        saveAll: 'Сохранить',
+        savedMsg: 'Настройки Сетевого Щита сохранены',
         noProxies: 'Прокси ещё не добавлены.',
         activeTag: 'Активен',
         selectBtn: 'Выбрать',
@@ -229,9 +234,11 @@ export const NetworkShieldView: React.FC<NetworkShieldViewProps> = ({
         advancedTitle: 'Gelişmiş ayarlar',
         advancedDesc: 'Proxy havuzu, Tor köprüleri, trafik kapsamı ve harici Tor',
         proxyPoolTitle: 'Kişisel Proxy Havuzu',
-        proxyPlaceholder:
-          'Her satırda 1 proxy:\nsocks5://user:pass@1.2.3.4:1080\nhttp://host:8080\n1.2.3.4:1080:user:pass',
+        proxyPlaceholder: 'socks5://host:port\nhttp://user:pass@host:port',
         addProxies: 'Ekle',
+        testAllProxies: 'Tümünü test et',
+        saveAll: 'Kaydet',
+        savedMsg: 'Ağ Kalkanı ayarları kaydedildi',
         noProxies: 'Henüz proxy eklenmedi.',
         activeTag: 'Aktif',
         selectBtn: 'Seç',
@@ -289,9 +296,11 @@ export const NetworkShieldView: React.FC<NetworkShieldViewProps> = ({
       advancedTitle: 'Advanced settings',
       advancedDesc: 'Proxy pool, Tor bridges, traffic scope, and external Tor port',
       proxyPoolTitle: 'Personal Proxy Pool',
-      proxyPlaceholder:
-        'One proxy per line:\nsocks5://user:pass@1.2.3.4:1080\nhttp://host:8080\n1.2.3.4:1080:user:pass',
+      proxyPlaceholder: 'socks5://host:port\nhttp://user:pass@host:port',
       addProxies: 'Add Proxies',
+      testAllProxies: 'Test All',
+      saveAll: 'Save',
+      savedMsg: 'Network Shield settings saved',
       noProxies: 'No personal proxies added yet.',
       activeTag: 'Active',
       selectBtn: 'Use',
@@ -505,6 +514,56 @@ export const NetworkShieldView: React.FC<NetworkShieldViewProps> = ({
     }
   };
 
+  const handleSaveAll = async () => {
+    if (!status) return;
+    setBusyAction('save_all');
+    setFeedback(null);
+    try {
+      const updated = await api.updateNetworkConfig({
+        ...status.config,
+        routing_scope: { ...status.config.routing_scope },
+        external_tor_host: extHost.trim() || '127.0.0.1',
+        external_tor_port: Math.min(65535, Math.max(1, parseInt(extPort, 10) || 9050)),
+        custom_bridge_lines: bridgeLinesText
+          .split('\n')
+          .map((l) => l.trim())
+          .filter(Boolean),
+      });
+      applyStatus(updated);
+      setFeedback({ ok: true, text: copy.savedMsg });
+    } catch (e: any) {
+      setFeedback({ ok: false, text: e?.message || 'Save failed' });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleTestAllProxies = async () => {
+    if (!status || status.proxies.length === 0) return;
+    setBusyAction('test_all');
+    setFeedback(null);
+    let healthy = 0;
+    try {
+      for (const proxy of status.proxies) {
+        setTestingProxyId(proxy.id);
+        try {
+          const res = await api.testNetworkProxy(proxy.id);
+          applyStatus(res.status);
+          if (res.ok) healthy += 1;
+        } catch {
+          // continue testing remaining nodes
+        }
+      }
+      setFeedback({
+        ok: healthy > 0,
+        text: `${copy.healthyProxies}: ${healthy} / ${status.proxies.length}`,
+      });
+    } finally {
+      setTestingProxyId(null);
+      setBusyAction(null);
+    }
+  };
+
   if (loading || !status) {
     return (
       <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
@@ -576,13 +635,25 @@ export const NetworkShieldView: React.FC<NetworkShieldViewProps> = ({
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
       {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-[var(--text-primary)] flex items-center gap-2.5">
             <Shield size={22} strokeWidth={1.7} className="text-[var(--accent)]" />
             <span>{copy.title}</span>
           </h1>
           <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-1">{copy.subtitle}</p>
+        </div>
+        <div className="shrink-0">
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={busyAction !== null}
+            loading={busyAction === 'save_all'}
+            icon={<Save size={14} strokeWidth={1.7} />}
+            onClick={handleSaveAll}
+          >
+            {copy.saveAll}
+          </Button>
         </div>
       </div>
 
@@ -695,25 +766,25 @@ export const NetworkShieldView: React.FC<NetworkShieldViewProps> = ({
 
         {/* Quick Metrics Strip */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
-          <div className="rounded-xl bg-[var(--bg-subtle)]/60 border border-[var(--border-subtle)] px-3.5 py-2.5">
+          <div className="rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] px-3.5 py-2.5">
             <div className="text-[11px] text-[var(--text-muted)]">{copy.exitIp}</div>
             <div className="text-xs font-mono font-medium text-[var(--text-primary)] mt-0.5 truncate">
               {displayIp}
             </div>
           </div>
-          <div className="rounded-xl bg-[var(--bg-subtle)]/60 border border-[var(--border-subtle)] px-3.5 py-2.5">
+          <div className="rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] px-3.5 py-2.5">
             <div className="text-[11px] text-[var(--text-muted)]">{copy.latency}</div>
             <div className="text-xs font-mono font-medium tabular-nums text-[var(--text-primary)] mt-0.5">
               {status.latency_ms > 0 ? `${status.latency_ms} ms` : '—'}
             </div>
           </div>
-          <div className="rounded-xl bg-[var(--bg-subtle)]/60 border border-[var(--border-subtle)] px-3.5 py-2.5">
+          <div className="rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] px-3.5 py-2.5">
             <div className="text-[11px] text-[var(--text-muted)]">{copy.healthyProxies}</div>
             <div className="text-xs font-mono font-medium tabular-nums text-[var(--text-primary)] mt-0.5">
               {status.healthy_proxy_count} / {status.proxies.length}
             </div>
           </div>
-          <div className="rounded-xl bg-[var(--bg-subtle)]/60 border border-[var(--border-subtle)] px-3.5 py-2.5">
+          <div className="rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] px-3.5 py-2.5">
             <div className="text-[11px] text-[var(--text-muted)]">{copy.rotations}</div>
             <div className="text-xs font-mono font-medium tabular-nums text-[var(--text-primary)] mt-0.5">
               {status.total_rotations}
@@ -734,13 +805,13 @@ export const NetworkShieldView: React.FC<NetworkShieldViewProps> = ({
                 type="button"
                 disabled={busyAction !== null}
                 onClick={() => saveConfig((c) => ({ ...c, mode: id }), `mode-${id}`)}
-                className={`text-left p-4 rounded-2xl border transition-all duration-150 space-y-2.5 ${
+                className={`h-full flex flex-col justify-between text-left p-4 rounded-2xl border transition-all duration-150 gap-2.5 ${
                   selected
                     ? 'bg-[var(--accent-soft)] border-[var(--accent)] shadow-sm'
-                    : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)]/50'
+                    : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)]'
                 }`}
               >
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between w-full">
                   <div
                     className={`w-9 h-9 rounded-xl flex items-center justify-center ${
                       selected
@@ -807,7 +878,7 @@ export const NetworkShieldView: React.FC<NetworkShieldViewProps> = ({
         <button
           type="button"
           onClick={() => setAdvancedOpen((v) => !v)}
-          className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-[var(--bg-subtle)]/40 transition-colors"
+          className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-[var(--bg-subtle)] transition-colors"
         >
           <div>
             <div className="text-sm font-semibold text-[var(--text-primary)]">
@@ -826,13 +897,27 @@ export const NetworkShieldView: React.FC<NetworkShieldViewProps> = ({
           <div className="border-t border-[var(--border-subtle)] p-5 space-y-6">
             {/* 1. Proxy Pool */}
             <div className="space-y-3">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                {copy.proxyPoolTitle}
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  {copy.proxyPoolTitle}
+                </h3>
+                {status.proxies.length > 0 && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={busyAction !== null}
+                    loading={busyAction === 'test_all'}
+                    icon={<Activity size={13} />}
+                    onClick={handleTestAllProxies}
+                  >
+                    {copy.testAllProxies}
+                  </Button>
+                )}
+              </div>
 
               <div className="space-y-2">
                 <textarea
-                  rows={3}
+                  rows={2}
                   value={proxyInput}
                   onChange={(e) => setProxyInput(e.target.value)}
                   placeholder={copy.proxyPlaceholder}
@@ -871,8 +956,8 @@ export const NetworkShieldView: React.FC<NetworkShieldViewProps> = ({
                         key={proxy.id}
                         className={`rounded-xl border px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
                           isActive
-                            ? 'border-[var(--accent)] bg-[var(--accent-soft)]/40'
-                            : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60'
+                            ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]'
                         }`}
                       >
                         <div className="min-w-0 space-y-0.5">
@@ -1140,6 +1225,36 @@ export const NetworkShieldView: React.FC<NetworkShieldViewProps> = ({
                 })}
               </div>
 
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                <span
+                  className={`px-2 py-0.5 rounded-md border ${
+                    status.tor_binary_installed
+                      ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-[#4cc38a]'
+                      : 'bg-rose-500/10 border-rose-500/25 text-rose-600 dark:text-[#f87171]'
+                  }`}
+                >
+                  tor: {status.tor_binary_installed ? 'OK' : '—'}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-md border ${
+                    status.snowflake_installed
+                      ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-[#4cc38a]'
+                      : 'bg-[var(--bg-subtle)] border-[var(--border-subtle)] text-[var(--text-muted)]'
+                  }`}
+                >
+                  snowflake: {status.snowflake_installed ? 'OK' : '—'}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-md border ${
+                    status.obfs4_installed
+                      ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-[#4cc38a]'
+                      : 'bg-[var(--bg-subtle)] border-[var(--border-subtle)] text-[var(--text-muted)]'
+                  }`}
+                >
+                  obfs4: {status.obfs4_installed ? 'OK' : '—'}
+                </span>
+              </div>
+
               {cfg.tor_engine_source === 'embedded' && !status.tor_binary_installed && (
                 <p className="text-xs text-amber-600 dark:text-amber-400">{copy.torNotInstalled}</p>
               )}
@@ -1210,8 +1325,10 @@ const ToggleRow: React.FC<ToggleRowProps> = ({
   onChange,
 }) => (
   <div className="px-5 py-3.5 flex items-center justify-between gap-4">
-    <div className="flex items-start gap-3 min-w-0">
-      <div className="mt-0.5 shrink-0">{icon}</div>
+    <div className="flex items-center gap-3 min-w-0">
+      <div className="w-9 h-9 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] flex items-center justify-center shrink-0">
+        {icon}
+      </div>
       <div className="min-w-0">
         <div className="text-sm font-medium text-[var(--text-primary)]">{title}</div>
         <div className="text-xs text-[var(--text-secondary)] mt-0.5 leading-relaxed">
@@ -1225,13 +1342,15 @@ const ToggleRow: React.FC<ToggleRowProps> = ({
       aria-checked={checked}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`relative w-11 h-6 rounded-full transition-colors duration-150 shrink-0 ${
-        checked ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
+      className={`relative w-11 h-6 rounded-full border transition-colors duration-150 shrink-0 ${
+        checked
+          ? 'bg-[var(--accent)] border-[var(--accent)]'
+          : 'bg-[var(--bg-subtle)] border-[var(--border-strong)]'
       } disabled:opacity-50`}
     >
       <span
-        className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform duration-150 ${
-          checked ? 'translate-x-5' : 'translate-x-0'
+        className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full shadow transition-transform duration-150 ${
+          checked ? 'translate-x-5 bg-white' : 'translate-x-0 bg-[var(--text-secondary)]'
         }`}
       />
     </button>

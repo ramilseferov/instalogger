@@ -212,7 +212,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 className={`w-full h-9 px-2.5 rounded-lg flex items-center gap-2.5 text-[13.5px] transition-[background-color,color,border-color] duration-150 ${
                   isActive
                     ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)] font-medium border border-[var(--border-subtle)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]/60 border border-transparent font-normal'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] border border-transparent font-normal'
                 }`}
               >
                 <span className="w-5 flex items-center justify-center shrink-0">
@@ -284,7 +284,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                     className={`w-full h-9 px-2.5 rounded-lg flex items-center gap-2.5 text-[13px] transition-[background-color,color] duration-150 ${
                       isSelected
                         ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)] font-medium border border-[var(--border-subtle)]'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]/60 border border-transparent'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] border border-transparent'
                     }`}
                   >
                     <div className="relative w-5 h-5 shrink-0">
@@ -344,7 +344,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           type="button"
           onClick={cycleTheme}
           title={t.appearance}
-          className="h-8 px-2.5 rounded-lg bg-[var(--bg-subtle)]/70 hover:bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5 transition-colors duration-150"
+          className="h-8 px-2.5 rounded-lg bg-[var(--bg-subtle)] hover:border-[var(--border-strong)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5 transition-colors duration-150"
         >
           {themeMode === 'dark' ? (
             <Moon size={13} strokeWidth={1.6} />
@@ -362,7 +362,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           aria-label={t.language}
           value={language}
           onChange={(e) => setLanguage(e.target.value as any)}
-          className="h-8 px-2 rounded-lg bg-[var(--bg-subtle)]/70 hover:bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)] cursor-pointer transition-colors duration-150"
+          className="h-8 px-2 rounded-lg bg-[var(--bg-subtle)] hover:border-[var(--border-strong)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)] cursor-pointer transition-colors duration-150"
         >
           {SUPPORTED_LANGUAGES.map((langOpt) => (
             <option key={langOpt.code} value={langOpt.code}>

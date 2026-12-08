@@ -9,11 +9,15 @@ import {
   Trash2,
   Search,
   RefreshCw,
+  Shield,
   ShieldCheck,
   Check,
   ArrowDownToLine,
   Download,
   SlidersHorizontal,
+  AlertTriangle,
+  Key,
+  Cloud,
 } from 'lucide-react';
 
 interface DeveloperLogsViewProps {
@@ -25,9 +29,34 @@ type LevelFilter = 'ALL' | 'E' | 'W' | 'I' | 'D';
 const LEVEL_BADGE: Record<string, string> = {
   E: 'bg-rose-500/12 text-rose-600 dark:text-rose-400 border-rose-500/20',
   W: 'bg-amber-500/12 text-amber-700 dark:text-amber-400 border-amber-500/20',
-  I: 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent)]/20',
+  I: 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent)]',
   D: 'bg-[var(--bg-subtle)] text-[var(--text-muted)] border-[var(--border-subtle)]',
 };
+
+function isNetworkLogEntry(entry: DevLogEntry): boolean {
+  const tag = (entry.tag || '').toLowerCase();
+  const msg = (entry.message || '').toLowerCase();
+  if (
+    tag.includes('network') ||
+    tag.includes('proxy') ||
+    tag.includes('tor') ||
+    tag.includes('shield') ||
+    tag.includes('gateway') ||
+    tag.includes('relay')
+  ) {
+    return true;
+  }
+  return (
+    msg.includes('socks5') ||
+    msg.includes('tor ') ||
+    msg.includes('proxy') ||
+    msg.includes('kill-switch') ||
+    msg.includes('kill switch') ||
+    msg.includes('exit_ip') ||
+    msg.includes('snowflake') ||
+    msg.includes('obfs4')
+  );
+}
 
 const LIMIT_PRESETS: Array<{ value: number; label: string }> = [
   { value: 1500, label: '1.5K' },
@@ -59,6 +88,8 @@ export const DeveloperLogsView: React.FC<DeveloperLogsViewProps> = () => {
   const [showConfig, setShowConfig] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
   const [levelFilter, setLevelFilter] = useState<LevelFilter>('ALL');
+  const [networkOnly, setNetworkOnly] = useState(false);
+  const [problemsOnly, setProblemsOnly] = useState(false);
   const [query, setQuery] = useState('');
   const [livePoll, setLivePoll] = useState(true);
   const [autoScroll, setAutoScroll] = useState(true);
@@ -66,16 +97,37 @@ export const DeveloperLogsView: React.FC<DeveloperLogsViewProps> = () => {
   const [copiedId, setCopiedId] = useState<number | 'all' | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [diagStatus, setDiagStatus] = useState<{
+    hasSession: boolean;
+    gatewayActive: boolean;
+    shieldMode: string;
+    shieldBlocked: boolean;
+    shieldIp: string | null;
+  } | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const fetchLogs = async (manual = false) => {
     if (manual) setRefreshing(true);
     try {
-      const res = await api.getDevLogsFull({ limit: 5000 });
+      const [res, settingsRes, gwRes, netRes] = await Promise.all([
+        api.getDevLogsFull({ limit: 5000 }),
+        api.getSettings().catch(() => null),
+        api.getGatewayStatus().catch(() => null),
+        api.getNetworkStatus().catch(() => null),
+      ]);
       setLogs(res.logs);
       setTotalCount(res.total);
       setTags(res.tags);
       setLogConfig(res.config);
+      if (settingsRes || gwRes || netRes) {
+        setDiagStatus({
+          hasSession: Boolean(settingsRes?.has_session_cookie),
+          gatewayActive: Boolean(gwRes?.is_operational),
+          shieldMode: netRes?.config?.mode || 'direct',
+          shieldBlocked: Boolean(netRes?.kill_switch_blocking),
+          shieldIp: netRes?.exit_ip || null,
+        });
+      }
       setErrorMsg(null);
     } catch (e: any) {
       setErrorMsg(e?.message || t.toast_check_failed);
@@ -111,7 +163,10 @@ export const DeveloperLogsView: React.FC<DeveloperLogsViewProps> = () => {
     const q = query.trim().toLowerCase();
     const profNeedle = selectedProfile === 'ALL' ? '' : `@${selectedProfile}`;
     return logs.filter((entry) => {
-      const levelOk = levelFilter === 'ALL' || entry.level === levelFilter;
+      const levelOk = problemsOnly
+        ? entry.level === 'E' || entry.level === 'W'
+        : levelFilter === 'ALL' || entry.level === levelFilter;
+      const netOk = !networkOnly || isNetworkLogEntry(entry);
       const tagOk = selectedTag === 'ALL' || entry.tag === selectedTag;
       const msgLower = entry.message.toLowerCase();
       const profOk = !profNeedle || msgLower.includes(profNeedle);
@@ -119,12 +174,13 @@ export const DeveloperLogsView: React.FC<DeveloperLogsViewProps> = () => {
         !q ||
         entry.tag.toLowerCase().includes(q) ||
         msgLower.includes(q);
-      return levelOk && tagOk && profOk && qOk;
+      return levelOk && netOk && tagOk && profOk && qOk;
     });
-  }, [logs, levelFilter, selectedTag, selectedProfile, query]);
+  }, [logs, levelFilter, problemsOnly, networkOnly, selectedTag, selectedProfile, query]);
 
   const errCount = useMemo(() => logs.filter((l) => l.level === 'E').length, [logs]);
   const warnCount = useMemo(() => logs.filter((l) => l.level === 'W').length, [logs]);
+  const netCount = useMemo(() => logs.filter(isNetworkLogEntry).length, [logs]);
 
   useEffect(() => {
     if (autoScroll && scrollRef.current) {
@@ -173,9 +229,11 @@ export const DeveloperLogsView: React.FC<DeveloperLogsViewProps> = () => {
   };
 
   const exportParams = {
-    level: levelFilter,
+    level: problemsOnly ? undefined : levelFilter,
     tag: selectedTag === 'ALL' ? undefined : selectedTag,
     search: query.trim() || (selectedProfile !== 'ALL' ? `@${selectedProfile}` : undefined),
+    category: networkOnly ? 'network' : undefined,
+    problems: problemsOnly || undefined,
   };
 
   const limitDisplay = logConfig.max_entries <= 0 ? '∞' : logConfig.max_entries.toLocaleString();
@@ -228,7 +286,7 @@ export const DeveloperLogsView: React.FC<DeveloperLogsViewProps> = () => {
             onClick={() => setShowConfig((v) => !v)}
             className={`h-8 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
               showConfig
-                ? 'bg-[var(--accent-soft)] border-[var(--accent)]/30 text-[var(--accent)]'
+                ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
                 : 'bg-[var(--bg-surface)] border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
             title={isAz ? 'Log buferi və səviyyə' : 'Log buffer & level config'}
@@ -242,7 +300,7 @@ export const DeveloperLogsView: React.FC<DeveloperLogsViewProps> = () => {
             onClick={() => setAutoScroll((v) => !v)}
             className={`w-8 h-8 rounded-lg border flex items-center justify-center transition-colors ${
               autoScroll
-                ? 'bg-[var(--accent-soft)] border-[var(--accent)]/30 text-[var(--accent)]'
+                ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
                 : 'bg-[var(--bg-surface)] border-[var(--border-strong)] text-[var(--text-muted)]'
             }`}
             title="Auto-scroll"
@@ -355,6 +413,75 @@ export const DeveloperLogsView: React.FC<DeveloperLogsViewProps> = () => {
         </div>
       )}
 
+      {/* Live Diagnostic Health Strip */}
+      {diagStatus && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)] min-w-0">
+              <Key size={14} className="text-[var(--text-muted)] shrink-0" />
+              <span className="truncate">{isAz ? 'Instagram Sessiyası' : 'Instagram Session'}</span>
+            </div>
+            <span
+              className={`text-[11px] font-medium px-2 py-0.5 rounded-md shrink-0 ${
+                diagStatus.hasSession
+                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
+                  : 'bg-amber-500/12 text-amber-700 dark:text-amber-400'
+              }`}
+            >
+              {diagStatus.hasSession
+                ? isAz
+                  ? 'Bağlı'
+                  : 'Linked'
+                : isAz
+                ? 'Sessiyasız'
+                : 'No session'}
+            </span>
+          </div>
+
+          <div className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)] min-w-0">
+              <Cloud size={14} className="text-[var(--text-muted)] shrink-0" />
+              <span className="truncate">{isAz ? 'Bulud API' : 'Cloud API'}</span>
+            </div>
+            <span
+              className={`text-[11px] font-medium px-2 py-0.5 rounded-md shrink-0 ${
+                diagStatus.gatewayActive
+                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
+                  : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
+              }`}
+            >
+              {diagStatus.gatewayActive
+                ? isAz
+                  ? 'Aktiv'
+                  : 'Active'
+                : isAz
+                ? 'Sönülü'
+                : 'Off'}
+            </span>
+          </div>
+
+          <div className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)] min-w-0">
+              <Shield size={14} className="text-[var(--text-muted)] shrink-0" />
+              <span className="truncate">{isAz ? 'Şəbəkə Qalxanı' : 'Network Shield'}</span>
+            </div>
+            <span
+              className={`text-[11px] font-mono font-medium px-2 py-0.5 rounded-md shrink-0 truncate max-w-[140px] ${
+                diagStatus.shieldBlocked
+                  ? 'bg-rose-500/12 text-rose-600 dark:text-rose-400'
+                  : diagStatus.shieldMode !== 'direct'
+                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
+                  : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
+              }`}
+            >
+              {diagStatus.shieldBlocked
+                ? 'BLOCKED'
+                : `${diagStatus.shieldMode.toUpperCase()}${diagStatus.shieldIp ? ` · ${diagStatus.shieldIp}` : ''}`}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Search & Level Filter */}
       <div className="flex flex-col md:flex-row gap-2.5 md:items-center">
         <div className="relative flex-1">
@@ -374,7 +501,10 @@ export const DeveloperLogsView: React.FC<DeveloperLogsViewProps> = () => {
 
         <SegmentedControl<LevelFilter>
           value={levelFilter}
-          onChange={setLevelFilter}
+          onChange={(v) => {
+            setProblemsOnly(false);
+            setLevelFilter(v);
+          }}
           className="md:w-[380px]"
           options={[
             { value: 'ALL', label: t.logs_level_all },
@@ -384,6 +514,37 @@ export const DeveloperLogsView: React.FC<DeveloperLogsViewProps> = () => {
             { value: 'D', label: t.logs_level_debug },
           ]}
         />
+      </div>
+
+      {/* Category & Quick Filter Bar (Network / Proxy + W+E Problems) */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setNetworkOnly((v) => !v)}
+          className={`h-7 px-2.5 rounded-lg text-[11px] font-medium border inline-flex items-center gap-1.5 transition-colors ${
+            networkOnly
+              ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
+              : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <Shield size={12} strokeWidth={1.7} />
+          <span>{isAz ? 'Şəbəkə / Proxy' : language === 'ru' ? 'Сеть / Прокси' : language === 'tr' ? 'Ağ / Proxy' : 'Network / Proxy'}</span>
+          <span className="font-mono text-[10px] opacity-80">({netCount})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setProblemsOnly((v) => !v)}
+          className={`h-7 px-2.5 rounded-lg text-[11px] font-medium border inline-flex items-center gap-1.5 transition-colors ${
+            problemsOnly
+              ? 'bg-rose-500/12 border-rose-500/30 text-rose-600 dark:text-rose-400'
+              : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <AlertTriangle size={12} strokeWidth={1.7} />
+          <span>W+E</span>
+          <span className="font-mono text-[10px] opacity-80">({errCount + warnCount})</span>
+        </button>
       </div>
 
       {/* Tag & @Profile Filter Strips */}
@@ -396,7 +557,7 @@ export const DeveloperLogsView: React.FC<DeveloperLogsViewProps> = () => {
                 onClick={() => setSelectedTag('ALL')}
                 className={`h-7 px-2.5 rounded-lg text-[11px] font-medium border shrink-0 transition-colors ${
                   selectedTag === 'ALL'
-                    ? 'bg-[var(--accent-soft)] border-[var(--accent)]/30 text-[var(--accent)]'
+                    ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
                     : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
@@ -409,7 +570,7 @@ export const DeveloperLogsView: React.FC<DeveloperLogsViewProps> = () => {
                   onClick={() => setSelectedTag(tag)}
                   className={`h-7 px-2.5 rounded-lg text-[11px] font-mono border shrink-0 transition-colors ${
                     selectedTag === tag
-                      ? 'bg-[var(--accent-soft)] border-[var(--accent)]/30 text-[var(--accent)]'
+                      ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
                       : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                   }`}
                 >
@@ -426,7 +587,7 @@ export const DeveloperLogsView: React.FC<DeveloperLogsViewProps> = () => {
                 onClick={() => setSelectedProfile('ALL')}
                 className={`h-7 px-2.5 rounded-lg text-[11px] font-medium border shrink-0 transition-colors ${
                   selectedProfile === 'ALL'
-                    ? 'bg-[var(--accent-soft)] border-[var(--accent)]/30 text-[var(--accent)]'
+                    ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
                     : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
@@ -439,7 +600,7 @@ export const DeveloperLogsView: React.FC<DeveloperLogsViewProps> = () => {
                   onClick={() => setSelectedProfile(handle === selectedProfile ? 'ALL' : handle)}
                   className={`h-7 px-2.5 rounded-lg text-[11px] font-mono border shrink-0 transition-colors ${
                     selectedProfile === handle
-                      ? 'bg-[var(--accent-soft)] border-[var(--accent)]/30 text-[var(--accent)]'
+                      ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
                       : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                   }`}
                 >
@@ -482,7 +643,7 @@ export const DeveloperLogsView: React.FC<DeveloperLogsViewProps> = () => {
                   className={`px-3.5 py-2 flex items-start gap-2.5 cursor-pointer transition-colors ${
                     isCopied
                       ? 'bg-emerald-500/10'
-                      : 'hover:bg-[var(--bg-subtle)]/70'
+                      : 'hover:bg-[var(--bg-subtle)]'
                   }`}
                 >
                   <span className="text-[11px] text-[var(--text-muted)] tabular-nums shrink-0 pt-0.5">

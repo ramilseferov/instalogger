@@ -125,7 +125,7 @@ pub fn render_modal(
                 ]),
                 Line::from(""),
                 Line::from(Span::styled(
-                    "[Enter] Save   [Esc] Cancel",
+                    tr(lang, Key::ModalSaveCancel),
                     palette.style_muted(),
                 )),
             ];
@@ -203,7 +203,10 @@ pub fn render_modal(
                 lines.push(Line::from(Span::styled(format!(" {}", label), style)));
             }
             if palette_matches.is_empty() {
-                lines.push(Line::from(Span::styled(" No matching action", palette.style_muted())));
+                lines.push(Line::from(Span::styled(
+                    format!(" {}", tr(lang, Key::CmdPaletteEmpty)),
+                    palette.style_muted(),
+                )));
             }
             let p = Paragraph::new(lines).block(
                 Block::default()
@@ -252,7 +255,7 @@ pub fn render_modal(
             );
             f.render_widget(
                 Paragraph::new(Span::styled(
-                    "[↑/↓ / j/k] Scroll   [Enter / Esc] Close",
+                    tr(lang, Key::ModalScrollClose),
                     palette.style_muted(),
                 )),
                 v[1],
@@ -269,7 +272,7 @@ pub fn render_modal(
                 .borders(Borders::ALL)
                 .border_style(palette.style_border(true))
                 .style(Style::default().bg(palette.bg_surface))
-                .title(" Select Post for Comments ");
+                .title(format!(" {} ", tr(lang, Key::ModalSelectPost)));
             let inner = outer.inner(rect);
             f.render_widget(outer, rect);
 
@@ -301,28 +304,73 @@ pub fn render_modal(
             );
             f.render_widget(
                 Paragraph::new(Span::styled(
-                    "[↑/↓] Move   [Enter] Select Post   [Esc] Cancel",
+                    tr(lang, Key::ModalSelectPostHint),
                     palette.style_muted(),
                 )),
                 v[1],
             );
         }
         Modal::Help => {
-            let rect = centered_rect(78, 17, area);
+            let rect = centered_rect(78, 18, area);
             f.render_widget(Clear, rect);
-            let shortcuts = [
-                ("1 - 9 / Tab", "Switch workspaces (Profiles, Downloads, Alerts, ...)"),
-                ("j / k / ↑ / ↓", "Move selection · g/G top/bottom · Enter open/edit"),
-                ("Ctrl+K  or  :", "Open Quick Jump Command Palette"),
-                ("/", "Filter / search current list"),
-                ("i", "Toggle right contextual inspector (Wide terminals)"),
-                ("L", "Lock dashboard immediately (when PIN is active)"),
-                ("R", "Refresh current view from background service"),
-                ("Downloads", "[p] Pause/Resume · [P] All · [r] Retry · [x] Cancel · [c] Clear"),
-                ("Profiles", "[a] Add · [c] Check · [s] Sync · [p] Pause · [t] Turbo · [d] Remove"),
-                ("Gateway", "[a] Add Key · [Space] Pause · [t] Test · [m] Mode · [d] Remove"),
-                ("q  /  Esc", "Close dialog / Back / Quit"),
-            ];
+            let shortcuts: [(&str, &str); 12] = match lang {
+                Lang::Az => [
+                    ("1 - 0 / Tab", "Bölmələr arası keçid (Profillər, Endirmələr, Qalxan, ...)"),
+                    ("j / k / ↑ / ↓", "Siyahıda hərəkət · g/G baş/son · Enter aç/düzəliş"),
+                    ("Ctrl+K / :", "Sürətli Keçid (Command Palette)"),
+                    ("/", "Cari siyahıda axtarış və filtr"),
+                    ("i", "Sağ İnspektor panelini aç/gizlət"),
+                    ("L", "Paneli dərhal PIN ilə kilidlə"),
+                    ("R", "Cari ekranı arxa plan xidmətindən yenilə"),
+                    ("Profillər", "[a] Əlavə · [c] Yoxla · [s] Sinxr · [p] Pauza · [t] Turbo · [d] Sil"),
+                    ("Endirmələr", "[p] Pauza · [P] Hamısı · [r] Yenidən · [x] Ləğv · [c] Bitəni Sil"),
+                    ("Şəbəkə Qalxanı", "[m] Rejim · [r] Yeni IP · [t] Test · [x] Tor · [T] Hamısını Test"),
+                    ("Canlı Loglar", "[n] Şəbəkə/Proxy · [w] W+E · [l] Səviyyə · [f] İzlə · [e] İxrac"),
+                    ("q  /  Esc", "Dialoqu bağla / Geri / Çıxış"),
+                ],
+                Lang::Ru => [
+                    ("1 - 0 / Tab", "Переключение разделов (Профили, Загрузки, Щит, ...)"),
+                    ("j / k / ↑ / ↓", "Навигация · g/G начало/конец · Enter открыть"),
+                    ("Ctrl+K / :", "Быстрый переход (Command Palette)"),
+                    ("/", "Поиск и фильтр по списку"),
+                    ("i", "Показать / скрыть правый инспектор"),
+                    ("L", "Заблокировать панель по PIN"),
+                    ("R", "Обновить данные текущей вкладки"),
+                    ("Профили", "[a] Доб. · [c] Пров. · [s] Синхр · [p] Пауза · [t] Турбо · [d] Удал."),
+                    ("Загрузки", "[p] Пауза · [P] Все · [r] Повтор · [x] Отмена · [c] Очистить"),
+                    ("Сетевой Щит", "[m] Режим · [r] Новый IP · [t] Тест · [x] Tor · [T] Тест всех"),
+                    ("Живые логи", "[n] Сеть/Прокси · [w] W+E · [l] Уровень · [f] Следить · [e] Экспорт"),
+                    ("q  /  Esc", "Закрыть окно / Назад / Выход"),
+                ],
+                Lang::Tr => [
+                    ("1 - 0 / Tab", "Ekranlar arası geçiş (Profiller, İndirmeler, Kalkan, ...)"),
+                    ("j / k / ↑ / ↓", "Seçimi hareket ettir · g/G baş/son · Enter aç/düzenle"),
+                    ("Ctrl+K / :", "Hızlı Geçiş Komut Paleti"),
+                    ("/", "Mevcut listede ara / filtrele"),
+                    ("i", "Sağ denetçi panelini aç/kapat"),
+                    ("L", "Paneli PIN ile hemen kilitle"),
+                    ("R", "Mevcut ekranı yenile"),
+                    ("Profiller", "[a] Ekle · [c] Kontrol · [s] Eşitle · [p] Duraklat · [t] Turbo · [d] Sil"),
+                    ("İndirmeler", "[p] Duraklat · [P] Tümü · [r] Tekrar · [x] İptal · [c] Temizle"),
+                    ("Ağ Kalkanı", "[m] Mod · [r] Yeni IP · [t] Test · [x] Tor · [T] Tümünü Test"),
+                    ("Canlı Loglar", "[n] Ağ/Proxy · [w] W+E · [l] Seviye · [f] Takip · [e] Dışa Aktar"),
+                    ("q  /  Esc", "Pencereyi kapat / Geri / Çıkış"),
+                ],
+                Lang::En => [
+                    ("1 - 0 / Tab", "Switch workspaces (Profiles, Downloads, Shield, ...)"),
+                    ("j / k / ↑ / ↓", "Move selection · g/G top/bottom · Enter open/edit"),
+                    ("Ctrl+K / :", "Open Quick Jump Command Palette"),
+                    ("/", "Filter / search current list"),
+                    ("i", "Toggle right contextual inspector (Wide terminals)"),
+                    ("L", "Lock dashboard immediately (when PIN is active)"),
+                    ("R", "Refresh current view from background service"),
+                    ("Profiles", "[a] Add · [c] Check · [s] Sync · [p] Pause · [t] Turbo · [d] Remove"),
+                    ("Downloads", "[p] Pause/Resume · [P] All · [r] Retry · [x] Cancel · [c] Clear"),
+                    ("Shield", "[m] Mode · [r] New IP · [t] Test · [x] Tor · [T] Test All Proxies"),
+                    ("Live Logs", "[n] Net/Proxy · [w] W+E · [l] Level · [f] Follow · [e] Export"),
+                    ("q  /  Esc", "Close dialog / Back / Quit"),
+                ],
+            };
             let mut lines = Vec::new();
             for (k, desc) in shortcuts {
                 lines.push(Line::from(vec![

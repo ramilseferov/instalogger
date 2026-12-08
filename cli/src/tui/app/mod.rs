@@ -103,16 +103,16 @@ impl ProfileTab {
         Self::Policies,
     ];
 
-    pub fn title(self) -> &'static str {
+    pub fn title(self, lang: Lang) -> &'static str {
         match self {
-            Self::Overview => "Overview",
-            Self::Media => "Media",
-            Self::Avatars => "Avatars",
-            Self::Followers => "Followers",
-            Self::Comments => "Comments",
-            Self::Reposts => "Reposts",
-            Self::Timeline => "Timeline",
-            Self::Policies => "Policies",
+            Self::Overview => tr(lang, Key::TabOverview),
+            Self::Media => tr(lang, Key::TabMedia),
+            Self::Avatars => tr(lang, Key::TabAvatars),
+            Self::Followers => tr(lang, Key::TabFollowers),
+            Self::Comments => tr(lang, Key::TabComments),
+            Self::Reposts => tr(lang, Key::TabReposts),
+            Self::Timeline => tr(lang, Key::TabTimeline),
+            Self::Policies => tr(lang, Key::TabPolicies),
         }
     }
 
@@ -150,14 +150,14 @@ impl DownloadFilter {
         Self::ALL[(idx + 1) % Self::ALL.len()]
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self, lang: Lang) -> &'static str {
         match self {
-            Self::All => "All",
-            Self::Active => "Active",
-            Self::Queued => "Queued",
-            Self::Paused => "Paused",
-            Self::Completed => "Done",
-            Self::Failed => "Failed",
+            Self::All => tr(lang, Key::All),
+            Self::Active => tr(lang, Key::Active),
+            Self::Queued => tr(lang, Key::Queued),
+            Self::Paused => tr(lang, Key::Paused),
+            Self::Completed => tr(lang, Key::Completed),
+            Self::Failed => tr(lang, Key::Failed),
         }
     }
 
@@ -225,6 +225,13 @@ pub enum InputAction {
     EditTelegramToken,
     SyncCommentShortcode(String),
     AddShieldProxy,
+    EditExternalTor,
+    EditTorBridges,
+    EditMaxPostsLimit,
+    EditCommentMaxPerPost,
+    EditLogMaxEntries,
+    EditPoolDigest,
+    EditPoolCooldown,
     SearchMedia,
     SearchFollowers,
     SearchComments,
@@ -422,6 +429,8 @@ pub struct App {
     pub logs: Vec<DevLogEntry>,
     pub logs_selected: usize,
     pub logs_level: Option<String>,
+    pub logs_network_only: bool,
+    pub logs_problems_only: bool,
     pub logs_follow: bool,
     pub logs_search: String,
 
@@ -525,6 +534,8 @@ impl App {
             logs: Vec::new(),
             logs_selected: 0,
             logs_level: None,
+            logs_network_only: false,
+            logs_problems_only: false,
             logs_follow: true,
             logs_search: String::new(),
             system_tab: SystemTab::Settings,
@@ -964,6 +975,32 @@ impl App {
             .iter()
             .filter(|n| !self.notif_unread_only || !n.is_read)
             .collect()
+    }
+
+    pub fn is_network_log(entry: &DevLogEntry) -> bool {
+        let tag_l = entry.tag.to_ascii_lowercase();
+        if matches!(
+            tag_l.as_str(),
+            "networkshield"
+                | "tor"
+                | "proxy"
+                | "nettransport"
+                | "relaygateway"
+                | "relaygatewaypy"
+                | "socks"
+                | "network"
+        ) {
+            return true;
+        }
+        let msg_l = entry.message.to_ascii_lowercase();
+        msg_l.contains("tor ")
+            || msg_l.contains("socks5")
+            || msg_l.contains("proxy")
+            || msg_l.contains("kill-switch")
+            || msg_l.contains("snowflake")
+            || msg_l.contains("obfs4")
+            || msg_l.contains("newnym")
+            || msg_l.contains("shield")
     }
 
     pub fn build_palette_matches(&self, query: &str) -> Vec<PaletteEntry> {

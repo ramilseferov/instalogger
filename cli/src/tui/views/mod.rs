@@ -93,7 +93,7 @@ fn render_offline_screen(f: &mut Frame, area: Rect, app: &App) {
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         if app.starting_daemon {
-            "Starting background service..."
+            tr(app.lang, Key::OfflineStarting)
         } else {
             tr(app.lang, Key::OfflineSubtitle)
         },
@@ -172,7 +172,7 @@ fn render_lock_screen(f: &mut Frame, area: Rect, app: &App) {
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "[0-9] Enter PIN   [Enter] Unlock   [q] Quit",
+        tr(app.lang, Key::LockFooterHint),
         app.palette.style_muted(),
     )));
 
@@ -240,7 +240,7 @@ pub(super) fn scope_pill(p: &crate::theme::Palette, label: &str, enabled: bool) 
 }
 
 
-pub(super) fn on_off(b: bool) -> &'static str {
-    if b { "Enabled" } else { "Disabled" }
+pub(super) fn on_off(lang: crate::config::Lang, b: bool) -> &'static str {
+    crate::i18n::t_on_off(lang, b)
 }
 

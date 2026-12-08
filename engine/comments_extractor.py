@@ -1371,15 +1371,52 @@ def extract_comments_with_meta(
         source = "public_json"
         return {"comments": records, "source": source, "diagnostics": diagnostics, "error_message": None}
 
-    # Tier 4B: Public Embed Captioned (/p/<code>/embed/captioned/)
+    # Tier 4B: Public Embed Captioned (/p/<code>/embed/captioned/) with curl HTTP/2 fallback
+    def _curl_fetch_comment_html(target_url: str) -> Optional[str]:
+        import shutil as _shutil
+        import subprocess as _subprocess
+        if not _shutil.which("curl"):
+            return None
+        try:
+            try:
+                from net_transport import get_cli_proxy_args
+            except ImportError:
+                from engine.net_transport import get_cli_proxy_args  # type: ignore
+            px_args = get_cli_proxy_args("curl", category="instagram_api", is_authenticated=False)
+            cmd = [
+                "curl", "-sSL", "--http2", "--compressed", "--max-time", "15",
+                *px_args,
+                "-H", "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                "-H", "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "-H", "Accept-Language: en-US,en;q=0.9",
+                "-H", "Referer: https://www.instagram.com/",
+                target_url,
+            ]
+            proc = _subprocess.run(cmd, capture_output=True, text=True, timeout=18)
+            if proc.returncode == 0 and proc.stdout and len(proc.stdout) > 500:
+                return proc.stdout
+        except Exception:
+            return None
+        return None
+
     try:
-        resp = session.get(
-            f"https://www.instagram.com/p/{clean_code}/embed/captioned/",
-            headers=_guest_doc_headers(referer="https://www.instagram.com/"),
-            timeout=15,
-        )
-        if resp.status_code == 200 and resp.text:
-            html = resp.text
+        embed_url = f"https://www.instagram.com/p/{clean_code}/embed/captioned/"
+        html = None
+        http_code_4b = 0
+        try:
+            resp = session.get(
+                embed_url,
+                headers=_guest_doc_headers(referer="https://www.instagram.com/"),
+                timeout=15,
+            )
+            http_code_4b = resp.status_code
+            if resp.status_code == 200 and resp.text and "/accounts/login" not in (resp.url or ""):
+                html = resp.text
+        except Exception as exc:
+            emit_engine_log("D", "CommentsPy", f"{clean_code} T4B requests err: {exc}")
+        if not html:
+            html = _curl_fetch_comment_html(embed_url)
+        if html:
             for m in re.finditer(r'window\.__additionalDataLoaded\([^,]+,\s*(\{.*?\})\s*\);', html, re.S):
                 try:
                     _walk_and_collect_comments(
@@ -1410,7 +1447,7 @@ def extract_comments_with_meta(
                         pass
             diagnostics.append(f"T4B_embed:{'ok(' + str(len(records)) + ')' if records else '200_empty'}")
         else:
-            diagnostics.append(f"T4B_embed:http_{resp.status_code}")
+            diagnostics.append(f"T4B_embed:http_{http_code_4b}")
     except Exception as exc:
         diagnostics.append(f"T4B_embed:err_{type(exc).__name__}")
 
@@ -1418,18 +1455,30 @@ def extract_comments_with_meta(
         source = "embed_captioned"
         return {"comments": records, "source": source, "diagnostics": diagnostics, "error_message": None}
 
-    # Tier 5: Desktop SSR HTML (/p/<code>/) Relay JSON scripts + opportunistic Polaris retry
+    # Tier 5: Desktop SSR HTML (/p/<code>/) Relay JSON scripts + curl fallback + opportunistic Polaris retry
     try:
-        resp = session.get(
-            f"https://www.instagram.com/p/{clean_code}/",
-            headers=_guest_doc_headers(referer="https://www.instagram.com/"),
-            timeout=15,
-        )
-        if "/accounts/login" in (resp.url or ""):
-            diagnostics.append("T5_ssr:login_redirect")
-            emit_engine_log("W", "CommentsPy", f"{clean_code} T5_ssr redirected to /accounts/login")
-        elif resp.status_code == 200 and resp.text:
-            html = resp.text
+        ssr_url = f"https://www.instagram.com/p/{clean_code}/"
+        html = None
+        http_code_5 = 0
+        saw_login_redir = False
+        try:
+            resp = session.get(
+                ssr_url,
+                headers=_guest_doc_headers(referer="https://www.instagram.com/"),
+                timeout=15,
+            )
+            http_code_5 = resp.status_code
+            if "/accounts/login" in (resp.url or ""):
+                saw_login_redir = True
+            elif resp.status_code == 200 and resp.text:
+                html = resp.text
+        except Exception as exc:
+            emit_engine_log("D", "CommentsPy", f"{clean_code} T5 requests err: {exc}")
+        if not html:
+            curl_ssr = _curl_fetch_comment_html(ssr_url)
+            if curl_ssr and "accounts/login" not in curl_ssr[:1500]:
+                html = curl_ssr
+        if html:
             fresh_lsd = _extract_lsd_from_html(html)
             fresh_docs = _extract_polaris_doc_ids_from_html(html)
             for script_body in re.findall(r'<script[^>]*type="application/json"[^>]*>(.*?)</script>', html, re.S):
@@ -1475,8 +1524,11 @@ def extract_comments_with_meta(
                     saw_rate_limit = saw_rate_limit or rl_retry
                     if ok_retry:
                         source = "graphql_post"
+        elif saw_login_redir:
+            diagnostics.append("T5_ssr:login_redirect")
+            emit_engine_log("W", "CommentsPy", f"{clean_code} T5_ssr redirected to /accounts/login")
         else:
-            diagnostics.append(f"T5_ssr:http_{resp.status_code}")
+            diagnostics.append(f"T5_ssr:http_{http_code_5}")
     except Exception as exc:
         diagnostics.append(f"T5_ssr:err_{type(exc).__name__}")
 
