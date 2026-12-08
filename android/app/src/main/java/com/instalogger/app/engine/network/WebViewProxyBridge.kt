@@ -16,16 +16,23 @@ import java.util.concurrent.Executor
  */
 object WebViewProxyBridge {
     private const val TAG = "WebViewProxyBridge"
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val mainExecutor = Executor { runnable -> mainHandler.post(runnable) }
+    private val mainHandler: Handler? by lazy {
+        runCatching { Looper.getMainLooper()?.let { Handler(it) } }.getOrNull()
+    }
 
     @Volatile
     private var lastAppliedSignature: String = "DIRECT"
 
     fun applyRoute(route: EffectiveRoute, scopeEnabled: Boolean) {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+        val supported = runCatching {
+            WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
+        }.getOrDefault(false)
+        if (!supported) {
             return
         }
+
+        val handler = mainHandler ?: return
+        val mainExecutor = Executor { runnable -> handler.post(runnable) }
 
         val signature = when {
             !scopeEnabled -> "DIRECT"
@@ -40,13 +47,13 @@ object WebViewProxyBridge {
         }
 
         if (signature == lastAppliedSignature) return
-        lastAppliedSignature = signature
 
-        mainHandler.post {
+        handler.post {
             try {
                 val controller = ProxyController.getInstance()
                 if (signature == "DIRECT") {
                     controller.clearProxyOverride(mainExecutor) {
+                        lastAppliedSignature = "DIRECT"
                         AppLogger.d(TAG, "WebView proxy cleared (DIRECT)")
                     }
                     return@post
@@ -59,17 +66,22 @@ object WebViewProxyBridge {
                     signature.lowercase()
                 }
 
-                val config = ProxyConfig.Builder()
+                val builder = ProxyConfig.Builder()
                     .addProxyRule(proxyRule)
                     .addBypassRule("127.0.0.1")
                     .addBypassRule("localhost")
                     .addBypassRule("::1")
                     .addBypassRule("10.*")
                     .addBypassRule("192.168.*")
+                    .addBypassRule("169.254.*")
                     .addBypassRule("<local>")
-                    .build()
 
-                controller.setProxyOverride(config, mainExecutor) {
+                for (octet in 16..31) {
+                    builder.addBypassRule("172.$octet.*")
+                }
+
+                controller.setProxyOverride(builder.build(), mainExecutor) {
+                    lastAppliedSignature = signature
                     AppLogger.d(TAG, "WebView proxy applied: $signature")
                 }
             } catch (e: Throwable) {

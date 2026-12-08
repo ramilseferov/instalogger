@@ -125,9 +125,8 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
         val coilClient = NetworkTransportFactory.buildOrFallback(
             category = TrafficCategory.MEDIA_DOWNLOAD,
             connectTimeoutSeconds = 15,
-            readTimeoutSeconds = 20
-        )
-            .addInterceptor { chain ->
+            readTimeoutSeconds = 20,
+            requestInterceptor = okhttp3.Interceptor { chain ->
                 val req = chain.request()
                 val host = req.url.host.lowercase()
                 val builder = req.newBuilder()
@@ -144,7 +143,7 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
                 }
                 chain.proceed(builder.build())
             }
-            .build()
+        ).build()
 
         return ImageLoader.Builder(this)
             .okHttpClient(coilClient)

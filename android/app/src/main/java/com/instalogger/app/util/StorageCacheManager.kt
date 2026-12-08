@@ -391,10 +391,8 @@ object StorageCacheManager {
                     deleteDirectoryContents(File(userDir, "posts"), preserveNoMedia = true)
                 }
             }
-            runCatching {
-                writableDb.execSQL("DELETE FROM media_assets")
-                writableDb.execSQL("UPDATE posts SET localPath = NULL, localThumbPath = NULL, downloadStatus = 'pending'")
-            }
+            runCatching { writableDb.execSQL("DELETE FROM media_assets") }
+            runCatching { writableDb.execSQL("DELETE FROM posts") }
         }
 
         // 6. Protected: Stories & Highlights Vault Media
@@ -405,10 +403,8 @@ object StorageCacheManager {
                     deleteDirectoryContents(File(userDir, "stories"), preserveNoMedia = true)
                 }
             }
-            runCatching {
-                writableDb.execSQL("DELETE FROM highlight_media")
-                writableDb.execSQL("UPDATE highlights SET localCoverPath = NULL")
-            }
+            runCatching { writableDb.execSQL("DELETE FROM highlight_media") }
+            runCatching { writableDb.execSQL("DELETE FROM highlights") }
         }
 
         // 7. Protected: Profile Photos & Avatar History
@@ -473,16 +469,17 @@ object StorageCacheManager {
         val app = appCtx as? com.instalogger.app.InstaLoggerApp
         app?.commentArchiveManager?.stopArchive(cleanUser)
 
+        var diskFreed = 0L
         val vaultRoot = File(appCtx.filesDir, "vault")
-        findCaseInsensitiveChild(vaultRoot, cleanUser)?.let { deleteFileOrDirectory(it) }
-        findCaseInsensitiveChild(File(appCtx.filesDir, "avatars"), cleanUser)?.let { deleteFileOrDirectory(it) }
+        findCaseInsensitiveChild(vaultRoot, cleanUser)?.let { diskFreed += deleteFileOrDirectory(it) }
+        findCaseInsensitiveChild(File(appCtx.filesDir, "avatars"), cleanUser)?.let { diskFreed += deleteFileOrDirectory(it) }
         val internalUserArchive = findCaseInsensitiveChild(File(appCtx.filesDir, "archives"), cleanUser)
-        internalUserArchive?.let { deleteFileOrDirectory(it) }
+        internalUserArchive?.let { diskFreed += deleteFileOrDirectory(it) }
         runCatching {
             val externalDir = ArchiveDirectoryManager.getArchiveDirectory(appCtx)
             val extUserArchive = findCaseInsensitiveChild(externalDir, cleanUser)
             if (extUserArchive != null && (internalUserArchive == null || extUserArchive.canonicalPath != internalUserArchive.canonicalPath)) {
-                deleteFileOrDirectory(extUserArchive)
+                diskFreed += deleteFileOrDirectory(extUserArchive)
             }
         }
 
@@ -493,25 +490,25 @@ object StorageCacheManager {
                 arrayOf(cleanUser)
             ).use { cursor ->
                 while (cursor.moveToNext()) {
-                    cursor.getString(0)?.takeIf { it.isNotBlank() }?.let { deleteFileOrDirectory(File(it)) }
-                    cursor.getString(1)?.takeIf { it.isNotBlank() }?.let { deleteFileOrDirectory(File(it)) }
+                    cursor.getString(0)?.takeIf { it.isNotBlank() }?.let { diskFreed += deleteFileOrDirectory(File(it)) }
+                    cursor.getString(1)?.takeIf { it.isNotBlank() }?.let { diskFreed += deleteFileOrDirectory(File(it)) }
                 }
             }
-            writableDb.execSQL("DELETE FROM media_assets WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
-            writableDb.execSQL(
-                "UPDATE posts SET localPath = NULL, localThumbPath = NULL, downloadStatus = 'pending' WHERE LOWER(username) = LOWER(?)",
-                arrayOf(cleanUser)
-            )
-            writableDb.execSQL("DELETE FROM highlight_media WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
-            writableDb.execSQL("UPDATE highlights SET localCoverPath = NULL WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
-            writableDb.execSQL("DELETE FROM avatar_history WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
-            writableDb.execSQL("UPDATE targets SET localAvatarPath = NULL WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
-            writableDb.execSQL("DELETE FROM post_comments WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
-            writableDb.execSQL("DELETE FROM comment_trackers WHERE LOWER(targetUsername) = LOWER(?)", arrayOf(cleanUser))
-            writableDb.execSQL("DELETE FROM target_reposts WHERE LOWER(targetUsername) = LOWER(?)", arrayOf(cleanUser))
-            writableDb.execSQL("DELETE FROM follower_history WHERE LOWER(targetUsername) = LOWER(?)", arrayOf(cleanUser))
-            writableDb.execSQL("DELETE FROM follower_audits WHERE LOWER(targetUsername) = LOWER(?)", arrayOf(cleanUser))
-            writableDb.execSQL("DELETE FROM change_logs WHERE LOWER(targetUsername) = LOWER(?)", arrayOf(cleanUser))
+        }
+        // Execute each table purge independently so one missing/empty table never aborts the rest
+        runCatching { writableDb.execSQL("DELETE FROM media_assets WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser)) }
+        runCatching { writableDb.execSQL("DELETE FROM posts WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser)) }
+        runCatching { writableDb.execSQL("DELETE FROM highlight_media WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser)) }
+        runCatching { writableDb.execSQL("DELETE FROM highlights WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser)) }
+        runCatching { writableDb.execSQL("DELETE FROM avatar_history WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser)) }
+        runCatching { writableDb.execSQL("UPDATE targets SET localAvatarPath = NULL WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser)) }
+        runCatching { writableDb.execSQL("DELETE FROM post_comments WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser)) }
+        runCatching { writableDb.execSQL("DELETE FROM comment_trackers WHERE LOWER(targetUsername) = LOWER(?)", arrayOf(cleanUser)) }
+        runCatching { writableDb.execSQL("DELETE FROM target_reposts WHERE LOWER(targetUsername) = LOWER(?)", arrayOf(cleanUser)) }
+        runCatching { writableDb.execSQL("DELETE FROM follower_history WHERE LOWER(targetUsername) = LOWER(?)", arrayOf(cleanUser)) }
+        runCatching { writableDb.execSQL("DELETE FROM follower_audits WHERE LOWER(targetUsername) = LOWER(?)", arrayOf(cleanUser)) }
+        runCatching { writableDb.execSQL("DELETE FROM change_logs WHERE LOWER(targetUsername) = LOWER(?)", arrayOf(cleanUser)) }
+        runCatching {
             writableDb.execSQL(
                 "DELETE FROM notifications WHERE LOWER(username) = LOWER(?) OR LOWER(targetId) = LOWER(?)",
                 arrayOf(cleanUser, cleanUser)
@@ -523,7 +520,7 @@ object StorageCacheManager {
         val targetAfter = afterSnapshot.targetBreakdown
             .firstOrNull { it.username.equals(cleanUser, ignoreCase = true) }
             ?.totalBytes ?: 0L
-        val freed = (targetBefore - targetAfter).coerceAtLeast(0L)
+        val freed = maxOf(diskFreed, (targetBefore - targetAfter).coerceAtLeast(0L))
 
         AppLogger.i("StorageManager", "Cleared all local media & data for @$cleanUser (${formatBytes(freed)} freed)")
         Pair(freed, afterSnapshot)
@@ -565,23 +562,16 @@ object StorageCacheManager {
                 if (userVaultDir != null) {
                     deleteDirectoryContents(File(userVaultDir, "posts"), preserveNoMedia = true)
                 }
-                runCatching {
-                    writableDb.execSQL("DELETE FROM media_assets WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
-                    writableDb.execSQL(
-                        "UPDATE posts SET localPath = NULL, localThumbPath = NULL, downloadStatus = 'pending' WHERE LOWER(username) = LOWER(?)",
-                        arrayOf(cleanUser)
-                    )
-                }
+                runCatching { writableDb.execSQL("DELETE FROM media_assets WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser)) }
+                runCatching { writableDb.execSQL("DELETE FROM posts WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser)) }
             }
             TargetSubCategory.STORIES_HIGHLIGHTS -> {
                 if (userVaultDir != null) {
                     deleteDirectoryContents(File(userVaultDir, "stories"), preserveNoMedia = true)
                     deleteDirectoryContents(File(userVaultDir, "highlights"), preserveNoMedia = true)
                 }
-                runCatching {
-                    writableDb.execSQL("DELETE FROM highlight_media WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
-                    writableDb.execSQL("UPDATE highlights SET localCoverPath = NULL WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser))
-                }
+                runCatching { writableDb.execSQL("DELETE FROM highlight_media WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser)) }
+                runCatching { writableDb.execSQL("DELETE FROM highlights WHERE LOWER(username) = LOWER(?)", arrayOf(cleanUser)) }
             }
             TargetSubCategory.AVATARS -> {
                 if (userVaultDir != null) {

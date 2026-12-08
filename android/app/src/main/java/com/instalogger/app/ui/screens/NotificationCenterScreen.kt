@@ -248,6 +248,7 @@ fun NotificationCenterScreen(
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             ReachabilityHeader(
                 title = stringResource(R.string.notifications_title),

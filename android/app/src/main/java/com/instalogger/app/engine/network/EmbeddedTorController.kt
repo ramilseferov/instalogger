@@ -78,6 +78,7 @@ class EmbeddedTorController(context: Context) {
     private var activeSocksPort: Int = 0
     private var activeControlPort: Int = 0
     private var activeCookieFile: File? = null
+    private var activeBridgeSignature: String = ""
     private var lastNewnymAtMs: Long = 0L
 
     private val torDataDir: File
@@ -130,16 +131,19 @@ class EmbeddedTorController(context: Context) {
             return@withLock
         }
 
-        // Embedded Tor already running with same bridge mode?
+        // Embedded Tor already running with identical bridge mode & custom bridge lines?
         val current = _status.value
+        val desiredBridgeSig = "${bridgeMode.key}:${customBridgeLines.joinToString("|")}"
         if (torProcess?.isAlive == true &&
             (current.state == TorLifecycleState.READY || current.state == TorLifecycleState.BOOTSTRAPPING) &&
-            current.activeBridgeMode == bridgeMode
+            current.activeBridgeMode == bridgeMode &&
+            activeBridgeSignature == desiredBridgeSig
         ) {
             return@withLock
         }
 
         stopInternal()
+        activeBridgeSignature = desiredBridgeSig
 
         val libTor = locateLibTorBinary()
         if (libTor == null) {
@@ -303,6 +307,7 @@ class EmbeddedTorController(context: Context) {
         stopPluggableTransports()
         activeSocksPort = 0
         activeControlPort = 0
+        activeBridgeSignature = ""
     }
 
     private fun locateLibTorBinary(): File? {

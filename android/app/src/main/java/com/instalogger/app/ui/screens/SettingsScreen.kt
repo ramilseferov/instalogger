@@ -238,6 +238,7 @@ fun SettingsScreen(
     val devErrCount = remember(devLogs) { devLogs.count { it.level == LogLevel.ERROR } }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             ReachabilityHeader(
                 title = stringResource(R.string.settings_title),
@@ -579,6 +580,7 @@ fun SettingsScreen(
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     app.settingsManager.setSessionWebViewAutoPreview(enabled)
                                 },
+                                colors = appSwitchColors(),
                                 modifier = Modifier.testTag("settings_session_webview_preview_switch")
                             )
                         }

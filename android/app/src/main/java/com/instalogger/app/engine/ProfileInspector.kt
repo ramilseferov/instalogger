@@ -501,7 +501,7 @@ class ProfileInspector(
             existing != null &&
             existing.biography != snapshot.biography &&
             (snapshot.biography.isNotBlank() || (existing.biography.isNotBlank() && hasTrustworthyProfileMetrics))
-        if (bioChanged && existing != null) {
+        if (bioChanged) {
             val latestLog = changeLogDao.getLatestLogForEvent(cleanUser, "bio_change")
             if (latestLog?.newValue != snapshot.biography) {
                 val title = LanguageManager.getString(context, R.string.notif_bio_changed_title, cleanUser)
@@ -1632,80 +1632,16 @@ class ProfileInspector(
         }
     }
 
-    private fun extractAvatarAssetKey(url: String?): String {
-        if (url.isNullOrBlank()) return ""
-        return try {
-            java.net.URI(url).path?.trim().orEmpty()
-        } catch (_: Exception) {
-            url.substringBefore("?")
-        }
-    }
+    private fun extractAvatarAssetKey(url: String?): String = AvatarHashUtils.extractAvatarAssetKey(url)
 
-    private fun readPlaintextBytes(file: File): ByteArray? {
-        if (!file.exists() || file.length() == 0L) return null
-        return try {
-            val vault = VaultStorageManager.getInstance(context)
-            if (vault.isVaultFile(file)) {
-                vault.readEncryptedFile(file)
-            } else {
-                file.readBytes()
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
+    private fun computeFileSha256(file: File): String? = AvatarHashUtils.computeFileSha256(context, file)
 
-    private fun computeFileSha256(file: File): String? {
-        val bytes = readPlaintextBytes(file) ?: return null
-        return try {
-            val md = MessageDigest.getInstance("SHA-256")
-            md.digest(bytes).joinToString("") { "%02x".format(it) }
-        } catch (_: Exception) {
-            null
-        }
-    }
+    private fun computePerceptualDHash(file: File): Long? = AvatarHashUtils.computePerceptualDHash(context, file)
 
-    // Computes a 64-bit perceptual difference hash (dHash) over a 9x8 grayscale thumbnail.
-    private fun computePerceptualDHash(file: File): Long? {
-        val bytes = readPlaintextBytes(file) ?: return null
-        return try {
-            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-            val scaled = Bitmap.createScaledBitmap(decoded, 9, 8, true)
-            if (scaled !== decoded) decoded.recycle()
-            var hash = 0L
-            var bit = 0
-            for (y in 0 until 8) {
-                for (x in 0 until 8) {
-                    val left = luminance(scaled.getPixel(x, y))
-                    val right = luminance(scaled.getPixel(x + 1, y))
-                    if (left > right) {
-                        hash = hash or (1L shl bit)
-                    }
-                    bit++
-                }
-            }
-            scaled.recycle()
-            hash
-        } catch (_: Exception) {
-            null
-        }
-    }
+    private fun hammingDistance(a: Long, b: Long): Int = AvatarHashUtils.hammingDistance(a, b)
 
-    private fun luminance(pixel: Int): Int {
-        val r = (pixel shr 16) and 0xFF
-        val g = (pixel shr 8) and 0xFF
-        val b = pixel and 0xFF
-        return (299 * r + 587 * g + 114 * b) / 1000
-    }
-
-    private fun hammingDistance(a: Long, b: Long): Int {
-        return java.lang.Long.bitCount(a xor b)
-    }
-
-    private fun isVisuallyDuplicateAvatar(candidateDHash: Long, existingFile: File): Boolean {
-        val existingDHash = computePerceptualDHash(existingFile) ?: return false
-        return hammingDistance(candidateDHash, existingDHash) <= AVATAR_DHASH_THRESHOLD
-    }
+    private fun isVisuallyDuplicateAvatar(candidateDHash: Long, existingFile: File): Boolean =
+        AvatarHashUtils.isVisuallyDuplicateAvatar(context, candidateDHash, existingFile)
 
     private fun computeProfileStateHash(
         username: String,
@@ -1716,11 +1652,16 @@ class ProfileInspector(
         followingCount: Long,
         mediaCount: Long,
         avatarHash: String?
-    ): String {
-        val raw = "${username.lowercase()}|${fullName.trim()}|${biography.trim()}|$isPrivate|$followersCount|$followingCount|$mediaCount|${avatarHash ?: ""}"
-        val md = MessageDigest.getInstance("SHA-256")
-        return md.digest(raw.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-    }
+    ): String = AvatarHashUtils.computeProfileStateHash(
+        username = username,
+        fullName = fullName,
+        biography = biography,
+        isPrivate = isPrivate,
+        followersCount = followersCount,
+        followingCount = followingCount,
+        mediaCount = mediaCount,
+        avatarHash = avatarHash
+    )
 
     suspend fun flushTargetPool(username: String, writeSummaryLog: Boolean = true): Long = withContext(Dispatchers.IO) {
         val cleanUser = username.trim().trimStart('@').lowercase()

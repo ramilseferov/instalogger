@@ -67,6 +67,7 @@ import com.instalogger.app.ui.theme.ShapeTokens
 import com.instalogger.app.ui.theme.StatusAmber
 import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.ui.theme.StatusRed
+import com.instalogger.app.ui.theme.appSwitchColors
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -87,8 +88,10 @@ fun NetworkShieldScreen(
     BackHandler(onBack = onBack)
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
+                windowInsets = WindowInsets(0, 0, 0, 0),
                 title = {
                     Column {
                         Text(
@@ -807,6 +810,7 @@ private fun ShieldProtectionToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            colors = appSwitchColors(),
             modifier = Modifier.testTag(testTag)
         )
     }

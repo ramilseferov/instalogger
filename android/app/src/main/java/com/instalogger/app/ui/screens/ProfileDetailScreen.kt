@@ -392,6 +392,7 @@ fun ProfileDetailScreen(
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             InstaLoggerTopBar(
                 title = "@$username",

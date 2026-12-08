@@ -1,5 +1,7 @@
 package com.instalogger.app.ui.screens
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -92,7 +94,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -120,6 +121,7 @@ import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.StatusAmber
 import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.ui.theme.StatusRed
+import com.instalogger.app.ui.theme.appSwitchColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -137,7 +139,6 @@ fun RelayGatewayScreen(
     val app = context.applicationContext as InstaLoggerApp
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    val clipboard = LocalClipboardManager.current
     val snackbarHostState = remember { SnackbarHostState() }
 
     val state by app.relayGatewayManager.state.collectAsStateWithLifecycle()
@@ -199,6 +200,7 @@ fun RelayGatewayScreen(
                         )
                     }
                 },
+                windowInsets = WindowInsets(0, 0, 0, 0),
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background
                 )
@@ -448,7 +450,8 @@ fun RelayGatewayScreen(
                                     ) {
                                         OutlinedButton(
                                             onClick = {
-                                                val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
                                                 if (pasted.isNotEmpty()) {
                                                     keyDraft = pasted
                                                     addKeyError = null
@@ -1290,7 +1293,8 @@ private fun GatewayFeatureToggleRow(
         }
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange
+            onCheckedChange = onCheckedChange,
+            colors = appSwitchColors()
         )
     }
 }

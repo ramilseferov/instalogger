@@ -252,6 +252,7 @@ class CommentMediaCacheManager(
      * Reads media bytes from Coil's shared deduplicated DiskCache if already viewed,
      * otherwise fetches once from the cloud URL.
      */
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
     private suspend fun loadBytesFromSharedCacheOrCloud(
         dedupKey: String,
         remoteUrl: String

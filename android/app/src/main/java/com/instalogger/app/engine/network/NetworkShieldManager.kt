@@ -17,6 +17,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Request
@@ -43,6 +44,7 @@ class NetworkShieldManager(context: Context) {
 
     private val proxyRoundRobin = AtomicInteger(0)
     private val lastAutoRotateAtMs = AtomicLong(0L)
+    private val proxyMutationLock = Any()
 
     private val _state = MutableStateFlow(loadInitialState())
     val state: StateFlow<ShieldRuntimeState> = _state.asStateFlow()
@@ -51,12 +53,16 @@ class NetworkShieldManager(context: Context) {
         NetworkTransportFactory.global = transportFactory
         scope.launch {
             torController.status.collect { torStatus ->
-                val cur = _state.value
-                val updated = cur.copy(torStatus = torStatus)
-                _state.value = recomputeDerivedState(updated)
-                syncWebViewAndPools(evict = torStatus.isReady && !cur.torStatus.isReady)
-                if (torStatus.isReady && !cur.torStatus.isReady &&
-                    (cur.config.mode == NetworkShieldMode.TOR || cur.config.mode == NetworkShieldMode.SMART)
+                var becameReady = false
+                var modeSnapshot = NetworkShieldMode.DIRECT
+                _state.update { cur ->
+                    becameReady = torStatus.isReady && !cur.torStatus.isReady
+                    modeSnapshot = cur.config.mode
+                    recomputeDerivedState(cur.copy(torStatus = torStatus))
+                }
+                syncWebViewAndPools(evict = becameReady)
+                if (becameReady &&
+                    (modeSnapshot == NetworkShieldMode.TOR || modeSnapshot == NetworkShieldMode.SMART)
                 ) {
                     launch { testCurrentRoute() }
                 }
@@ -238,23 +244,26 @@ class NetworkShieldManager(context: Context) {
         val (parsed, errors) = ProxyUriParser.parseBulk(rawInput)
         if (parsed.isEmpty()) return 0 to errors
 
-        val existing = _state.value.proxies
-        val dedupedNew = parsed.filter { candidate ->
-            existing.none {
-                it.host.equals(candidate.host, ignoreCase = true) &&
-                    it.port == candidate.port &&
-                    it.protocol == candidate.protocol
+        val dedupedNew: List<ProxyNode>
+        synchronized(proxyMutationLock) {
+            val existing = _state.value.proxies
+            dedupedNew = parsed.filter { candidate ->
+                existing.none {
+                    it.host.equals(candidate.host, ignoreCase = true) &&
+                        it.port == candidate.port &&
+                        it.protocol == candidate.protocol
+                }
+            }
+            if (dedupedNew.isEmpty()) return 0 to listOf("Proxy already exists in pool")
+
+            val merged = existing + dedupedNew
+            val nextActive = _state.value.activeProxyId ?: dedupedNew.first().id
+            persistProxies(merged)
+            persistActiveProxyId(nextActive)
+            _state.update { cur ->
+                recomputeDerivedState(cur.copy(proxies = merged, activeProxyId = nextActive))
             }
         }
-        if (dedupedNew.isEmpty()) return 0 to listOf("Proxy already exists in pool")
-
-        val merged = existing + dedupedNew
-        persistProxies(merged)
-        val updated = _state.value.copy(
-            proxies = merged,
-            activeProxyId = _state.value.activeProxyId ?: dedupedNew.first().id
-        )
-        _state.value = recomputeDerivedState(updated)
         AppLogger.i(TAG, "Added ${dedupedNew.size} proxy node(s) to pool")
 
         scope.launch {
@@ -265,43 +274,53 @@ class NetworkShieldManager(context: Context) {
     }
 
     fun toggleProxyEnabled(proxyId: String) {
-        val updatedList = _state.value.proxies.map { node ->
-            if (node.id == proxyId) {
-                node.copy(
-                    enabled = !node.enabled,
-                    cooldownUntilMs = 0L,
-                    consecutiveFailures = 0
-                )
-            } else {
-                node
+        synchronized(proxyMutationLock) {
+            val updatedList = _state.value.proxies.map { node ->
+                if (node.id == proxyId) {
+                    node.copy(
+                        enabled = !node.enabled,
+                        cooldownUntilMs = 0L,
+                        consecutiveFailures = 0
+                    )
+                } else {
+                    node
+                }
             }
+            persistProxies(updatedList)
+            _state.update { cur -> recomputeDerivedState(cur.copy(proxies = updatedList)) }
         }
-        persistProxies(updatedList)
-        _state.value = recomputeDerivedState(_state.value.copy(proxies = updatedList))
         syncWebViewAndPools(evict = true)
     }
 
     fun removeProxy(proxyId: String) {
-        val updatedList = _state.value.proxies.filterNot { it.id == proxyId }
-        persistProxies(updatedList)
-        val nextActive = if (_state.value.activeProxyId == proxyId) {
-            updatedList.firstOrNull { it.enabled }?.id
-        } else {
-            _state.value.activeProxyId
+        synchronized(proxyMutationLock) {
+            val updatedList = _state.value.proxies.filterNot { it.id == proxyId }
+            val nextActive = if (_state.value.activeProxyId == proxyId) {
+                updatedList.firstOrNull { it.enabled }?.id
+            } else {
+                _state.value.activeProxyId
+            }
+            persistProxies(updatedList)
+            persistActiveProxyId(nextActive)
+            _state.update { cur ->
+                recomputeDerivedState(cur.copy(proxies = updatedList, activeProxyId = nextActive))
+            }
         }
-        _state.value = recomputeDerivedState(_state.value.copy(proxies = updatedList, activeProxyId = nextActive))
         syncWebViewAndPools(evict = true)
     }
 
     fun selectProxy(proxyId: String) {
-        if (_state.value.proxies.none { it.id == proxyId }) return
-        _state.value = recomputeDerivedState(_state.value.copy(activeProxyId = proxyId))
+        synchronized(proxyMutationLock) {
+            if (_state.value.proxies.none { it.id == proxyId }) return
+            persistActiveProxyId(proxyId)
+            _state.update { cur -> recomputeDerivedState(cur.copy(activeProxyId = proxyId)) }
+        }
         syncWebViewAndPools(evict = true)
         scope.launch { testCurrentRoute() }
     }
 
     suspend fun rotateIp(): RouteTestResult = withContext(Dispatchers.IO) {
-        _state.value = _state.value.copy(isRotating = true, lastMessage = null)
+        _state.update { it.copy(isRotating = true, lastMessage = null) }
         try {
             val snap = _state.value
             val mode = snap.config.mode
@@ -337,17 +356,19 @@ class NetworkShieldManager(context: Context) {
             }
 
             val now = System.currentTimeMillis()
-            _state.value = recomputeDerivedState(
-                _state.value.copy(
-                    lastRotatedAtMs = now,
-                    totalRotations = _state.value.totalRotations + 1
+            _state.update { cur ->
+                recomputeDerivedState(
+                    cur.copy(
+                        lastRotatedAtMs = now,
+                        totalRotations = cur.totalRotations + 1
+                    )
                 )
-            )
+            }
             val result = testCurrentRoute()
             AppLogger.i(TAG, "IP rotated -> ok=${result.ok}, ip=${result.exitIp ?: "?"}, cc=${result.exitCountry ?: "?"}, ms=${result.latencyMs}")
             result
         } finally {
-            _state.value = _state.value.copy(isRotating = false)
+            _state.update { it.copy(isRotating = false) }
         }
     }
 
@@ -375,24 +396,26 @@ class NetworkShieldManager(context: Context) {
 
     fun reportProxyTransportError(proxyId: String, reason: String) {
         val now = System.currentTimeMillis()
-        val updated = _state.value.proxies.map { node ->
-            if (node.id != proxyId) node
-            else {
-                val fails = node.consecutiveFailures + 1
-                val cooldownMs = if (fails >= 3) COOLDOWN_FAILURE_MS else 0L
-                val newStatus = when {
-                    fails >= 3 -> ProxyHealthStatus.COOLDOWN
-                    else -> ProxyHealthStatus.DEGRADED
+        synchronized(proxyMutationLock) {
+            val updated = _state.value.proxies.map { node ->
+                if (node.id != proxyId) node
+                else {
+                    val fails = node.consecutiveFailures + 1
+                    val cooldownMs = if (fails >= 3) COOLDOWN_FAILURE_MS else 0L
+                    val newStatus = when {
+                        fails >= 3 -> ProxyHealthStatus.COOLDOWN
+                        else -> ProxyHealthStatus.DEGRADED
+                    }
+                    node.copy(
+                        consecutiveFailures = fails,
+                        status = newStatus,
+                        cooldownUntilMs = if (cooldownMs > 0L) now + cooldownMs else node.cooldownUntilMs
+                    )
                 }
-                node.copy(
-                    consecutiveFailures = fails,
-                    status = newStatus,
-                    cooldownUntilMs = if (cooldownMs > 0L) now + cooldownMs else node.cooldownUntilMs
-                )
             }
+            persistProxies(updated)
+            _state.update { cur -> recomputeDerivedState(cur.copy(proxies = updated)) }
         }
-        persistProxies(updated)
-        _state.value = recomputeDerivedState(_state.value.copy(proxies = updated))
         AppLogger.rateLimitedWarn(
             throttleKey = "proxy_err_$proxyId",
             windowMs = 20_000L,
@@ -407,58 +430,62 @@ class NetworkShieldManager(context: Context) {
 
         val res = probeRoute(EffectiveRoute.Proxy(node))
         val now = System.currentTimeMillis()
-        val updated = _state.value.proxies.map { existing ->
-            if (existing.id != proxyId) existing
-            else if (res.ok) {
-                existing.copy(
-                    status = ProxyHealthStatus.HEALTHY,
-                    latencyMs = res.latencyMs,
-                    exitIp = res.exitIp,
-                    exitCountry = res.exitCountry,
-                    consecutiveFailures = 0,
-                    cooldownUntilMs = 0L,
-                    lastTestedAtMs = now
-                )
-            } else {
-                existing.copy(
-                    status = ProxyHealthStatus.OFFLINE,
-                    latencyMs = res.latencyMs,
-                    consecutiveFailures = existing.consecutiveFailures + 1,
-                    lastTestedAtMs = now
-                )
+        synchronized(proxyMutationLock) {
+            val updated = _state.value.proxies.map { existing ->
+                if (existing.id != proxyId) existing
+                else if (res.ok) {
+                    existing.copy(
+                        status = ProxyHealthStatus.HEALTHY,
+                        latencyMs = res.latencyMs,
+                        exitIp = res.exitIp,
+                        exitCountry = res.exitCountry,
+                        consecutiveFailures = 0,
+                        cooldownUntilMs = 0L,
+                        lastTestedAtMs = now
+                    )
+                } else {
+                    existing.copy(
+                        status = ProxyHealthStatus.OFFLINE,
+                        latencyMs = res.latencyMs,
+                        consecutiveFailures = existing.consecutiveFailures + 1,
+                        lastTestedAtMs = now
+                    )
+                }
             }
+            persistProxies(updated)
+            _state.update { cur -> recomputeDerivedState(cur.copy(proxies = updated)) }
         }
-        persistProxies(updated)
-        _state.value = recomputeDerivedState(_state.value.copy(proxies = updated))
         res
     }
 
     suspend fun testAllProxies() = coroutineScope {
-        _state.value = _state.value.copy(isTesting = true)
+        _state.update { it.copy(isTesting = true) }
         try {
             val ids = _state.value.proxies.map { it.id }
             ids.map { id -> async(Dispatchers.IO) { testProxy(id) } }.awaitAll()
         } finally {
-            _state.value = _state.value.copy(isTesting = false)
+            _state.update { it.copy(isTesting = false) }
         }
     }
 
     suspend fun testCurrentRoute(): RouteTestResult = withContext(Dispatchers.IO) {
-        _state.value = _state.value.copy(isTesting = true)
+        _state.update { it.copy(isTesting = true) }
         try {
             val route = resolveEffectiveRoute(TrafficCategory.INSTAGRAM_API, hasAuthenticatedSession = false)
             val result = probeRoute(route)
-            _state.value = recomputeDerivedState(
-                _state.value.copy(
-                    exitIp = if (result.ok) result.exitIp else _state.value.exitIp,
-                    exitCountry = if (result.ok) result.exitCountry else _state.value.exitCountry,
-                    latencyMs = if (result.ok) result.latencyMs else 0L,
-                    lastMessage = if (result.ok) null else result.errorMessage
+            _state.update { cur ->
+                recomputeDerivedState(
+                    cur.copy(
+                        exitIp = if (result.ok) result.exitIp else cur.exitIp,
+                        exitCountry = if (result.ok) result.exitCountry else cur.exitCountry,
+                        latencyMs = if (result.ok) result.latencyMs else 0L,
+                        lastMessage = if (result.ok) null else result.errorMessage
+                    )
                 )
-            )
+            }
             result
         } finally {
-            _state.value = _state.value.copy(isTesting = false)
+            _state.update { it.copy(isTesting = false) }
         }
     }
 
@@ -542,33 +569,38 @@ class NetworkShieldManager(context: Context) {
     }
 
     private fun advanceToNextProxy(): Boolean {
-        val now = System.currentTimeMillis()
-        val available = _state.value.proxies.filter { it.isAvailable(now) }
-        if (available.isEmpty()) return false
-        val currentId = _state.value.activeProxyId
-        val nextNode = if (available.size == 1) {
-            available.first()
-        } else {
-            val currentIdx = available.indexOfFirst { it.id == currentId }
-            val nextIdx = if (currentIdx >= 0) (currentIdx + 1) % available.size else proxyRoundRobin.incrementAndGet() % available.size
-            available[nextIdx]
+        synchronized(proxyMutationLock) {
+            val now = System.currentTimeMillis()
+            val available = _state.value.proxies.filter { it.isAvailable(now) }
+            if (available.isEmpty()) return false
+            val currentId = _state.value.activeProxyId
+            val nextNode = if (available.size == 1) {
+                available.first()
+            } else {
+                val currentIdx = available.indexOfFirst { it.id == currentId }
+                val nextIdx = if (currentIdx >= 0) (currentIdx + 1) % available.size else proxyRoundRobin.incrementAndGet() % available.size
+                available[nextIdx]
+            }
+            proxyRoundRobin.incrementAndGet()
+            persistActiveProxyId(nextNode.id)
+            _state.update { cur -> recomputeDerivedState(cur.copy(activeProxyId = nextNode.id)) }
+            return true
         }
-        proxyRoundRobin.incrementAndGet()
-        _state.value = recomputeDerivedState(_state.value.copy(activeProxyId = nextNode.id))
-        return true
     }
 
     private fun putProxyOnCooldown(proxyId: String, durationMs: Long) {
         val until = System.currentTimeMillis() + durationMs
-        val updated = _state.value.proxies.map { node ->
-            if (node.id == proxyId) {
-                node.copy(status = ProxyHealthStatus.COOLDOWN, cooldownUntilMs = until)
-            } else {
-                node
+        synchronized(proxyMutationLock) {
+            val updated = _state.value.proxies.map { node ->
+                if (node.id == proxyId) {
+                    node.copy(status = ProxyHealthStatus.COOLDOWN, cooldownUntilMs = until)
+                } else {
+                    node
+                }
             }
+            persistProxies(updated)
+            _state.update { cur -> recomputeDerivedState(cur.copy(proxies = updated)) }
         }
-        persistProxies(updated)
-        _state.value = recomputeDerivedState(_state.value.copy(proxies = updated))
     }
 
     private suspend fun ensureTorLifecycleForConfig(cfg: NetworkShieldConfig) {
@@ -600,9 +632,13 @@ class NetworkShieldManager(context: Context) {
     }
 
     private fun updateConfig(transform: (NetworkShieldConfig) -> NetworkShieldConfig) {
-        val newCfg = transform(_state.value.config)
-        persistConfig(newCfg)
-        _state.value = recomputeDerivedState(_state.value.copy(config = newCfg))
+        var persistedCfg: NetworkShieldConfig? = null
+        _state.update { cur ->
+            val nextCfg = transform(cur.config)
+            persistedCfg = nextCfg
+            recomputeDerivedState(cur.copy(config = nextCfg))
+        }
+        persistedCfg?.let { persistConfig(it) }
     }
 
     private fun recomputeDerivedState(raw: ShieldRuntimeState): ShieldRuntimeState {
@@ -642,11 +678,15 @@ class NetworkShieldManager(context: Context) {
             } else emptyList()
         }.getOrDefault(emptyList())
 
+        val savedActiveId = runCatching { prefs.getString(KEY_ACTIVE_PROXY_ID, null) }.getOrNull()
+        val resolvedActiveId = savedActiveId?.takeIf { id -> proxies.any { it.id == id && it.enabled } }
+            ?: proxies.firstOrNull { it.enabled }?.id
+
         return recomputeDerivedState(
             ShieldRuntimeState(
                 config = cfg,
                 proxies = proxies,
-                activeProxyId = proxies.firstOrNull { it.enabled }?.id
+                activeProxyId = resolvedActiveId
             )
         )
     }
@@ -660,6 +700,16 @@ class NetworkShieldManager(context: Context) {
     private fun persistProxies(proxies: List<ProxyNode>) {
         runCatching {
             prefs.edit().putString(KEY_PROXIES_JSON, gson.toJson(proxies)).apply()
+        }
+    }
+
+    private fun persistActiveProxyId(proxyId: String?) {
+        runCatching {
+            if (proxyId.isNullOrBlank()) {
+                prefs.edit().remove(KEY_ACTIVE_PROXY_ID).apply()
+            } else {
+                prefs.edit().putString(KEY_ACTIVE_PROXY_ID, proxyId).apply()
+            }
         }
     }
 
@@ -686,6 +736,7 @@ class NetworkShieldManager(context: Context) {
         private const val PREFS_NAME = "instalogger_network_shield_vault"
         private const val KEY_CONFIG_JSON = "shield_config_json"
         private const val KEY_PROXIES_JSON = "shield_proxies_json"
+        private const val KEY_ACTIVE_PROXY_ID = "shield_active_proxy_id"
         private const val AUTO_ROTATE_MIN_INTERVAL_MS = 18_000L
         private const val COOLDOWN_RATE_LIMIT_MS = 3L * 60L * 1000L
         private const val COOLDOWN_FAILURE_MS = 2L * 60L * 1000L

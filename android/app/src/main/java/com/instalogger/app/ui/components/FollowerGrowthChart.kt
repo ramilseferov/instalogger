@@ -273,33 +273,35 @@ fun FollowerGrowthChart(
                         }
                     }
 
-                    val isCustomActive = activeRange == ChartTimeRange.CUSTOM
-                    Surface(
-                        onClick = {
-                            if (sortedHistory.isNotEmpty() && !isCustomActive) {
-                                customStartMs = sortedHistory.first().timestamp
-                                customEndMs = sortedHistory.last().timestamp
-                            }
-                            showCustomDialog = true
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isCustomActive) AccentBlue.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(
-                            0.75.dp,
-                            if (isCustomActive) AccentBlue.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-                        ),
-                        modifier = Modifier.testTag("chart_custom_range_button")
-                    ) {
-                        Box(
-                            modifier = Modifier.size(34.dp),
-                            contentAlignment = Alignment.Center
+                    if (sortedHistory.isNotEmpty()) {
+                        val isCustomActive = activeRange == ChartTimeRange.CUSTOM
+                        Surface(
+                            onClick = {
+                                if (!isCustomActive) {
+                                    customStartMs = sortedHistory.first().timestamp
+                                    customEndMs = sortedHistory.last().timestamp
+                                }
+                                showCustomDialog = true
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isCustomActive) AccentBlue.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(
+                                0.75.dp,
+                                if (isCustomActive) AccentBlue.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                            ),
+                            modifier = Modifier.testTag("chart_custom_range_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DateRange,
-                                contentDescription = stringResource(R.string.chart_range_custom),
-                                tint = if (isCustomActive) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(17.dp)
-                            )
+                            Box(
+                                modifier = Modifier.size(34.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DateRange,
+                                    contentDescription = stringResource(R.string.chart_range_custom),
+                                    tint = if (isCustomActive) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -317,16 +319,34 @@ fun FollowerGrowthChart(
             }
 
             if (sortedHistory.isEmpty()) {
-                Box(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(150.dp),
-                    contentAlignment = Alignment.Center
+                        .clip(ShapeTokens.MediumShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f))
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(AccentBlue.copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ShowChart,
+                            contentDescription = null,
+                            tint = AccentBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                     Text(
                         text = stringResource(R.string.chart_no_data),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
                     )
                 }
             } else if (chartSamples.isEmpty()) {
@@ -631,126 +651,186 @@ private fun InteractiveGrowthCanvas(
     val followerBounds = remember(plotSamples) { computePaddedBounds(plotSamples.map { it.followersCount }) }
     val followingBounds = remember(plotSamples) { computePaddedBounds(plotSamples.map { it.followingCount }) }
 
+    val primaryBounds = if (showFollowers) followerBounds else followingBounds
+    val yAxisTopLabel = remember(primaryBounds) {
+        FormatUtils.formatCompactNumber((primaryBounds.first + primaryBounds.second).roundToInt().coerceAtLeast(0).toLong())
+    }
+    val yAxisMidLabel = remember(primaryBounds) {
+        FormatUtils.formatCompactNumber((primaryBounds.first + primaryBounds.second * 0.5f).roundToInt().coerceAtLeast(0).toLong())
+    }
+    val yAxisBottomLabel = remember(primaryBounds) {
+        FormatUtils.formatCompactNumber(primaryBounds.first.roundToInt().coerceAtLeast(0).toLong())
+    }
+
     Column(modifier = modifier) {
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
+                .weight(1f),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Canvas(
+            Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTapGestures { offset ->
-                            val pts = latestSamples
-                            if (pts.isEmpty() || size.width <= 0) return@detectTapGestures
-                            val padX = 10.dp.toPx()
-                            val usableW = (size.width - padX * 2f).coerceAtLeast(1f)
-                            val frac = ((offset.x - padX) / usableW).coerceIn(0f, 1f)
-                            val rawIdx = (frac * (pts.size - 1)).roundToInt().coerceIn(0, pts.lastIndex)
-                            val mappedIdx = if (samples.size == 1) 0 else rawIdx
-                            latestOnSelect(if (latestSelectedIndex == mappedIdx) null else mappedIdx)
-                        }
-                    }
-                    .pointerInput(Unit) {
-                        detectHorizontalDragGestures(
-                            onDragStart = { offset ->
+                    .fillMaxHeight()
+                    .padding(top = 8.dp, bottom = 6.dp, end = 6.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.End
+            ) {
+                Text(
+                    text = yAxisTopLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    fontSize = 10.sp
+                )
+                Text(
+                    text = yAxisMidLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                    fontSize = 10.sp
+                )
+                Text(
+                    text = yAxisBottomLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    fontSize = 10.sp
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTapGestures { offset ->
                                 val pts = latestSamples
-                                if (pts.isEmpty() || size.width <= 0) return@detectHorizontalDragGestures
+                                if (pts.isEmpty() || size.width <= 0) return@detectTapGestures
                                 val padX = 10.dp.toPx()
                                 val usableW = (size.width - padX * 2f).coerceAtLeast(1f)
                                 val frac = ((offset.x - padX) / usableW).coerceIn(0f, 1f)
                                 val rawIdx = (frac * (pts.size - 1)).roundToInt().coerceIn(0, pts.lastIndex)
-                                latestOnSelect(if (samples.size == 1) 0 else rawIdx)
-                            },
-                            onHorizontalDrag = { change, _ ->
-                                val pts = latestSamples
-                                if (pts.isEmpty() || size.width <= 0) return@detectHorizontalDragGestures
-                                change.consume()
-                                val padX = 10.dp.toPx()
-                                val usableW = (size.width - padX * 2f).coerceAtLeast(1f)
-                                val frac = ((change.position.x - padX) / usableW).coerceIn(0f, 1f)
-                                val rawIdx = (frac * (pts.size - 1)).roundToInt().coerceIn(0, pts.lastIndex)
-                                latestOnSelect(if (samples.size == 1) 0 else rawIdx)
+                                val mappedIdx = if (samples.size == 1) 0 else rawIdx
+                                latestOnSelect(if (latestSelectedIndex == mappedIdx) null else mappedIdx)
                             }
+                        }
+                        .pointerInput(Unit) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { offset ->
+                                    val pts = latestSamples
+                                    if (pts.isEmpty() || size.width <= 0) return@detectHorizontalDragGestures
+                                    val padX = 10.dp.toPx()
+                                    val usableW = (size.width - padX * 2f).coerceAtLeast(1f)
+                                    val frac = ((offset.x - padX) / usableW).coerceIn(0f, 1f)
+                                    val rawIdx = (frac * (pts.size - 1)).roundToInt().coerceIn(0, pts.lastIndex)
+                                    latestOnSelect(if (samples.size == 1) 0 else rawIdx)
+                                },
+                                onHorizontalDrag = { change, _ ->
+                                    val pts = latestSamples
+                                    if (pts.isEmpty() || size.width <= 0) return@detectHorizontalDragGestures
+                                    change.consume()
+                                    val padX = 10.dp.toPx()
+                                    val usableW = (size.width - padX * 2f).coerceAtLeast(1f)
+                                    val frac = ((change.position.x - padX) / usableW).coerceIn(0f, 1f)
+                                    val rawIdx = (frac * (pts.size - 1)).roundToInt().coerceIn(0, pts.lastIndex)
+                                    latestOnSelect(if (samples.size == 1) 0 else rawIdx)
+                                }
+                            )
+                        }
+                        .testTag("follower_growth_canvas")
+                ) {
+                    val padX = 10.dp.toPx()
+                    val padTop = 14.dp.toPx()
+                    val padBottom = 10.dp.toPx()
+                    val plotWidth = (size.width - padX * 2f).coerceAtLeast(1f)
+                    val plotHeight = (size.height - padTop - padBottom).coerceAtLeast(1f)
+                    val baselineY = size.height - padBottom
+
+                    val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+                    for (step in 0..2) {
+                        val y = padTop + (plotHeight * step / 2f)
+                        drawLine(
+                            color = gridLineColor,
+                            start = Offset(padX, y),
+                            end = Offset(size.width - padX, y),
+                            strokeWidth = 0.85.dp.toPx(),
+                            pathEffect = if (step == 2) null else dashEffect
                         )
                     }
-                    .testTag("follower_growth_canvas")
-            ) {
-                val padX = 10.dp.toPx()
-                val padTop = 14.dp.toPx()
-                val padBottom = 10.dp.toPx()
-                val plotWidth = (size.width - padX * 2f).coerceAtLeast(1f)
-                val plotHeight = (size.height - padTop - padBottom).coerceAtLeast(1f)
-                val baselineY = size.height - padBottom
 
-                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
-                for (step in 0..2) {
-                    val y = padTop + (plotHeight * step / 2f)
-                    drawLine(
-                        color = gridLineColor,
-                        start = Offset(padX, y),
-                        end = Offset(size.width - padX, y),
-                        strokeWidth = 0.85.dp.toPx(),
-                        pathEffect = if (step == 2) null else dashEffect
-                    )
-                }
+                    val stepX = if (plotSamples.size > 1) plotWidth / (plotSamples.size - 1) else plotWidth
 
-                val stepX = if (plotSamples.size > 1) plotWidth / (plotSamples.size - 1) else plotWidth
-
-                val followerOffsets = plotSamples.mapIndexed { i, pt ->
-                    val x = padX + i * stepX
-                    val norm = ((pt.followersCount - followerBounds.first) / followerBounds.second).coerceIn(0f, 1f)
-                    Offset(x, baselineY - norm * plotHeight)
-                }
-                val followingOffsets = plotSamples.mapIndexed { i, pt ->
-                    val x = padX + i * stepX
-                    val norm = ((pt.followingCount - followingBounds.first) / followingBounds.second).coerceIn(0f, 1f)
-                    Offset(x, baselineY - norm * plotHeight)
-                }
-
-                if (showFollowing && followingOffsets.size >= 2) {
-                    drawSmoothSeries(
-                        offsets = followingOffsets,
-                        baselineY = baselineY,
-                        topY = padTop,
-                        strokeColor = FollowingCurveColor,
-                        fillAlphaTop = 0.14f,
-                        strokeWidthPx = 2.dp.toPx()
-                    )
-                }
-
-                if (showFollowers && followerOffsets.size >= 2) {
-                    drawSmoothSeries(
-                        offsets = followerOffsets,
-                        baselineY = baselineY,
-                        topY = padTop,
-                        strokeColor = AccentBlue,
-                        fillAlphaTop = 0.24f,
-                        strokeWidthPx = 2.6.dp.toPx()
-                    )
-                }
-
-                val activeIdx = selectedIndex?.coerceIn(0, plotSamples.lastIndex)
-                if (activeIdx != null) {
-                    val x = followerOffsets[activeIdx].x
-                    drawLine(
-                        color = scrubberLineColor,
-                        start = Offset(x, padTop),
-                        end = Offset(x, baselineY),
-                        strokeWidth = 1.25.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
-                    )
-
-                    if (showFollowing) {
-                        val pt = followingOffsets[activeIdx]
-                        drawCircle(color = dotStrokeColor, radius = 5.5.dp.toPx(), center = pt)
-                        drawCircle(color = FollowingCurveColor, radius = 3.5.dp.toPx(), center = pt)
+                    val followerOffsets = plotSamples.mapIndexed { i, pt ->
+                        val x = padX + i * stepX
+                        val norm = ((pt.followersCount - followerBounds.first) / followerBounds.second).coerceIn(0f, 1f)
+                        Offset(x, baselineY - norm * plotHeight)
                     }
-                    if (showFollowers) {
-                        val pt = followerOffsets[activeIdx]
-                        drawCircle(color = dotStrokeColor, radius = 6.dp.toPx(), center = pt)
-                        drawCircle(color = AccentBlue, radius = 4.dp.toPx(), center = pt)
+                    val followingOffsets = plotSamples.mapIndexed { i, pt ->
+                        val x = padX + i * stepX
+                        val norm = ((pt.followingCount - followingBounds.first) / followingBounds.second).coerceIn(0f, 1f)
+                        Offset(x, baselineY - norm * plotHeight)
+                    }
+
+                    if (showFollowing && followingOffsets.size >= 2) {
+                        drawSmoothSeries(
+                            offsets = followingOffsets,
+                            baselineY = baselineY,
+                            topY = padTop,
+                            strokeColor = FollowingCurveColor,
+                            fillAlphaTop = 0.14f,
+                            strokeWidthPx = 2.dp.toPx()
+                        )
+                    }
+
+                    if (showFollowers && followerOffsets.size >= 2) {
+                        drawSmoothSeries(
+                            offsets = followerOffsets,
+                            baselineY = baselineY,
+                            topY = padTop,
+                            strokeColor = AccentBlue,
+                            fillAlphaTop = 0.24f,
+                            strokeWidthPx = 2.6.dp.toPx()
+                        )
+                    }
+
+                    val activeIdx = selectedIndex?.coerceIn(0, plotSamples.lastIndex)
+                    if (activeIdx != null) {
+                        val x = followerOffsets[activeIdx].x
+                        drawLine(
+                            color = scrubberLineColor,
+                            start = Offset(x, padTop),
+                            end = Offset(x, baselineY),
+                            strokeWidth = 1.25.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+                        )
+
+                        if (showFollowing) {
+                            val pt = followingOffsets[activeIdx]
+                            drawCircle(color = FollowingCurveColor.copy(alpha = 0.22f), radius = 9.dp.toPx(), center = pt)
+                            drawCircle(color = dotStrokeColor, radius = 5.5.dp.toPx(), center = pt)
+                            drawCircle(color = FollowingCurveColor, radius = 3.5.dp.toPx(), center = pt)
+                        }
+                        if (showFollowers) {
+                            val pt = followerOffsets[activeIdx]
+                            drawCircle(color = AccentBlue.copy(alpha = 0.24f), radius = 9.5.dp.toPx(), center = pt)
+                            drawCircle(color = dotStrokeColor, radius = 6.dp.toPx(), center = pt)
+                            drawCircle(color = AccentBlue, radius = 4.dp.toPx(), center = pt)
+                        }
+                    } else {
+                        if (showFollowing && followingOffsets.isNotEmpty()) {
+                            val lastPt = followingOffsets.last()
+                            drawCircle(color = FollowingCurveColor.copy(alpha = 0.22f), radius = 7.dp.toPx(), center = lastPt)
+                            drawCircle(color = dotStrokeColor, radius = 4.5.dp.toPx(), center = lastPt)
+                            drawCircle(color = FollowingCurveColor, radius = 3.dp.toPx(), center = lastPt)
+                        }
+                        if (showFollowers && followerOffsets.isNotEmpty()) {
+                            val lastPt = followerOffsets.last()
+                            drawCircle(color = AccentBlue.copy(alpha = 0.25f), radius = 8.dp.toPx(), center = lastPt)
+                            drawCircle(color = dotStrokeColor, radius = 5.dp.toPx(), center = lastPt)
+                            drawCircle(color = AccentBlue, radius = 3.4.dp.toPx(), center = lastPt)
+                        }
                     }
                 }
             }
@@ -761,7 +841,7 @@ private fun InteractiveGrowthCanvas(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp),
+                .padding(start = 34.dp, end = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {

@@ -70,6 +70,7 @@ import com.instalogger.app.ui.theme.ShapeTokens
 import com.instalogger.app.ui.theme.StatusAmber
 import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.ui.theme.StatusRed
+import com.instalogger.app.ui.theme.appSwitchColors
 import com.instalogger.app.util.AppLogger
 import com.instalogger.app.util.DevLogEntry
 import com.instalogger.app.util.LogLevel
@@ -186,6 +187,7 @@ fun DeveloperLogsScreen(
     val errorTint = if (isDark) Color(0xFFF87171) else StatusRed
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             InstaLoggerTopBar(
@@ -395,7 +397,8 @@ fun DeveloperLogsScreen(
                             }
                             Switch(
                                 checked = captureStacks,
-                                onCheckedChange = { app.settingsManager.setLogCaptureStackTraces(it) }
+                                onCheckedChange = { app.settingsManager.setLogCaptureStackTraces(it) },
+                                colors = appSwitchColors()
                             )
                         }
                     }

@@ -74,6 +74,7 @@ fun InstaLoggerTopBar(
             }
         },
         actions = actions,
+        windowInsets = WindowInsets(0, 0, 0, 0),
         colors = TopAppBarDefaults.topAppBarColors(
             containerColor = MaterialTheme.colorScheme.background
         )

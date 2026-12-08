@@ -37,6 +37,7 @@ import com.instalogger.app.ui.theme.ShapeTokens
 import com.instalogger.app.ui.theme.StatusAmber
 import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.ui.theme.StatusRed
+import com.instalogger.app.ui.theme.appSwitchColors
 import kotlinx.coroutines.launch
 
 @Composable
@@ -402,7 +403,8 @@ private fun ProxyPoolItemCard(
             }
             Switch(
                 checked = node.enabled,
-                onCheckedChange = { onToggle() }
+                onCheckedChange = { onToggle() },
+                colors = appSwitchColors()
             )
             IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
                 Icon(
@@ -434,6 +436,10 @@ private fun ScopeSwitchRow(
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.weight(1f)
         )
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = appSwitchColors()
+        )
     }
 }

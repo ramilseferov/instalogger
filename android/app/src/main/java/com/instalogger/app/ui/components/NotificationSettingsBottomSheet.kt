@@ -80,6 +80,7 @@ import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.ShapeTokens
 import com.instalogger.app.ui.theme.StatusAmber
 import com.instalogger.app.ui.theme.StatusGreen
+import com.instalogger.app.ui.theme.appSwitchColors
 import com.instalogger.app.util.NotificationIconStyle
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -715,10 +716,7 @@ fun NotificationSettingsBottomSheet(
                                                             settingsManager.setTreeGroupEnabled(group, next)
                                                         }
                                                     },
-                                                    colors = SwitchDefaults.colors(
-                                                        checkedThumbColor = Color.White,
-                                                        checkedTrackColor = groupColor
-                                                    )
+                                                    colors = appSwitchColors(checkedTrackColor = groupColor)
                                                 )
                                             }
 
@@ -808,10 +806,7 @@ fun NotificationSettingsBottomSheet(
                                                                             settingsManager.setEventKeyEnabled(leaf, next)
                                                                         }
                                                                     },
-                                                                    colors = SwitchDefaults.colors(
-                                                                        checkedThumbColor = Color.White,
-                                                                        checkedTrackColor = groupColor
-                                                                    )
+                                                                    colors = appSwitchColors(checkedTrackColor = groupColor)
                                                                 )
                                                             }
                                                         }
@@ -1215,10 +1210,7 @@ fun SettingSwitchRow(
             checked = checked,
             enabled = enabled,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = AccentBlue
-            )
+            colors = appSwitchColors(checkedTrackColor = AccentBlue)
         )
     }
 }

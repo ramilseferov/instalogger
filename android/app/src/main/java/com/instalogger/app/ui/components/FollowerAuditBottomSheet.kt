@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -93,7 +94,7 @@ fun FollowerAuditBottomSheet(
     fun parseUserListSafe(rawJson: String?): List<InstagramUserSummary> {
         if (rawJson.isNullOrBlank()) return emptyList()
         return runCatching {
-            val arr = gson.fromJson(rawJson, Array<InstagramUserSummary>::class.java) ?: return@runCatching emptyList()
+            val arr = gson.fromJson(rawJson, Array<InstagramUserSummary?>::class.java) ?: return@runCatching emptyList()
             val seen = LinkedHashSet<String>()
             val cleaned = ArrayList<InstagramUserSummary>(arr.size)
             for (item in arr) {
@@ -583,7 +584,7 @@ private fun UserSummaryCard(
                     modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.OpenInNew,
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                         contentDescription = "Open",
                         tint = AccentBlue,
                         modifier = Modifier.size(17.dp)
@@ -895,7 +896,7 @@ private fun FollowerAuditItemCard(
                         modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.OpenInNew,
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                             contentDescription = "Open",
                             tint = AccentBlue,
                             modifier = Modifier.size(18.dp)

@@ -233,8 +233,9 @@ internal class Socks5hTunnelSocket(
             when (methodResp[1].toInt() and 0xFF) {
                 0x00 -> Unit // No authentication required
                 0x02 -> {
-                    if (!hasAuth) throw IOException("SOCKS5 proxy requires authentication")
-                    val userBytes = username!!.toByteArray(Charsets.UTF_8)
+                    val user = username?.takeIf { it.isNotEmpty() }
+                        ?: throw IOException("SOCKS5 proxy requires authentication")
+                    val userBytes = user.toByteArray(Charsets.UTF_8)
                     val passBytes = password.orEmpty().toByteArray(Charsets.UTF_8)
                     if (userBytes.size > 255 || passBytes.size > 255) {
                         throw IOException("SOCKS5 credentials exceed 255-byte protocol limit")

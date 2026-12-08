@@ -155,6 +155,7 @@ fun InstagramSessionScreen(
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             ReachabilityHeader(
                 title = stringResource(R.string.session_title),
@@ -425,7 +426,6 @@ fun InstagramSessionScreen(
                                                     settings.apply {
                                                         javaScriptEnabled = true
                                                         domStorageEnabled = true
-                                                        databaseEnabled = true
                                                         useWideViewPort = true
                                                         loadWithOverviewMode = true
                                                         javaScriptCanOpenWindowsAutomatically = true

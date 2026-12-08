@@ -5,11 +5,14 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -42,8 +45,8 @@ private val DarkColorScheme = darkColorScheme(
     surfaceContainer = SurfaceContainerDark,
     surfaceContainerHigh = SurfaceContainerHighDark,
     surfaceContainerHighest = SurfaceContainerHighestDark,
-    outline = BorderDark,
-    outlineVariant = HairlineBorderDark,
+    outline = Color(0xFF727582),
+    outlineVariant = BorderDark,
     error = StatusRed,
     onError = SurfaceLight
 )
@@ -65,8 +68,8 @@ private val LightColorScheme = lightColorScheme(
     surfaceContainer = SurfaceContainerLight,
     surfaceContainerHigh = SurfaceContainerHighLight,
     surfaceContainerHighest = SurfaceContainerHighestLight,
-    outline = BorderLight,
-    outlineVariant = HairlineBorderLight,
+    outline = Color(0xFF7A7E8A),
+    outlineVariant = BorderLight,
     error = StatusRed,
     onError = SurfaceLight
 )
@@ -107,5 +110,23 @@ fun InstaLoggerTheme(
         typography = Typography,
         shapes = AppShapes,
         content = content
+    )
+}
+
+@Composable
+fun appSwitchColors(checkedTrackColor: Color = AccentBlue): SwitchColors {
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    return SwitchDefaults.colors(
+        checkedThumbColor = Color.White,
+        checkedTrackColor = checkedTrackColor,
+        checkedBorderColor = checkedTrackColor,
+        uncheckedThumbColor = if (isDark) Color(0xFFD8DAE2) else Color(0xFF6B7280),
+        uncheckedTrackColor = if (isDark) Color(0xFF2B2C34) else Color(0xFFE5E7EB),
+        uncheckedBorderColor = if (isDark) Color(0xFF565966) else Color(0xFF9CA3AF),
+        disabledCheckedThumbColor = Color.White.copy(alpha = 0.6f),
+        disabledCheckedTrackColor = checkedTrackColor.copy(alpha = 0.4f),
+        disabledUncheckedThumbColor = if (isDark) Color(0xFF6E717D) else Color(0xFF9CA3AF),
+        disabledUncheckedTrackColor = if (isDark) Color(0xFF22232A) else Color(0xFFF3F4F6),
+        disabledUncheckedBorderColor = if (isDark) Color(0xFF3A3C46) else Color(0xFFD1D5DB)
     )
 }

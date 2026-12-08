@@ -184,6 +184,7 @@ fun DashboardScreen(
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             ReachabilityHeader(
                 title = stringResource(R.string.dashboard_title),
