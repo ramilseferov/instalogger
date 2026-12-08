@@ -993,7 +993,7 @@ impl App {
         }
     }
 
-    fn spawn_shield_config(&self, cfg: NetworkShieldConfig, ok_msg: String) {
+    pub(super) fn spawn_shield_config(&self, cfg: NetworkShieldConfig, ok_msg: String) {
         let api = self.api.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
