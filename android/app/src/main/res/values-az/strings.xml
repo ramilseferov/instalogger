@@ -1306,6 +1306,15 @@
     <string name="gateway_key_action_pause">Pauza</string>
     <string name="gateway_key_action_resume">Davam et</string>
     <string name="gateway_key_action_reset">Sıfırla</string>
+    <string name="gateway_key_action_edit">Redaktə</string>
+    <string name="gateway_monthly_limit_label">Aylıq limit (kredit / sorğu)</string>
+    <string name="gateway_monthly_limit_hint">İstənilən aylıq limiti yazın (məs. 2500, 15000)</string>
+    <string name="gateway_monthly_limit_error">Düzgün aylıq limit daxil edin (1 – 10,000,000)</string>
+    <string name="gateway_edit_key_title">API Açarını Redaktə Et</string>
+    <string name="gateway_priority_label">Prioritet (0 = avtomatik, böyük rəqəm əvvəl işləyir)</string>
+    <string name="gateway_action_save">Yadda saxla</string>
+    <string name="gateway_action_cancel">Ləğv et</string>
+    <string name="gateway_toast_key_updated">API açar ayarları yeniləndi</string>
     <string name="gateway_toast_key_added">API açarı şifrələnib hovuza əlavə edildi</string>
     <string name="gateway_toast_key_removed">API açarı hovuzdan silindi</string>
     <string name="gateway_toast_key_reset">Açar limiti sıfırlandı və yenidən aktiv edildi</string>

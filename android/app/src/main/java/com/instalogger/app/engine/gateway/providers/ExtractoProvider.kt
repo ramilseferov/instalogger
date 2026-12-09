@@ -57,14 +57,15 @@ class ExtractoProvider : GatewayProviderAdapter {
         maxWaitMs: Long = 60_000L
     ): ProviderCallOutcome<JsonArray> {
         val started = SystemClock.elapsedRealtime()
-        val idemKey = ProviderHttpHelper.deterministicIdempotencyKey("extracto", tool, gson.toJson(payload))
+        val wrappedBody = mapOf("input" to payload)
+        val idemKey = ProviderHttpHelper.deterministicIdempotencyKey("extracto", tool, gson.toJson(wrappedBody))
         val (qRaw, qParsed) = request(
             client = client,
             slot = slot,
             apiKey = apiKey,
             method = "POST",
             path = "/parsers/$tool/queue",
-            body = payload,
+            body = wrappedBody,
             extraHeaders = mapOf("Idempotency-Key" to idemKey),
             globalBaseUrl = globalBaseUrl
         )
@@ -101,7 +102,11 @@ class ExtractoProvider : GatewayProviderAdapter {
         var backoffMs = 1500L
         val deadline = started + maxWaitMs
         var finalStatus = (runObj.jStr("status") ?: "queued").lowercase(Locale.ROOT)
-        while (finalStatus !in setOf("completed", "succeeded", "done", "failed", "error", "cancelled")) {
+        var runErrorDetail: String? = null
+        val terminalSuccess = setOf("ok", "partial", "completed", "succeeded", "done")
+        val terminalFailure = setOf("failed", "error", "cancelled", "canceled")
+        val terminalAll = terminalSuccess + terminalFailure
+        while (finalStatus !in terminalAll) {
             val now = SystemClock.elapsedRealtime()
             if (now >= deadline) {
                 return ProviderCallOutcome(
@@ -109,7 +114,7 @@ class ExtractoProvider : GatewayProviderAdapter {
                     data = JsonArray(),
                     httpCode = 408,
                     latencyMs = (now - started).coerceAtLeast(1L),
-                    errorMessage = "Extracto run $runId timed out"
+                    errorMessage = "Extracto run $runId timed out (last status='$finalStatus')"
                 )
             }
             try {
@@ -135,18 +140,20 @@ class ExtractoProvider : GatewayProviderAdapter {
             val rObj = pObj.jObj("run") ?: pObj
             val pMeta = pObj.jObj("meta")
             finalStatus = (rObj.jStr("status") ?: "").lowercase(Locale.ROOT)
+            runErrorDetail = rObj.jStr("error") ?: rObj.jStr("error_message") ?: rObj.jStr("message") ?: pObj.jStr("message")
             (pMeta?.jLong("credits_used") ?: rObj.jLong("credits_used"))?.let { creditsUsed = it.toInt().coerceAtLeast(0) }
             (pMeta?.jLong("credits_remaining") ?: rObj.jLong("credits_remaining"))?.let { creditsRem = it.toInt().coerceAtLeast(0) }
         }
 
         val elapsed = (SystemClock.elapsedRealtime() - started).coerceAtLeast(1L)
-        if (finalStatus in setOf("failed", "error", "cancelled")) {
+        if (finalStatus in terminalFailure) {
+            val detailSuffix = runErrorDetail?.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
             return ProviderCallOutcome(
                 status = GatewayCallStatus.API_ERROR,
                 data = JsonArray(),
                 httpCode = 500,
                 latencyMs = elapsed,
-                errorMessage = "Extracto run $runId ended with '$finalStatus'",
+                errorMessage = "Extracto run $runId ended with '$finalStatus'$detailSuffix",
                 creditsUsed = creditsUsed,
                 remoteRemaining = creditsRem
             )
@@ -237,7 +244,8 @@ class ExtractoProvider : GatewayProviderAdapter {
                 creditsUsed = run.creditsUsed,
                 remoteRemaining = run.remoteRemaining,
                 markQuotaExceeded = run.markQuotaExceeded,
-                markInvalidKey = run.markInvalidKey
+                markInvalidKey = run.markInvalidKey,
+                retryAfterMs = run.retryAfterMs
             )
         }
         val out = mutableListOf<GatewayStoryMedia>()
@@ -302,7 +310,8 @@ class ExtractoProvider : GatewayProviderAdapter {
                 creditsUsed = run.creditsUsed,
                 remoteRemaining = run.remoteRemaining,
                 markQuotaExceeded = run.markQuotaExceeded,
-                markInvalidKey = run.markInvalidKey
+                markInvalidKey = run.markInvalidKey,
+                retryAfterMs = run.retryAfterMs
             )
         }
         val first = run.data.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
@@ -353,7 +362,8 @@ class ExtractoProvider : GatewayProviderAdapter {
             mapOf(
                 "directUrls" to listOf("https://www.instagram.com/$clean/"),
                 "resultsType" to "posts",
-                "resultsLimit" to 24
+                "resultsLimit" to 24,
+                "addParentData" to false
             ),
             globalBaseUrl
         )
@@ -367,7 +377,8 @@ class ExtractoProvider : GatewayProviderAdapter {
                 creditsUsed = run.creditsUsed,
                 remoteRemaining = run.remoteRemaining,
                 markQuotaExceeded = run.markQuotaExceeded,
-                markInvalidKey = run.markInvalidKey
+                markInvalidKey = run.markInvalidKey,
+                retryAfterMs = run.retryAfterMs
             )
         }
         val out = mutableListOf<InstagramPostItem>()
@@ -427,7 +438,8 @@ class ExtractoProvider : GatewayProviderAdapter {
                 creditsUsed = run.creditsUsed,
                 remoteRemaining = run.remoteRemaining,
                 markQuotaExceeded = run.markQuotaExceeded,
-                markInvalidKey = run.markInvalidKey
+                markInvalidKey = run.markInvalidKey,
+                retryAfterMs = run.retryAfterMs
             )
         }
         val out = mutableListOf<InstagramCommentItem>()

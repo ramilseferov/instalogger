@@ -686,6 +686,9 @@ pub enum GatewayKeysCmd {
         base_url: Option<String>,
         #[arg(long)]
         plan: Option<String>,
+        /// Custom monthly credit/call limit (1..10000000, overrides plan default)
+        #[arg(long)]
+        limit: Option<i64>,
         /// Routing priority 0..100 (0 = auto)
         #[arg(long)]
         priority: Option<i32>,
@@ -704,8 +707,22 @@ pub enum GatewayKeysCmd {
         #[arg(long)]
         all: bool,
     },
-    /// Update plan for a specific key slot
-    Plan { key_id: String, plan: String },
+    /// Update plan, custom monthly limit, label, or priority for a specific key slot
+    Plan {
+        key_id: String,
+        plan: String,
+        /// Optional custom monthly credit/call limit (1..10000000)
+        #[arg(long)]
+        limit: Option<i64>,
+        /// Optional updated display label
+        #[arg(long)]
+        label: Option<String>,
+        /// Optional updated routing priority (0..100)
+        #[arg(long)]
+        priority: Option<i32>,
+    },
+    /// Set any custom monthly credit/call limit (1..10000000) for a key slot
+    Limit { key_id: String, limit: i64 },
     /// Update routing priority (0..100, 0 = auto) for a specific key slot
     Priority { key_id: String, priority: i32 },
     /// Remove all API keys from the pool

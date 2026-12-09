@@ -64,10 +64,12 @@ PLANS: Dict[str, Dict[str, Any]] = {
     "pro": {"limit": 50_000, "min_interval": 0.25, "max_rps": 5},
     "ultra": {"limit": 250_000, "min_interval": 0.12, "max_rps": 10},
     "mega": {"limit": 1_000_000, "min_interval": 0.06, "max_rps": 20},
+    "custom": {"limit": 1_000, "min_interval": 0.45, "max_rps": 3},
 }
 
 _PACE_LOCK = threading.Lock()
 _LAST_CALL_MONO = 0.0
+_PER_KEY_LAST_MONO: Dict[str, float] = {}
 _THROTTLE_LOCK = threading.Lock()
 _THROTTLE_TIMESTAMPS: Dict[str, float] = {}
 
@@ -516,6 +518,19 @@ def _pace(min_interval: float) -> None:
         _LAST_CALL_MONO = time.monotonic()
 
 
+def _pace_key(key_id: str, min_interval: float) -> None:
+    """Per-key request pacer to avoid bursting concurrent requests on a single provider key."""
+    if min_interval <= 0:
+        return
+    with _PACE_LOCK:
+        now = time.monotonic()
+        last = _PER_KEY_LAST_MONO.get(key_id, 0.0)
+        wait = (last + min_interval) - now
+        if wait > 0:
+            time.sleep(min(wait, 3.0))
+        _PER_KEY_LAST_MONO[key_id] = time.monotonic()
+
+
 def _cache_get(db_path: str, cache_key: str) -> Optional[Dict[str, Any]]:
     conn = _open_db(db_path)
     if conn is None:
@@ -672,9 +687,53 @@ class RelayGatewayClient:
 
         candidates = _select_candidate_keys(cfg, capability=capability, preferred_key_id=preferred_key_id)
         if not candidates:
-            msg = f"No active API keys supporting '{capability}'"
-            _emit_throttled_log(f"gateway_no_keys_{capability}", 600.0, "W", msg)
-            return "RATE_LIMITED", empty_data, {"status": "RATE_LIMITED", "http_code": 429, "latency_ms": 0, "error": msg}
+            now_epoch = int(time.time())
+            capable_slots = [
+                s for s in all_slots if get_adapter(s.get("provider", "scraperapi")).supports(capability)
+            ]
+            cooling_capable = [
+                s for s in capable_slots
+                if s.get("status") == "active"
+                and int(s.get("monthly_used") or 0) < int(s.get("monthly_limit") or 1)
+                and int(s.get("cooldown_until") or 0) > now_epoch
+            ]
+            exhausted_capable = [
+                s for s in capable_slots
+                if s.get("status") == "quota_exceeded"
+                or (int(s.get("monthly_limit") or 0) > 0 and int(s.get("monthly_used") or 0) >= int(s.get("monthly_limit") or 0))
+            ]
+            active_providers = sorted({
+                str(s.get("provider") or "scraperapi")
+                for s in all_slots
+                if s.get("status") == "active"
+                and int(s.get("monthly_used") or 0) < int(s.get("monthly_limit") or 1)
+            })
+            if not capable_slots:
+                status_out = "UNSUPPORTED"
+                http_out = 0
+                msg = f"No configured provider supports '{capability}' (active={active_providers})"
+                _emit_log("D", f"Gateway skip {capability}: {msg}")
+            elif cooling_capable:
+                status_out = "RATE_LIMITED"
+                http_out = 429
+                msg = f"Capable keys for '{capability}' are cooling down after burst 429 ({len(cooling_capable)} cooling)"
+                _emit_throttled_log(f"gateway_no_keys_{capability}", 300.0, "W", msg)
+            elif len(exhausted_capable) == len(capable_slots):
+                status_out = "QUOTA_EXCEEDED"
+                http_out = 402
+                msg = f"All '{capability}'-capable API keys exhausted ({len(exhausted_capable)}/{len(capable_slots)})"
+                _emit_throttled_log(f"gateway_no_keys_{capability}", 300.0, "W", msg)
+            elif active_providers:
+                status_out = "UNSUPPORTED"
+                http_out = 0
+                msg = f"Active keys ({active_providers}) do not support '{capability}'"
+                _emit_log("D", f"Gateway skip {capability}: {msg}")
+            else:
+                status_out = "AUTH_ERROR"
+                http_out = 401
+                msg = f"No active API keys supporting '{capability}'"
+                _emit_throttled_log(f"gateway_no_keys_{capability}", 300.0, "W", msg)
+            return status_out, empty_data, {"status": status_out, "http_code": http_out, "latency_ms": 0, "error": msg}
 
         slot_by_id = {s["id"]: s for s in all_slots}
         global_base_url = cfg.get("base_url") or DEFAULT_BASE_URL
@@ -685,10 +744,21 @@ class RelayGatewayClient:
             "error": "No active keys succeeded",
         }
 
-        for cand in candidates:
+        for idx, cand in enumerate(candidates):
             slot = slot_by_id.get(cand["id"], cand)
             adapter = get_adapter(slot["provider"])
-            _pace(float(PLANS[slot["plan"]]["min_interval"]))
+            has_next = idx + 1 < len(candidates)
+            next_desc = (
+                f"failing over to [{candidates[idx + 1]['provider']}:{candidates[idx + 1]['label']}]"
+                if has_next
+                else "no capable keys left"
+            )
+            plan_info = PLANS.get(slot.get("plan") or "free", PLANS["free"])
+            min_interval = max(
+                float(plan_info["min_interval"]),
+                0.90 if slot.get("provider") == "extracto" else 0.60,
+            )
+            _pace_key(str(slot["id"]), min_interval)
             resp = invoke(adapter, slot, global_base_url)
 
             if resp.remote_remaining is not None:
@@ -722,8 +792,12 @@ class RelayGatewayClient:
                     all_slots, "quota_exceeded", resp.latency_ms, slot["last_error"],
                     db_path=self.db_path, updated_slot=slot, usage_delta=0,
                 )
-                _emit_log("W", f"Gateway [{slot['provider']}:{slot['label']}] quota exceeded — failing over")
-                last_meta = {**meta, "status": "RATE_LIMITED"}
+                _emit_log(
+                    "W",
+                    f"Gateway [{slot['provider']}:{slot['label']}] {capability} -> QUOTA_EXCEEDED "
+                    f"(HTTP {resp.http_code}, {resp.latency_ms}ms): {slot['last_error']} | {next_desc}",
+                )
+                last_meta = meta
                 continue
 
             if resp.status == "AUTH_ERROR":
@@ -735,12 +809,17 @@ class RelayGatewayClient:
                     all_slots, "auth_error", resp.latency_ms, slot["last_error"],
                     db_path=self.db_path, updated_slot=slot, usage_delta=0,
                 )
-                _emit_log("W", f"Gateway [{slot['provider']}:{slot['label']}] auth rejected — failing over")
+                _emit_log(
+                    "W",
+                    f"Gateway [{slot['provider']}:{slot['label']}] {capability} -> AUTH_ERROR "
+                    f"(HTTP {resp.http_code}, {resp.latency_ms}ms): {slot['last_error']} | {next_desc}",
+                )
                 last_meta = meta
                 continue
 
             if resp.status == "RATE_LIMITED":
-                slot["cooldown_until"] = int(time.time()) + BURST_COOLDOWN_SEC
+                cool_sec = resp.retry_after_sec if resp.retry_after_sec > 0 else BURST_COOLDOWN_SEC
+                slot["cooldown_until"] = int(time.time()) + cool_sec
                 slot["last_status"] = "rate_limited"
                 slot["last_error"] = resp.error or "HTTP 429 rate limited"
                 slot["last_latency_ms"] = resp.latency_ms
@@ -748,21 +827,30 @@ class RelayGatewayClient:
                     all_slots, "rate_limited", resp.latency_ms, slot["last_error"],
                     db_path=self.db_path, updated_slot=slot, usage_delta=0,
                 )
-                _emit_log("W", f"Gateway [{slot['provider']}:{slot['label']}] burst limited — failing over")
+                _emit_log(
+                    "W",
+                    f"Gateway [{slot['provider']}:{slot['label']}] {capability} -> RATE_LIMITED "
+                    f"(HTTP {resp.http_code}, {resp.latency_ms}ms, cooldown={cool_sec}s): {slot['last_error']} | {next_desc}",
+                )
                 last_meta = meta
                 continue
 
             if resp.status in ("NETWORK_ERROR", "API_ERROR", "UNSUPPORTED"):
-                slot["last_status"] = "network_error" if resp.status == "NETWORK_ERROR" else "error"
-                slot["last_error"] = resp.error or resp.status
-                slot["last_latency_ms"] = resp.latency_ms
-                _persist_pool_slots(
-                    all_slots, slot["last_status"], resp.latency_ms, slot["last_error"],
-                    db_path=self.db_path, updated_slot=slot, usage_delta=resp.credits_used,
+                if resp.status != "UNSUPPORTED":
+                    slot["last_status"] = "network_error" if resp.status == "NETWORK_ERROR" else "error"
+                    slot["last_error"] = resp.error or resp.status
+                    slot["last_latency_ms"] = resp.latency_ms
+                    _persist_pool_slots(
+                        all_slots, slot["last_status"], resp.latency_ms, slot["last_error"],
+                        db_path=self.db_path, updated_slot=slot, usage_delta=resp.credits_used,
+                    )
+                _emit_log(
+                    "D" if resp.status == "UNSUPPORTED" else "W",
+                    f"Gateway [{slot['provider']}:{slot['label']}] {capability} -> {resp.status} "
+                    f"(HTTP {resp.http_code}, {resp.latency_ms}ms): {resp.error or resp.status} | {next_desc}",
                 )
-                _emit_log("W", f"Gateway {capability} [{slot['provider']}:{slot['label']}] {resp.status}: {resp.error}")
                 last_meta = meta
-                if resp.status in ("API_ERROR", "NETWORK_ERROR") and len(candidates) > 1:
+                if has_next:
                     continue
                 return resp.status, empty_data, meta
 
@@ -776,7 +864,15 @@ class RelayGatewayClient:
                 all_slots, "ok", resp.latency_ms, "",
                 db_path=self.db_path, updated_slot=slot, usage_delta=resp.credits_used,
             )
-            _emit_log("D", f"Gateway {capability} [{slot['provider']}:{slot['label']}] {resp.status} ({resp.latency_ms}ms, {resp.credits_used} cr)")
+            rem_val = slot.get("remote_remaining")
+            if rem_val is None:
+                rem_val = max(0, int(slot.get("monthly_limit") or 0) - int(slot.get("monthly_used") or 0))
+            _emit_log(
+                "I",
+                f"Gateway [{slot['provider']}:{slot['label']}] {capability} -> {resp.status} "
+                f"(HTTP {resp.http_code}, {resp.latency_ms}ms, cr={resp.credits_used}, "
+                f"used={slot.get('monthly_used')}/{slot.get('monthly_limit')}, rem={rem_val})",
+            )
 
             data_out = resp.data if resp.data is not None else empty_data
             if cache_key and not preferred_key_id and resp.status in ("SUCCESS", "EMPTY", "PARTIAL"):
@@ -790,7 +886,7 @@ class RelayGatewayClient:
                 )
             return resp.status, data_out, meta
 
-        return str(last_meta.get("status") or "RATE_LIMITED"), empty_data, last_meta
+        return str(last_meta.get("status") or "QUOTA_EXCEEDED"), empty_data, last_meta
 
     # --- Normalized Public Operations (100% Backward Compatible) ---
 

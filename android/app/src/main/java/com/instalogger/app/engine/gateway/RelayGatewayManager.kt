@@ -62,7 +62,8 @@ enum class GatewayQuotaPlan(
     FREE("free", "Free (1K / mo)", "1K", 1_000, 650L, 2),
     PRO("pro", "Pro (50K / mo)", "50K", 50_000, 250L, 5),
     ULTRA("ultra", "Ultra (250K / mo)", "250K", 250_000, 120L, 10),
-    MEGA("mega", "Mega (1M / mo)", "1M", 1_000_000, 60L, 20);
+    MEGA("mega", "Mega (1M / mo)", "1M", 1_000_000, 60L, 20),
+    CUSTOM("custom", "Custom", "Custom", 0, 450L, 3);
 
     companion object {
         fun fromKey(raw: String?): GatewayQuotaPlan {
@@ -213,7 +214,7 @@ data class GatewayKeySlot(
     val monthlyLimit: Int
         get() = when {
             monthlyLimitOverride > 0 -> monthlyLimitOverride
-            plan == GatewayQuotaPlan.FREE -> provider.defaultFreeLimit
+            plan == GatewayQuotaPlan.FREE || plan == GatewayQuotaPlan.CUSTOM -> provider.defaultFreeLimit
             else -> plan.monthlyLimit
         }
     val capabilities: Set<String> get() = provider.capabilities
@@ -324,6 +325,15 @@ data class RelayGatewayState(
             order.filter { it in matched }
         }
     }
+
+    fun hasActiveKeyFor(feature: GatewayFeature): Boolean {
+        val required = RelayGatewayManager.capabilitiesForFeature(feature)
+        return keys.any { slot ->
+            slot.status == GatewayKeyStatus.ACTIVE &&
+                !slot.isQuotaReached &&
+                required.any { cap -> slot.supports(cap) }
+        }
+    }
 }
 
 /**
@@ -358,18 +368,19 @@ class RelayGatewayManager(context: Context) {
         val current = ensureCurrentPeriod(_state.value)
         val effectiveMode = resolveEffectiveMode(profilePolicy)
         if (effectiveMode == GatewayRoutingMode.OFF) return false
-        return feature == null || current.features.isEnabled(feature)
+        if (feature == null) return true
+        return current.features.isEnabled(feature) && current.hasActiveKeyFor(feature)
     }
 
     /**
      * Determines whether Cloud API Gateway should run BEFORE direct/native tiers.
-     * - PRIORITY mode: always true for enabled features.
+     * - PRIORITY mode: always true for enabled features with a capable active key.
      * - FALLBACK mode:
      *   - With a session: always tries direct authenticated tiers first.
      *   - Without a session: stories, highlights, and comments strictly require login on Instagram's
      *     native endpoints (where unauthenticated WebView/SSR fails or returns incomplete stubs),
-     *     so gateway-first is used automatically when operational. Profiles & posts still try fast
-     *     zero-login SSR first and fall back to gateway on miss/block.
+     *     so gateway-first is used automatically when an active capable key exists. Profiles & posts
+     *     still try fast zero-login SSR first and fall back to gateway on miss/block.
      */
     fun shouldTryFirst(
         feature: GatewayFeature,
@@ -378,6 +389,9 @@ class RelayGatewayManager(context: Context) {
     ): Boolean {
         val current = ensureCurrentPeriod(_state.value)
         if (!current.hasActiveKey || current.isDailyQuotaExceeded || !current.features.isEnabled(feature)) {
+            return false
+        }
+        if (!current.hasActiveKeyFor(feature)) {
             return false
         }
         val effectiveMode = resolveEffectiveMode(profilePolicy)
@@ -397,6 +411,9 @@ class RelayGatewayManager(context: Context) {
     ): Boolean {
         val current = ensureCurrentPeriod(_state.value)
         if (!current.hasActiveKey || current.isDailyQuotaExceeded || !current.features.isEnabled(feature)) {
+            return false
+        }
+        if (!current.hasActiveKeyFor(feature)) {
             return false
         }
         val effectiveMode = resolveEffectiveMode(profilePolicy)
@@ -467,7 +484,8 @@ class RelayGatewayManager(context: Context) {
         plan: GatewayQuotaPlan = _state.value.plan,
         provider: GatewayProviderId? = null,
         baseUrl: String? = null,
-        priority: Int = 0
+        priority: Int = 0,
+        monthlyLimitOverride: Int = 0
     ): Result<GatewayKeySlot> {
         val trimmed = rawKey.trim()
         if (trimmed.length < 8) {
@@ -479,6 +497,12 @@ class RelayGatewayManager(context: Context) {
             if (err != null) return Result.failure(IllegalArgumentException(err))
         }
         val resolvedProvider = provider ?: GatewayProviderId.detectFromApiKey(trimmed) ?: GatewayProviderId.SCRAPERAPI
+        val cleanOverride = monthlyLimitOverride.coerceIn(0, 10_000_000)
+        val resolvedPlan = when {
+            cleanOverride > 0 && plan == GatewayQuotaPlan.FREE && cleanOverride != resolvedProvider.defaultFreeLimit ->
+                GatewayQuotaPlan.CUSTOM
+            else -> plan
+        }
         synchronized(stateLock) {
             val secrets = loadSecretsLocked()
             if (secrets.values.any { it == trimmed }) {
@@ -496,8 +520,9 @@ class RelayGatewayManager(context: Context) {
                 maskedKey = maskApiKey(trimmed),
                 provider = resolvedProvider,
                 baseUrl = cleanBaseUrl,
-                plan = plan,
+                plan = resolvedPlan,
                 creditsUnit = resolvedProvider.creditsUnit,
+                monthlyLimitOverride = cleanOverride,
                 monthlyUsed = 0,
                 usageMonth = currentYearMonth(),
                 todayUsed = 0,
@@ -564,20 +589,41 @@ class RelayGatewayManager(context: Context) {
         }
     }
 
-    fun updateKeyMeta(keyId: String, label: String, plan: GatewayQuotaPlan) {
+    fun updateKeyMeta(
+        keyId: String,
+        label: String,
+        plan: GatewayQuotaPlan,
+        monthlyLimitOverride: Int? = null,
+        priority: Int? = null
+    ) {
         synchronized(stateLock) {
             val slots = loadSlotsMetaLocked(currentYearMonth(), currentYearMonthDay()).map { slot ->
                 if (slot.id != keyId) slot
                 else {
                     val cleanLabel = label.trim().ifBlank { slot.label }.take(32)
-                    val nextStatus = if (slot.status == GatewayKeyStatus.QUOTA_EXCEEDED && slot.monthlyUsed < plan.monthlyLimit) {
-                        GatewayKeyStatus.ACTIVE
-                    } else if (slot.status == GatewayKeyStatus.ACTIVE && slot.monthlyUsed >= plan.monthlyLimit) {
-                        GatewayKeyStatus.QUOTA_EXCEEDED
-                    } else {
-                        slot.status
+                    val nextOverride = monthlyLimitOverride?.coerceIn(0, 10_000_000) ?: slot.monthlyLimitOverride
+                    val effectiveLimit = when {
+                        nextOverride > 0 -> nextOverride
+                        plan == GatewayQuotaPlan.FREE || plan == GatewayQuotaPlan.CUSTOM -> slot.provider.defaultFreeLimit
+                        else -> plan.monthlyLimit
                     }
-                    slot.copy(label = cleanLabel, plan = plan, status = nextStatus)
+                    val nextStatus = when {
+                        slot.status == GatewayKeyStatus.PAUSED -> GatewayKeyStatus.PAUSED
+                        slot.status == GatewayKeyStatus.INVALID_KEY -> GatewayKeyStatus.INVALID_KEY
+                        effectiveLimit > 0 && slot.monthlyUsed >= effectiveLimit -> GatewayKeyStatus.QUOTA_EXCEEDED
+                        else -> GatewayKeyStatus.ACTIVE
+                    }
+                    val limitIncreased = effectiveLimit > slot.monthlyLimit
+                    slot.copy(
+                        label = cleanLabel,
+                        plan = plan,
+                        monthlyLimitOverride = nextOverride,
+                        priority = priority?.coerceIn(0, 100) ?: slot.priority,
+                        status = nextStatus,
+                        cooldownUntilMs = if (nextStatus == GatewayKeyStatus.ACTIVE && limitIncreased) 0L else slot.cooldownUntilMs,
+                        lastError = if (nextStatus == GatewayKeyStatus.ACTIVE && limitIncreased) null else slot.lastError,
+                        remoteRemaining = if (monthlyLimitOverride != null && monthlyLimitOverride != slot.monthlyLimitOverride) null else slot.remoteRemaining
+                    )
                 }
             }
             prefs.edit().putString(KEY_POOL_META_JSON, serializeSlots(slots)).apply()
@@ -997,7 +1043,7 @@ class RelayGatewayManager(context: Context) {
                 val limitOverride = (o.get("monthlyLimitOverride")?.takeIf { !it.isJsonNull }?.asInt ?: 0).coerceAtLeast(0)
                 val effectiveLimit = when {
                     limitOverride > 0 -> limitOverride
-                    plan == GatewayQuotaPlan.FREE -> provider.defaultFreeLimit
+                    plan == GatewayQuotaPlan.FREE || plan == GatewayQuotaPlan.CUSTOM -> provider.defaultFreeLimit
                     else -> plan.monthlyLimit
                 }
                 val slotMonth = o.get("usageMonth")?.asString ?: ""
@@ -1277,6 +1323,17 @@ class RelayGatewayManager(context: Context) {
             }
         }
 
+        fun capabilitiesForFeature(feature: GatewayFeature): Set<String> = when (feature) {
+            GatewayFeature.PROFILES -> setOf("profiles")
+            GatewayFeature.POSTS -> setOf("posts", "reels")
+            GatewayFeature.STORIES -> setOf("stories")
+            GatewayFeature.HIGHLIGHTS -> setOf("highlights", "highlight_items")
+            GatewayFeature.STORIES_AND_HIGHLIGHTS -> setOf("stories", "highlights", "highlight_items")
+            GatewayFeature.COMMENTS -> setOf("comments")
+            GatewayFeature.PROFILES_AND_MEDIA -> setOf("profiles", "posts", "reels")
+            GatewayFeature.AUDIENCE -> setOf("audience")
+        }
+
         fun explainDecisionForState(
             state: RelayGatewayState,
             feature: GatewayFeature,
@@ -1297,6 +1354,9 @@ class RelayGatewayManager(context: Context) {
             val effectiveMode = resolveEffectiveModeForState(state, profilePolicy)
             if (effectiveMode == GatewayRoutingMode.OFF) return "off"
             if (!state.features.isEnabled(feature)) return "feature_disabled(${feature.name})"
+            if (!state.hasActiveKeyFor(feature)) {
+                return "no_capable_key(${feature.name.lowercase(Locale.ROOT)})"
+            }
             return "allowed(mode=${effectiveMode.key},profile=${policy.key},keys=${state.activeKeyCount}/${state.keys.size},used=${state.todayUsed}d/${state.monthlyUsed}m)"
         }
 
@@ -1351,51 +1411,81 @@ class RelayGatewayManager(context: Context) {
         /**
          * Detects whether an HTTP response code + message indicates permanent monthly/credit quota
          * exhaustion (which should immediately auto-deactivate the key slot until reset/next month),
-         * as opposed to a transient per-second rate-limit burst.
+         * as opposed to a transient per-second/per-minute/concurrency rate-limit burst.
          */
         fun isQuotaExceededError(httpCode: Int, rawMessage: String?): Boolean {
             if (httpCode == 402) return true
             val low = rawMessage?.lowercase(Locale.ROOT).orEmpty()
             if (low.isBlank()) return false
 
-            val explicitMonthlyOrBillingHints = listOf(
-                "monthly",
-                "quota",
-                "credits",
-                "credit",
-                "billing",
-                "upgrade your plan",
-                "plan limit",
-                "allowance",
+            val hardCreditOrMonthlyHints = listOf(
+                "monthly quota",
+                "monthly limit",
+                "quota exceeded",
+                "quota exhausted",
+                "out of credits",
+                "no credits",
+                "0 credits",
+                "insufficient credits",
+                "credit balance",
+                "credits exhausted",
+                "credits depleted",
+                "payment required",
+                "subscription expired",
+                "billing limit",
+                "billing cycle",
+                "allowance exceeded",
+                "allowance reached",
                 "out of requests",
-                "insufficient"
+                "plan limit"
             )
-            val isExplicitMonthlyOrBilling = explicitMonthlyOrBillingHints.any { low.contains(it) }
+            if (hardCreditOrMonthlyHints.any { low.contains(it) }) {
+                return true
+            }
 
-            // Guard against transient per-second burst throttles such as:
-            // "Rate limit exceeded! You reached the limit of 2 requests per 1 seconds"
+            // Guard against transient burst / concurrency throttles — even if they include upsell wording
+            // like "Too many requests — rate limit exceeded for this minute. Upgrade your plan..."
             val transientBurstHints = listOf(
                 "rate limit",
+                "rate_limit",
                 "per second",
                 "per 1 second",
+                "per minute",
                 "requests per",
                 "req/s",
+                "rpm",
                 "too many requests",
                 "slow down",
-                "try again in",
-                "burst"
+                "try again",
+                "retry after",
+                "retry-after",
+                "burst",
+                "concurrent",
+                "concurrency",
+                "throttl"
             )
-            if (!isExplicitMonthlyOrBilling && transientBurstHints.any { low.contains(it) }) {
+            if (transientBurstHints.any { low.contains(it) }) {
                 return false
             }
 
-            val quotaHints = explicitMonthlyOrBillingHints + listOf(
-                "limit reached",
-                "limit exceeded",
-                "request limit",
-                "exhausted"
+            val softQuotaHints = listOf(
+                "monthly",
+                "quota",
+                "credit",
+                "billing",
+                "allowance",
+                "insufficient"
             )
-            return quotaHints.any { low.contains(it) }
+            return softQuotaHints.any { low.contains(it) } && (
+                low.contains("exceed") ||
+                    low.contains("exhaust") ||
+                    low.contains("reach") ||
+                    low.contains("limit") ||
+                    low.contains("insufficient") ||
+                    low.contains("out of") ||
+                    low.contains("depleted") ||
+                    low.contains("zero")
+                )
         }
 
         /**

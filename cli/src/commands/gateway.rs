@@ -171,6 +171,7 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                 provider,
                 base_url,
                 plan,
+                limit,
                 priority,
                 from_file,
                 stdin,
@@ -182,13 +183,22 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                     ctx.out.non_interactive,
                 )
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+                let clamped_limit = limit.filter(|&v| v > 0).map(|v| v.clamp(1, 10_000_000));
+                let effective_plan = plan.or_else(|| {
+                    if clamped_limit.is_some() {
+                        Some("custom".to_string())
+                    } else {
+                        None
+                    }
+                });
                 let payload = json!({
                     "add_key": {
                         "label": label,
                         "api_key": api_key,
                         "provider": provider,
                         "base_url": base_url,
-                        "plan": plan,
+                        "plan": effective_plan,
+                        "monthly_limit": clamped_limit,
                         "priority": priority,
                     }
                 });
@@ -247,15 +257,49 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                 }
                 Ok(())
             }
-            GatewayKeysCmd::Plan { key_id, plan } => {
+            GatewayKeysCmd::Plan {
+                key_id,
+                plan,
+                limit,
+                label,
+                priority,
+            } => {
+                let clamped_limit = limit.filter(|&v| v > 0).map(|v| v.clamp(1, 10_000_000));
                 let payload = json!({
-                    "update_key_plan": { "id": key_id, "plan": plan }
+                    "update_key_plan": {
+                        "id": key_id,
+                        "plan": plan,
+                        "monthly_limit": clamped_limit,
+                        "label": label,
+                        "priority": priority.map(|p| p.clamp(0, 100)),
+                    }
                 });
                 let gw = with_auth(ctx, || ctx.api.update_gateway(payload.clone())).await?;
                 if ctx.out.json {
                     ctx.out.print_json(&gw);
                 } else {
-                    ctx.out.ok("Updated API key plan.");
+                    ctx.out.ok("Updated API key settings.");
+                }
+                Ok(())
+            }
+            GatewayKeysCmd::Limit { key_id, limit } => {
+                if limit <= 0 {
+                    return Err(ApiError::BadRequest(
+                        "Monthly limit must be a positive integer (1..10000000)".into(),
+                    ));
+                }
+                let clamped = limit.clamp(1, 10_000_000);
+                let payload = json!({
+                    "update_key_plan": {
+                        "id": key_id,
+                        "monthly_limit": clamped,
+                    }
+                });
+                let gw = with_auth(ctx, || ctx.api.update_gateway(payload.clone())).await?;
+                if ctx.out.json {
+                    ctx.out.print_json(&gw);
+                } else {
+                    ctx.out.ok(&format!("Updated API key monthly limit to {}.", clamped));
                 }
                 Ok(())
             }

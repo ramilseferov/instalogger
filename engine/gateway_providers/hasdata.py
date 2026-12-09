@@ -11,6 +11,7 @@ from .base import (
     BaseProviderAdapter,
     classify_http_failure,
     host_pinned_http_request,
+    parse_retry_after_sec,
     parse_timestamp_sec,
     sanitize_media_url,
 )
@@ -34,7 +35,7 @@ class HasDataAdapter(BaseProviderAdapter):
     ) -> Tuple[bool, AdapterResponse, Any]:
         base = self.resolve_base_url(slot, global_base_url)
         url = f"{base}/{path.lstrip('/')}"
-        code, raw_body, _headers, latency_ms, net_err = host_pinned_http_request(
+        code, raw_body, headers, latency_ms, net_err = host_pinned_http_request(
             "GET",
             url,
             auth_headers={"x-api-key": slot["api_key"]},
@@ -50,9 +51,20 @@ class HasDataAdapter(BaseProviderAdapter):
                 parsed = None
 
         if net_err or not (200 <= code <= 299):
-            st, msg = classify_http_failure(code, parsed, net_err)
+            st, msg = classify_http_failure(code, parsed, net_err, raw_body=raw_body)
             # HasData charges 0 credits on failed requests
-            return False, AdapterResponse(status=st, http_code=code, latency_ms=latency_ms, error=msg, credits_used=0), parsed
+            return (
+                False,
+                AdapterResponse(
+                    status=st,
+                    http_code=code,
+                    latency_ms=latency_ms,
+                    error=msg,
+                    credits_used=0,
+                    retry_after_sec=parse_retry_after_sec(headers) if st == "RATE_LIMITED" else 0,
+                ),
+                parsed,
+            )
 
         if not isinstance(parsed, dict):
             return (
@@ -76,7 +88,7 @@ class HasDataAdapter(BaseProviderAdapter):
     def fetch_user_info(self, slot: Dict[str, Any], username: str, global_base_url: str = "") -> AdapterResponse:
         clean = username.strip().lstrip("@").lower()
         ok, resp, payload = self._get(
-            slot, "/scrape/instagram/profile", {"username": clean}, global_base_url=global_base_url
+            slot, "/scrape/instagram/profile", {"handle": clean}, global_base_url=global_base_url
         )
         if not ok:
             return resp
@@ -121,7 +133,7 @@ class HasDataAdapter(BaseProviderAdapter):
         global_base_url: str,
     ) -> AdapterResponse:
         clean = username.strip().lstrip("@").lower()
-        params: Dict[str, Any] = {"username": clean}
+        params: Dict[str, Any] = {"handle": clean}
         if cursor:
             params["nextPageToken"] = cursor
         ok, resp, payload = self._get(slot, path, params, global_base_url=global_base_url)

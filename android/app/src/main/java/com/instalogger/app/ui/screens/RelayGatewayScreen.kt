@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -60,6 +61,7 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -150,9 +152,11 @@ fun RelayGatewayScreen(
     var labelDraft by remember { mutableStateOf("") }
     var selectedProvider by remember { mutableStateOf(GatewayProviderId.APISH) }
     var customBaseUrlDraft by remember { mutableStateOf("") }
-    var selectedNewPlan by remember { mutableStateOf(GatewayQuotaPlan.FREE) }
+    var monthlyLimitDraft by remember { mutableStateOf(GatewayProviderId.APISH.defaultFreeLimit.toString()) }
+    var limitEditedManually by remember { mutableStateOf(false) }
     var showKeyText by remember { mutableStateOf(false) }
     var addKeyError by remember { mutableStateOf<String?>(null) }
+    var editingSlot by remember { mutableStateOf<GatewayKeySlot?>(null) }
 
     var testingKeyId by remember { mutableStateOf<String?>(null) }
     var isSyncingQuotas by remember { mutableStateOf(false) }
@@ -393,6 +397,10 @@ fun RelayGatewayScreen(
                                                 snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_reset))
                                             }
                                         },
+                                        onEdit = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            editingSlot = slot
+                                        },
                                         onDelete = {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             app.relayGatewayManager.removeApiKey(slot.id)
@@ -439,6 +447,9 @@ fun RelayGatewayScreen(
                                                 selected = sel,
                                                 onClick = {
                                                     selectedProvider = provider
+                                                    if (!limitEditedManually) {
+                                                        monthlyLimitDraft = provider.defaultFreeLimit.toString()
+                                                    }
                                                     addKeyError = null
                                                 },
                                                 label = { Text(provider.displayName, fontSize = 11.5.sp) },
@@ -467,6 +478,9 @@ fun RelayGatewayScreen(
                                             addKeyError = null
                                             GatewayProviderId.detectFromApiKey(nextKey)?.let { detected ->
                                                 selectedProvider = detected
+                                                if (!limitEditedManually) {
+                                                    monthlyLimitDraft = detected.defaultFreeLimit.toString()
+                                                }
                                             }
                                         },
                                         modifier = Modifier
@@ -522,25 +536,70 @@ fun RelayGatewayScreen(
                                         )
                                     }
 
+                                    Text(
+                                        text = stringResource(R.string.gateway_monthly_limit_label),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+
+                                    val currentLimitNum = monthlyLimitDraft.trim().toIntOrNull()
+                                    val limitPresets = remember(selectedProvider) {
+                                        linkedSetOf(
+                                            selectedProvider.defaultFreeLimit,
+                                            1_000,
+                                            2_500,
+                                            5_000,
+                                            10_000,
+                                            25_000,
+                                            50_000,
+                                            100_000,
+                                            250_000,
+                                            500_000,
+                                            1_000_000
+                                        ).toList().sorted()
+                                    }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .horizontalScroll(rememberScrollState()),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        GatewayQuotaPlan.entries.forEach { plan ->
-                                            val sel = selectedNewPlan == plan
+                                        limitPresets.forEach { preset ->
+                                            val sel = currentLimitNum == preset
                                             FilterChip(
                                                 selected = sel,
-                                                onClick = { selectedNewPlan = plan },
-                                                label = { Text(plan.label, fontSize = 11.5.sp) },
+                                                onClick = {
+                                                    monthlyLimitDraft = preset.toString()
+                                                    limitEditedManually = preset != selectedProvider.defaultFreeLimit
+                                                    addKeyError = null
+                                                },
+                                                label = { Text(formatCompactLimit(preset), fontSize = 11.5.sp) },
                                                 colors = FilterChipDefaults.filterChipColors(
                                                     selectedContainerColor = AccentBlue.copy(alpha = 0.16f),
                                                     selectedLabelColor = AccentBlue
-                                                )
+                                                ),
+                                                modifier = Modifier.testTag("gateway_limit_preset_$preset")
                                             )
                                         }
                                     }
+
+                                    OutlinedTextField(
+                                        value = monthlyLimitDraft,
+                                        onValueChange = { raw ->
+                                            val digits = raw.filter { it.isDigit() }.take(8)
+                                            monthlyLimitDraft = digits
+                                            limitEditedManually = true
+                                            addKeyError = null
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("gateway_monthly_limit_input"),
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        placeholder = { Text(stringResource(R.string.gateway_monthly_limit_hint)) }
+                                    )
 
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -554,6 +613,9 @@ fun RelayGatewayScreen(
                                                     keyDraft = pasted
                                                     GatewayProviderId.detectFromApiKey(pasted)?.let { detected ->
                                                         selectedProvider = detected
+                                                        if (!limitEditedManually) {
+                                                            monthlyLimitDraft = detected.defaultFreeLimit.toString()
+                                                        }
                                                     }
                                                     addKeyError = null
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -569,22 +631,31 @@ fun RelayGatewayScreen(
 
                                         Button(
                                             onClick = {
+                                                val parsedLimit = monthlyLimitDraft.trim().toIntOrNull()
+                                                if (parsedLimit == null || parsedLimit !in 1..10_000_000) {
+                                                    addKeyError = context.getString(R.string.gateway_monthly_limit_error)
+                                                    return@Button
+                                                }
+                                                val resolvedPlan = resolvePlanForLimit(parsedLimit, selectedProvider)
                                                 val res = app.relayGatewayManager.addApiKey(
                                                     rawKey = keyDraft,
                                                     label = labelDraft,
-                                                    plan = selectedNewPlan,
+                                                    plan = resolvedPlan,
                                                     provider = selectedProvider,
                                                     baseUrl = if (selectedProvider == GatewayProviderId.CUSTOM) {
                                                         customBaseUrlDraft.trim().ifBlank { null }
                                                     } else {
                                                         null
-                                                    }
+                                                    },
+                                                    monthlyLimitOverride = parsedLimit
                                                 )
                                                 res.fold(
                                                     onSuccess = {
                                                         keyDraft = ""
                                                         labelDraft = ""
                                                         customBaseUrlDraft = ""
+                                                        limitEditedManually = false
+                                                        monthlyLimitDraft = selectedProvider.defaultFreeLimit.toString()
                                                         showKeyText = false
                                                         addKeyError = null
                                                         showAddKeyForm = false
@@ -1002,6 +1073,195 @@ fun RelayGatewayScreen(
             }
         }
     }
+
+    editingSlot?.let { targetSlot ->
+        GatewayEditKeyDialog(
+            slot = targetSlot,
+            onDismiss = { editingSlot = null },
+            onSave = { nextLabel, nextLimit, nextPriority ->
+                val resolvedPlan = resolvePlanForLimit(nextLimit, targetSlot.provider)
+                app.relayGatewayManager.updateKeyMeta(
+                    keyId = targetSlot.id,
+                    label = nextLabel,
+                    plan = resolvedPlan,
+                    monthlyLimitOverride = nextLimit,
+                    priority = nextPriority
+                )
+                InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
+                editingSlot = null
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                scope.launch {
+                    snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_updated))
+                }
+            }
+        )
+    }
+}
+
+private fun formatCompactLimit(limit: Int): String = when {
+    limit >= 1_000_000 -> {
+        val m = limit / 1_000_000.0
+        if (limit % 1_000_000 == 0) "${limit / 1_000_000}M" else String.format(Locale.US, "%.1fM", m)
+    }
+    limit >= 1_000 -> {
+        val k = limit / 1_000.0
+        if (limit % 1_000 == 0) "${limit / 1_000}K" else String.format(Locale.US, "%.1fK", k)
+    }
+    else -> limit.toString()
+}
+
+private fun resolvePlanForLimit(limit: Int, provider: GatewayProviderId): GatewayQuotaPlan = when (limit) {
+    provider.defaultFreeLimit -> GatewayQuotaPlan.FREE
+    GatewayQuotaPlan.PRO.monthlyLimit -> GatewayQuotaPlan.PRO
+    GatewayQuotaPlan.ULTRA.monthlyLimit -> GatewayQuotaPlan.ULTRA
+    GatewayQuotaPlan.MEGA.monthlyLimit -> GatewayQuotaPlan.MEGA
+    else -> GatewayQuotaPlan.CUSTOM
+}
+
+@Composable
+private fun GatewayEditKeyDialog(
+    slot: GatewayKeySlot,
+    onDismiss: () -> Unit,
+    onSave: (label: String, monthlyLimit: Int, priority: Int) -> Unit
+) {
+    var label by remember(slot.id) { mutableStateOf(slot.label) }
+    var limitText by remember(slot.id) { mutableStateOf(slot.monthlyLimit.toString()) }
+    var priorityText by remember(slot.id) { mutableStateOf(slot.priority.toString()) }
+    var limitError by remember { mutableStateOf(false) }
+
+    val presets = remember(slot.provider) {
+        linkedSetOf(
+            slot.provider.defaultFreeLimit,
+            1_000,
+            2_500,
+            5_000,
+            10_000,
+            25_000,
+            50_000,
+            100_000,
+            250_000,
+            500_000,
+            1_000_000
+        ).toList().sorted()
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(22.dp),
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = stringResource(R.string.gateway_edit_key_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "${slot.provider.displayName} · ${slot.maskedKey}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it.take(32) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("gateway_edit_label_input"),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    label = { Text(stringResource(R.string.gateway_pool_label_hint)) }
+                )
+
+                Text(
+                    text = stringResource(R.string.gateway_monthly_limit_label),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                val parsedNum = limitText.trim().toIntOrNull()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    presets.forEach { preset ->
+                        FilterChip(
+                            selected = parsedNum == preset,
+                            onClick = {
+                                limitText = preset.toString()
+                                limitError = false
+                            },
+                            label = { Text(formatCompactLimit(preset), fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = AccentBlue.copy(alpha = 0.16f),
+                                selectedLabelColor = AccentBlue
+                            )
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = limitText,
+                    onValueChange = { raw ->
+                        limitText = raw.filter { it.isDigit() }.take(8)
+                        limitError = false
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("gateway_edit_limit_input"),
+                    singleLine = true,
+                    isError = limitError,
+                    supportingText = if (limitError) {
+                        { Text(stringResource(R.string.gateway_monthly_limit_error)) }
+                    } else null,
+                    shape = RoundedCornerShape(12.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    placeholder = { Text(stringResource(R.string.gateway_monthly_limit_hint)) }
+                )
+
+                OutlinedTextField(
+                    value = priorityText,
+                    onValueChange = { raw ->
+                        priorityText = raw.filter { it.isDigit() }.take(3)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("gateway_edit_priority_input"),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    label = { Text(stringResource(R.string.gateway_priority_label)) }
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val lim = limitText.trim().toIntOrNull()
+                    if (lim == null || lim !in 1..10_000_000) {
+                        limitError = true
+                        return@Button
+                    }
+                    val prio = (priorityText.trim().toIntOrNull() ?: 0).coerceIn(0, 100)
+                    onSave(label.trim().ifBlank { slot.label }, lim, prio)
+                },
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = AccentBlue),
+                modifier = Modifier.testTag("gateway_edit_save_button")
+            ) {
+                Text(stringResource(R.string.gateway_action_save), fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.gateway_action_cancel))
+            }
+        }
+    )
 }
 
 @Composable
@@ -1011,6 +1271,7 @@ private fun GatewayKeySlotRow(
     onTest: () -> Unit,
     onTogglePause: () -> Unit,
     onResetUsage: () -> Unit,
+    onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale.getDefault()) }
@@ -1104,7 +1365,9 @@ private fun GatewayKeySlotRow(
                     val unitText = if (slot.creditsUnit == "usd_cents") {
                         String.format(Locale.US, "$%.2f / $%.2f", slot.monthlyUsed / 100.0, slot.monthlyLimit / 100.0)
                     } else {
-                        "${numFmt.format(slot.monthlyUsed)} / ${numFmt.format(slot.monthlyLimit)} (${slot.plan.shortLabel})"
+                        val compactBadge = formatCompactLimit(slot.monthlyLimit)
+                        val prioBadge = if (slot.priority > 0) " · P${slot.priority}" else ""
+                        "${numFmt.format(slot.monthlyUsed)} / ${numFmt.format(slot.monthlyLimit)} ($compactBadge$prioBadge)"
                     }
                     val remoteSuffix = slot.remoteRemaining?.let { rem ->
                         val remFmt = if (slot.creditsUnit == "usd_cents") {
@@ -1201,6 +1464,19 @@ private fun GatewayKeySlotRow(
                             text = stringResource(if (isPaused) R.string.gateway_key_action_resume else R.string.gateway_key_action_pause),
                             fontSize = 12.sp
                         )
+                    }
+
+                    OutlinedButton(
+                        onClick = onEdit,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("gateway_key_edit_${slot.id}")
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.gateway_key_action_edit), fontSize = 12.sp)
                     }
 
                     if (slot.monthlyUsed > 0 || slot.isQuotaReached || slot.status == GatewayKeyStatus.INVALID_KEY) {

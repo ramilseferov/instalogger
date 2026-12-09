@@ -47,7 +47,7 @@ class HasDataProvider : GatewayProviderAdapter {
         globalBaseUrl: String
     ): ProviderCallOutcome<InstagramProfileSnapshot?> {
         val clean = RelayGatewayClient.sanitizeUsername(username)
-        val (raw, obj) = get(client, slot, apiKey, "/scrape/instagram/profile", mapOf("username" to clean), globalBaseUrl)
+        val (raw, obj) = get(client, slot, apiKey, "/scrape/instagram/profile", mapOf("handle" to clean), globalBaseUrl)
         if (raw.networkError != null || raw.code !in 200..299 || obj == null) {
             return ProviderHttpHelper.classifyFailure(raw, obj, null)
         }
@@ -86,7 +86,7 @@ class HasDataProvider : GatewayProviderAdapter {
         globalBaseUrl: String
     ): ProviderCallOutcome<List<InstagramPostItem>> {
         val clean = RelayGatewayClient.sanitizeUsername(username)
-        val (raw, obj) = get(client, slot, apiKey, path, mapOf("username" to clean), globalBaseUrl)
+        val (raw, obj) = get(client, slot, apiKey, path, mapOf("handle" to clean), globalBaseUrl)
         if (raw.networkError != null || raw.code !in 200..299 || obj == null) {
             return ProviderHttpHelper.classifyFailure(raw, obj, emptyList())
         }

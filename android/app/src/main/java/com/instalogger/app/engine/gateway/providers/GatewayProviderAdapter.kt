@@ -47,7 +47,8 @@ data class ProviderCallOutcome<T>(
     val nextCursor: String? = null,
     val markQuotaExceeded: Boolean = false,
     val markInvalidKey: Boolean = false,
-    val zeroCredit: Boolean = false
+    val zeroCredit: Boolean = false,
+    val retryAfterMs: Long = 0L
 )
 
 interface GatewayProviderAdapter {
@@ -164,7 +165,7 @@ interface GatewayProviderAdapter {
     ): ProviderCallOutcome<QuotaSyncSnapshot?> = unsupported(null, "sync_quota")
 
     fun <T> unsupported(emptyValue: T, cap: String): ProviderCallOutcome<T> = ProviderCallOutcome(
-        status = GatewayCallStatus.API_ERROR,
+        status = GatewayCallStatus.UNSUPPORTED,
         data = emptyValue,
         errorMessage = "Provider ${providerId.key} does not support $cap"
     )
@@ -295,27 +296,68 @@ internal object ProviderHttpHelper {
         return runCatching { JsonParser.parseString(t) }.getOrNull()
     }
 
-    fun extractError(el: JsonElement?, fallback: String): String {
+    fun extractError(el: JsonElement?, fallback: String, rawBody: String = ""): String {
+        var primary: String? = null
+        var validationDetail: String? = null
         if (el != null && el.isJsonObject) {
             val o = el.asJsonObject
             for (k in listOf("message", "error", "detail", "errorDescription")) {
                 val child = o.get(k) ?: continue
                 if (child.isJsonPrimitive) {
                     val s = runCatching { child.asString }.getOrNull()?.trim()
-                    if (!s.isNullOrBlank()) return s.take(220)
+                    if (!s.isNullOrBlank()) {
+                        primary = s
+                        break
+                    }
                 } else if (child.isJsonObject) {
                     val co = child.asJsonObject
                     for (ik in listOf("message", "detail", "type")) {
                         val ic = co.get(ik)
                         if (ic != null && ic.isJsonPrimitive) {
                             val s = runCatching { ic.asString }.getOrNull()?.trim()
-                            if (!s.isNullOrBlank()) return s.take(220)
+                            if (!s.isNullOrBlank()) {
+                                primary = s
+                                break
+                            }
                         }
+                    }
+                    if (primary != null) break
+                }
+            }
+            val errorsObj = o.get("errors")?.takeIf { it.isJsonObject }?.asJsonObject
+            if (errorsObj != null) {
+                for ((field, v) in errorsObj.entrySet()) {
+                    val firstMsg = when {
+                        v.isJsonArray && v.asJsonArray.size() > 0 && v.asJsonArray[0].isJsonPrimitive ->
+                            runCatching { v.asJsonArray[0].asString }.getOrNull()?.trim()
+                        v.isJsonPrimitive -> runCatching { v.asString }.getOrNull()?.trim()
+                        else -> null
+                    }
+                    if (!firstMsg.isNullOrBlank()) {
+                        validationDetail = "$field: $firstMsg"
+                        break
                     }
                 }
             }
         }
-        return fallback.take(220)
+        val assembled = when {
+            !primary.isNullOrBlank() && !validationDetail.isNullOrBlank() && !primary!!.contains(validationDetail!!, ignoreCase = true) ->
+                "$primary ($validationDetail)"
+            !primary.isNullOrBlank() -> primary!!
+            !validationDetail.isNullOrBlank() -> validationDetail!!
+            rawBody.isNotBlank() -> {
+                val snippet = rawBody.replace(Regex("\\s+"), " ").trim().take(160)
+                if (snippet.isNotBlank()) "$fallback — $snippet" else fallback
+            }
+            else -> fallback
+        }
+        return com.instalogger.app.engine.media.LogSanitizer.redact(assembled).take(220)
+    }
+
+    fun parseRetryAfterMs(headers: Map<String, String>, defaultMs: Long = 15_000L): Long {
+        val raw = headers["retry-after"]?.trim() ?: return defaultMs
+        val sec = raw.toLongOrNull() ?: return defaultMs
+        return (sec * 1000L).coerceIn(5_000L, 60_000L)
     }
 
     fun <T> classifyFailure(
@@ -330,15 +372,15 @@ internal object ProviderHttpHelper {
                 data = emptyValue,
                 httpCode = raw.code,
                 latencyMs = raw.latencyMs,
-                errorMessage = raw.networkError,
+                errorMessage = com.instalogger.app.engine.media.LogSanitizer.redact(raw.networkError).take(200),
                 creditsUsed = 0,
                 zeroCredit = zeroCredit
             )
         }
-        val msg = extractError(parsed, "HTTP ${raw.code} from gateway")
+        val msg = extractError(parsed, "HTTP ${raw.code} from gateway", raw.body)
         if (raw.code == 402 || (raw.code in listOf(400, 403, 429) && RelayGatewayManager.isQuotaExceededError(raw.code, msg))) {
             return ProviderCallOutcome(
-                status = GatewayCallStatus.RATE_LIMITED,
+                status = GatewayCallStatus.QUOTA_EXCEEDED,
                 data = emptyValue,
                 httpCode = raw.code,
                 latencyMs = raw.latencyMs,
@@ -368,7 +410,8 @@ internal object ProviderHttpHelper {
                 latencyMs = raw.latencyMs,
                 errorMessage = msg,
                 creditsUsed = 0,
-                zeroCredit = zeroCredit
+                zeroCredit = zeroCredit,
+                retryAfterMs = parseRetryAfterMs(raw.headers)
             )
         }
         if (raw.code == 404) {

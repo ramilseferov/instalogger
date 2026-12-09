@@ -13,6 +13,7 @@ from .base import (
     classify_http_failure,
     deterministic_idempotency_key,
     host_pinned_http_request,
+    parse_retry_after_sec,
     parse_timestamp_sec,
     sanitize_media_url,
 )
@@ -36,10 +37,10 @@ class ExtractoAdapter(BaseProviderAdapter):
         extra_headers: Optional[Dict[str, str]] = None,
         global_base_url: str = "",
         timeout_sec: int = 45,
-    ) -> Tuple[int, Any, int, Optional[str]]:
+    ) -> Tuple[int, Any, Dict[str, str], str, int, Optional[str]]:
         base = self.resolve_base_url(slot, global_base_url)
         url = f"{base}/{path.lstrip('/')}"
-        http_code, raw_body, _headers, latency_ms, net_err = host_pinned_http_request(
+        http_code, raw_body, headers, latency_ms, net_err = host_pinned_http_request(
             method,
             url,
             auth_headers={"X-API-KEY": slot["api_key"]},
@@ -55,7 +56,7 @@ class ExtractoAdapter(BaseProviderAdapter):
                 parsed = json.loads(raw_body)
             except Exception:
                 parsed = None
-        return http_code, parsed, latency_ms, net_err
+        return http_code, parsed, headers, raw_body, latency_ms, net_err
 
     def _run_parser(
         self,
@@ -66,19 +67,26 @@ class ExtractoAdapter(BaseProviderAdapter):
         max_wait_sec: float = 60.0,
     ) -> AdapterResponse:
         started = time.monotonic()
-        idem_key = deterministic_idempotency_key("extracto", tool, json.dumps(payload, sort_keys=True))
-        code, parsed, latency_ms, net_err = self._request(
+        wrapped_body = {"input": payload}
+        idem_key = deterministic_idempotency_key("extracto", tool, json.dumps(wrapped_body, sort_keys=True))
+        code, parsed, headers, raw_body, latency_ms, net_err = self._request(
             slot,
             "POST",
             f"/parsers/{tool}/queue",
-            json_body=payload,
+            json_body=wrapped_body,
             extra_headers={"Idempotency-Key": idem_key},
             global_base_url=global_base_url,
             timeout_sec=40,
         )
         if net_err or not (200 <= code <= 299) or not isinstance(parsed, dict):
-            st, msg = classify_http_failure(code, parsed, net_err)
-            return AdapterResponse(status=st, http_code=code, latency_ms=latency_ms, error=msg)
+            st, msg = classify_http_failure(code, parsed, net_err, raw_body=raw_body)
+            return AdapterResponse(
+                status=st,
+                http_code=code,
+                latency_ms=latency_ms,
+                error=msg,
+                retry_after_sec=parse_retry_after_sec(headers) if st == "RATE_LIMITED" else 0,
+            )
 
         meta = parsed.get("meta") if isinstance(parsed.get("meta"), dict) else {}
         credits_used = _opt_int(meta.get("credits_used") or parsed.get("credits_used")) or 0
@@ -110,17 +118,21 @@ class ExtractoAdapter(BaseProviderAdapter):
         backoff = 1.5
         deadline = started + max_wait_sec
         final_status = str(run_obj.get("status") or "queued").lower()
-        while final_status not in ("completed", "succeeded", "done", "failed", "error", "cancelled"):
+        run_error_detail = ""
+        terminal_success = ("ok", "partial", "completed", "succeeded", "done")
+        terminal_failure = ("failed", "error", "cancelled", "canceled")
+        terminal_all = terminal_success + terminal_failure
+        while final_status not in terminal_all:
             if time.monotonic() >= deadline:
                 return AdapterResponse(
                     status="NETWORK_ERROR",
                     http_code=408,
                     latency_ms=int((time.monotonic() - started) * 1000),
-                    error=f"Extracto run {run_id} timed out after {int(max_wait_sec)}s",
+                    error=f"Extracto run {run_id} timed out after {int(max_wait_sec)}s (last status='{final_status}')",
                 )
             time.sleep(min(backoff, max(0.2, deadline - time.monotonic())))
             backoff = min(4.0, backoff * 1.35)
-            p_code, p_json, _, p_err = self._request(
+            p_code, p_json, p_headers, p_raw, _, p_err = self._request(
                 slot,
                 "GET",
                 f"/parser-runs/{run_id}",
@@ -129,32 +141,37 @@ class ExtractoAdapter(BaseProviderAdapter):
                 timeout_sec=25,
             )
             if p_err or not (200 <= p_code <= 299) or not isinstance(p_json, dict):
-                st, msg = classify_http_failure(p_code, p_json, p_err)
+                st, msg = classify_http_failure(p_code, p_json, p_err, raw_body=p_raw)
                 return AdapterResponse(
                     status=st,
                     http_code=p_code,
                     latency_ms=int((time.monotonic() - started) * 1000),
                     error=msg,
+                    retry_after_sec=parse_retry_after_sec(p_headers) if st == "RATE_LIMITED" else 0,
                 )
             r_obj = p_json.get("run") if isinstance(p_json.get("run"), dict) else p_json
             final_status = str(r_obj.get("status") or "").lower()
+            run_error_detail = str(
+                r_obj.get("error") or r_obj.get("error_message") or r_obj.get("message") or p_json.get("message") or ""
+            ).strip()
             p_meta = p_json.get("meta") if isinstance(p_json.get("meta"), dict) else {}
             if _opt_int(p_meta.get("credits_used") or r_obj.get("credits_used")) is not None:
                 credits_used = _opt_int(p_meta.get("credits_used") or r_obj.get("credits_used")) or credits_used
             if _opt_int(p_meta.get("credits_remaining") or r_obj.get("credits_remaining")) is not None:
                 credits_rem = _opt_int(p_meta.get("credits_remaining") or r_obj.get("credits_remaining"))
 
-        if final_status in ("failed", "error", "cancelled"):
+        if final_status in terminal_failure:
+            detail_suffix = f": {run_error_detail}" if run_error_detail else ""
             return AdapterResponse(
                 status="API_ERROR",
                 http_code=500,
                 latency_ms=int((time.monotonic() - started) * 1000),
-                error=f"Extracto run {run_id} ended with status '{final_status}'",
+                error=f"Extracto run {run_id} ended with status '{final_status}'{detail_suffix}",
                 credits_used=credits_used,
                 remote_remaining=credits_rem,
             )
 
-        res_code, res_json, _, res_err = self._request(
+        res_code, res_json, res_headers, res_raw, _, res_err = self._request(
             slot,
             "GET",
             f"/parser-runs/{run_id}/results",
@@ -164,8 +181,14 @@ class ExtractoAdapter(BaseProviderAdapter):
         )
         total_ms = max(1, int((time.monotonic() - started) * 1000))
         if res_err or not (200 <= res_code <= 299):
-            st, msg = classify_http_failure(res_code, res_json, res_err)
-            return AdapterResponse(status=st, http_code=res_code, latency_ms=total_ms, error=msg)
+            st, msg = classify_http_failure(res_code, res_json, res_err, raw_body=res_raw)
+            return AdapterResponse(
+                status=st,
+                http_code=res_code,
+                latency_ms=total_ms,
+                error=msg,
+                retry_after_sec=parse_retry_after_sec(res_headers) if st == "RATE_LIMITED" else 0,
+            )
 
         items = (
             res_json
@@ -195,12 +218,19 @@ class ExtractoAdapter(BaseProviderAdapter):
         )
 
     def sync_quota(self, slot: Dict[str, Any], global_base_url: str = "") -> AdapterResponse:
-        code, parsed, latency_ms, net_err = self._request(
+        code, parsed, headers, raw_body, latency_ms, net_err = self._request(
             slot, "GET", "/limits", global_base_url=global_base_url, timeout_sec=20
         )
         if net_err or not (200 <= code <= 299) or not isinstance(parsed, dict):
-            st, msg = classify_http_failure(code, parsed, net_err)
-            return AdapterResponse(status=st, http_code=code, latency_ms=latency_ms, error=msg, zero_credit=True)
+            st, msg = classify_http_failure(code, parsed, net_err, raw_body=raw_body)
+            return AdapterResponse(
+                status=st,
+                http_code=code,
+                latency_ms=latency_ms,
+                error=msg,
+                zero_credit=True,
+                retry_after_sec=parse_retry_after_sec(headers) if st == "RATE_LIMITED" else 0,
+            )
 
         data = parsed.get("data") if isinstance(parsed.get("data"), dict) else parsed
         credits_obj = data.get("credits") if isinstance(data.get("credits"), dict) else data
@@ -327,6 +357,7 @@ class ExtractoAdapter(BaseProviderAdapter):
                 "directUrls": [f"https://www.instagram.com/{clean}/"],
                 "resultsType": "posts",
                 "resultsLimit": safe_limit,
+                "addParentData": False,
             },
             global_base_url=global_base_url,
         )

@@ -83,7 +83,11 @@ class SecurityAndGatewayTests(unittest.TestCase):
     def test_is_quota_exceeded_error(self):
         self.assertTrue(is_quota_exceeded_error(402, ""))
         self.assertTrue(is_quota_exceeded_error(429, "Monthly quota limit exceeded"))
+        self.assertTrue(is_quota_exceeded_error(429, "Insufficient credits remaining"))
         self.assertFalse(is_quota_exceeded_error(429, "Too many requests per second"))
+        self.assertFalse(is_quota_exceeded_error(429, "Rate limit exceeded. Upgrade your plan for higher RPM."))
+        self.assertFalse(is_quota_exceeded_error(429, "Concurrency limit reached"))
+        self.assertFalse(is_quota_exceeded_error(429, "Burst limit exceeded"))
 
     def test_sanitize_log_redacts_secrets(self):
         raw = "Cookie: sessionid=abcdef123456; csrftoken=xyz999 https://cdn.instagram.com/x?token=secret&oe=123"
@@ -264,10 +268,10 @@ class MultiProviderGatewayTests(unittest.TestCase):
             self.assertEqual(lim.remote_remaining, 2400)
             self.assertTrue(lim.zero_credit)
 
-            # Queue -> Poll -> Results for active 24h stories
+            # Queue -> Poll ("ok" official terminal status) -> Results for active 24h stories
             m_req.side_effect = [
                 (200, json.dumps({"run": {"id": "run_1", "status": "queued"}}), {}, 40, None),
-                (200, json.dumps({"run": {"id": "run_1", "status": "completed"}}), {}, 35, None),
+                (200, json.dumps({"run": {"id": "run_1", "status": "ok"}}), {}, 35, None),
                 (
                     200,
                     json.dumps({
@@ -290,6 +294,10 @@ class MultiProviderGatewayTests(unittest.TestCase):
             self.assertEqual(st_res.remote_remaining, 2398)
             self.assertEqual(len(st_res.data), 1)
             self.assertEqual(st_res.data[0]["media_type"], "video")
+            # Verify queue request wrapped payload inside {"input": {...}}
+            queue_call = m_req.call_args_list[1]
+            self.assertIn("input", queue_call.kwargs.get("json_body") or {})
+            self.assertEqual(queue_call.kwargs["json_body"]["input"]["usernames"], ["nasa"])
 
             # Direct results GIF comment normalization
             m_req.side_effect = None
@@ -351,10 +359,13 @@ class MultiProviderGatewayTests(unittest.TestCase):
             self.assertEqual(res.data[0]["media_type"], "gif")
             self.assertEqual(len(res.extra.get("post_slides") or []), 2)
 
-            # Error charges 0 credits
+            # Error charges 0 credits & profile call uses `handle` query param (not `username`)
             m_req.return_value = (500, json.dumps({"error": "fail"}), {}, 40, None)
             err = adapter.fetch_user_info(slot, "nasa")
             self.assertEqual(err.credits_used, 0)
+            called_params = m_req.call_args.kwargs.get("query_params") or {}
+            self.assertEqual(called_params.get("handle"), "nasa")
+            self.assertNotIn("username", called_params)
 
     def test_apify_adapter_limits_hidden_likes_and_partial_comments(self):
         import json
@@ -435,7 +446,7 @@ class MultiProviderGatewayTests(unittest.TestCase):
         client = RelayGatewayClient(db_path=db_path)
         with mock.patch("engine.gateway_providers.apish.host_pinned_http_request") as m_ash, \
              mock.patch("engine.gateway_providers.scraperapi.host_pinned_http_request") as m_scr, \
-             mock.patch("engine.relay_gateway._pace", return_value=None):
+             mock.patch("engine.relay_gateway._pace_key", return_value=None):
             m_ash.return_value = (402, json.dumps({"error": "Payment required / quota exceeded"}), {}, 30, None)
             m_scr.return_value = (
                 200,
@@ -465,6 +476,18 @@ class MultiProviderGatewayTests(unittest.TestCase):
             self.assertEqual(st2, "SUCCESS")
             self.assertTrue(meta2.get("cached"))
             self.assertEqual(m_scr.call_count, 0)
+
+    def test_unsupported_capability_returns_unsupported_not_rate_limited(self):
+        from engine.relay_gateway import RelayGatewayClient
+
+        db_path = self._make_temp_db([
+            {"id": "k_ext", "label": "ExtractoOnly", "api_key": "ext_2222", "provider": "extracto", "plan": "custom", "monthly_limit": 15000},
+        ])
+        client = RelayGatewayClient(db_path=db_path)
+        st, data, meta = client.fetch_highlights("nasa")
+        self.assertEqual(st, "UNSUPPORTED")
+        self.assertEqual(data, [])
+        self.assertIn("supports 'highlights'", meta.get("error", ""))
 
 
 if __name__ == "__main__":

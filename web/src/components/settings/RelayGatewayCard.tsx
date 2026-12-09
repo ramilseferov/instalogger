@@ -30,14 +30,54 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Pencil,
+  Check,
+  X,
 } from 'lucide-react';
 
-const PLANS: { id: RelayGatewayPlan; label: string; short: string }[] = [
-  { id: 'free', label: 'Free', short: 'Free' },
-  { id: 'pro', label: 'Pro (50K)', short: '50K' },
-  { id: 'ultra', label: 'Ultra (250K)', short: '250K' },
-  { id: 'mega', label: 'Mega (1M)', short: '1M' },
+const LIMIT_PRESETS: { value: number; label: string }[] = [
+  { value: 1_000, label: '1K' },
+  { value: 2_500, label: '2.5K' },
+  { value: 5_000, label: '5K' },
+  { value: 10_000, label: '10K' },
+  { value: 25_000, label: '25K' },
+  { value: 50_000, label: '50K' },
+  { value: 100_000, label: '100K' },
+  { value: 250_000, label: '250K' },
+  { value: 500_000, label: '500K' },
+  { value: 1_000_000, label: '1M' },
 ];
+
+const PROVIDER_DEFAULT_LIMITS: Record<string, number> = {
+  apish: 1_000,
+  extracto: 2_500,
+  hasdata: 1_000,
+  apify: 500,
+  scraperapi: 1_000,
+  custom: 1_000,
+};
+
+function resolvePlanForLimit(provider: string, limit: number): RelayGatewayPlan {
+  if (limit === (PROVIDER_DEFAULT_LIMITS[provider] ?? 1_000)) return 'free';
+  if (limit === 50_000) return 'pro';
+  if (limit === 250_000) return 'ultra';
+  if (limit === 1_000_000) return 'mega';
+  return 'custom';
+}
+
+function formatCompactLimit(limit: number): string {
+  if (limit >= 1_000_000) {
+    return limit % 1_000_000 === 0
+      ? `${limit / 1_000_000}M`
+      : `${(limit / 1_000_000).toFixed(1)}M`;
+  }
+  if (limit >= 1_000) {
+    return limit % 1_000 === 0
+      ? `${limit / 1_000}K`
+      : `${(limit / 1_000).toFixed(1)}K`;
+  }
+  return String(limit);
+}
 
 const PROVIDERS: { id: RelayGatewayProviderId; label: string; hint: string; zeroCredit: boolean }[] = [
   { id: 'apish', label: 'API.SH', hint: '1K free · Profiles/Posts/Highlights', zeroCredit: true },
@@ -101,10 +141,16 @@ interface GatewayCopy {
   keyPaused: string;
   keyResumed: string;
   keyReset: string;
+  keyUpdated: string;
   updateFailed: string;
   testFailed: string;
   testing: string;
   test: string;
+  edit: string;
+  save: string;
+  cancel: string;
+  monthlyLimitLabel: string;
+  monthlyLimitPlaceholder: string;
   pause: string;
   resume: string;
   reset: string;
@@ -156,10 +202,16 @@ const GATEWAY_COPY: Record<'az' | 'en' | 'tr' | 'ru', GatewayCopy> = {
     keyPaused: 'Açar dayandırıldı',
     keyResumed: 'Açar aktivləşdirildi',
     keyReset: 'Açar sayğacı sıfırlandı',
+    keyUpdated: 'Açar parametrləri yeniləndi',
     updateFailed: 'Yeniləmə alınmadı',
     testFailed: 'Bağlantı testi alınmadı',
     testing: 'Yoxlanır…',
     test: 'Yoxla',
+    edit: 'Düzəliş',
+    save: 'Saxla',
+    cancel: 'Ləğv et',
+    monthlyLimitLabel: 'Aylıq limit (istənilən rəqəm)',
+    monthlyLimitPlaceholder: 'Aylıq limit (məs. 5000, 15000)',
     pause: 'Dayandır',
     resume: 'Aktiv et',
     reset: 'Sıfırla',
@@ -228,10 +280,16 @@ const GATEWAY_COPY: Record<'az' | 'en' | 'tr' | 'ru', GatewayCopy> = {
     keyPaused: 'Key paused',
     keyResumed: 'Key resumed',
     keyReset: 'Key counter reset',
+    keyUpdated: 'Key settings updated',
     updateFailed: 'Update failed',
     testFailed: 'Connection test failed',
     testing: 'Testing…',
     test: 'Test',
+    edit: 'Edit',
+    save: 'Save',
+    cancel: 'Cancel',
+    monthlyLimitLabel: 'Monthly limit (any number)',
+    monthlyLimitPlaceholder: 'Monthly limit (e.g. 5000, 15000)',
     pause: 'Pause',
     resume: 'Resume',
     reset: 'Reset',
@@ -300,10 +358,16 @@ const GATEWAY_COPY: Record<'az' | 'en' | 'tr' | 'ru', GatewayCopy> = {
     keyPaused: 'Anahtar duraklatıldı',
     keyResumed: 'Anahtar etkinleştirildi',
     keyReset: 'Anahtar sayacı sıfırlandı',
+    keyUpdated: 'Anahtar ayarları güncellendi',
     updateFailed: 'Güncelleme başarısız',
     testFailed: 'Bağlantı testi başarısız',
     testing: 'Test ediliyor…',
     test: 'Test Et',
+    edit: 'Düzenle',
+    save: 'Kaydet',
+    cancel: 'İptal',
+    monthlyLimitLabel: 'Aylık limit (herhangi bir sayı)',
+    monthlyLimitPlaceholder: 'Aylık limit (örn. 5000, 15000)',
     pause: 'Duraklat',
     resume: 'Devam Et',
     reset: 'Sıfırla',
@@ -372,10 +436,16 @@ const GATEWAY_COPY: Record<'az' | 'en' | 'tr' | 'ru', GatewayCopy> = {
     keyPaused: 'Ключ на паузе',
     keyResumed: 'Ключ возобновлён',
     keyReset: 'Счётчик ключа сброшен',
+    keyUpdated: 'Параметры ключа обновлены',
     updateFailed: 'Ошибка обновления',
     testFailed: 'Ошибка проверки соединения',
     testing: 'Проверка…',
     test: 'Тест',
+    edit: 'Изменить',
+    save: 'Сохранить',
+    cancel: 'Отмена',
+    monthlyLimitLabel: 'Месячный лимит (любое число)',
+    monthlyLimitPlaceholder: 'Месячный лимит (напр. 5000, 15000)',
     pause: 'Пауза',
     resume: 'Возобновить',
     reset: 'Сброс',
@@ -430,10 +500,16 @@ export const RelayGatewayCard: React.FC = () => {
   const [keyInput, setKeyInput] = useState('');
   const [customBaseUrlInput, setCustomBaseUrlInput] = useState('');
   const [priorityInput, setPriorityInput] = useState('');
-  const [planInput, setPlanInput] = useState<RelayGatewayPlan>('free');
+  const [limitInput, setLimitInput] = useState('1000');
+  const [limitTouched, setLimitTouched] = useState(false);
   const [showKey, setShowKey] = useState(false);
   const [endpointDraft, setEndpointDraft] = useState('');
   const [advancedOpen, setAdvancedOpen] = useState(false);
+
+  const [editingKeyId, setEditingKeyId] = useState<string | null>(null);
+  const [editLabel, setEditLabel] = useState('');
+  const [editLimit, setEditLimit] = useState('');
+  const [editPriority, setEditPriority] = useState('0');
 
   const [saving, setSaving] = useState(false);
   const [syncingQuotas, setSyncingQuotas] = useState(false);
@@ -480,16 +556,31 @@ export const RelayGatewayCard: React.FC = () => {
     }
   };
 
+  const handleProviderSelect = (nextProvider: RelayGatewayProviderId) => {
+    setProviderInput(nextProvider);
+    if (!limitTouched) {
+      setLimitInput(String(PROVIDER_DEFAULT_LIMITS[nextProvider] ?? 1_000));
+    }
+  };
+
   const handleAddKey = async () => {
     const trimmed = keyInput.trim();
     if (!trimmed) return;
     const parsedPriority = Number.parseInt(priorityInput.trim(), 10);
+    const rawLimit = Number.parseInt(limitInput.replace(/[^0-9]/g, ''), 10);
+    const defaultLim = PROVIDER_DEFAULT_LIMITS[providerInput] ?? 1_000;
+    const effectiveLimit =
+      Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.max(1, Math.min(10_000_000, rawLimit))
+        : defaultLim;
+    const resolvedPlan = resolvePlanForLimit(providerInput, effectiveLimit);
     await applyUpdate(
       {
         add_key: {
           label: labelInput.trim() || undefined,
           api_key: trimmed,
-          plan: planInput,
+          plan: resolvedPlan,
+          monthly_limit: effectiveLimit,
           provider: providerInput,
           base_url:
             providerInput === 'custom' && customBaseUrlInput.trim()
@@ -506,9 +597,44 @@ export const RelayGatewayCard: React.FC = () => {
     setLabelInput('');
     setCustomBaseUrlInput('');
     setPriorityInput('');
+    setLimitTouched(false);
+    setLimitInput(String(PROVIDER_DEFAULT_LIMITS[providerInput] ?? 1_000));
     setShowKey(false);
     setAddOpen(false);
     setTestResult(null);
+  };
+
+  const startEditKey = (slot: RelayGatewayKeySlot) => {
+    setEditingKeyId(slot.id);
+    setEditLabel(slot.label || '');
+    setEditLimit(String(slot.monthly_limit || 1_000));
+    setEditPriority(String(slot.priority ?? 0));
+  };
+
+  const handleSaveEditKey = async (slot: RelayGatewayKeySlot) => {
+    const rawLimit = Number.parseInt(editLimit.replace(/[^0-9]/g, ''), 10);
+    const effectiveLimit =
+      Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.max(1, Math.min(10_000_000, rawLimit))
+        : slot.monthly_limit;
+    const parsedPriority = Number.parseInt(editPriority.trim(), 10);
+    const clampedPriority = Number.isFinite(parsedPriority)
+      ? Math.max(0, Math.min(100, parsedPriority))
+      : slot.priority ?? 0;
+    const resolvedPlan = resolvePlanForLimit(slot.provider || 'scraperapi', effectiveLimit);
+    await applyUpdate(
+      {
+        update_key_plan: {
+          id: slot.id,
+          plan: resolvedPlan,
+          monthly_limit: effectiveLimit,
+          label: editLabel.trim() || slot.label,
+          priority: clampedPriority,
+        },
+      },
+      copy.keyUpdated
+    );
+    setEditingKeyId(null);
   };
 
   const handleSyncQuotas = async () => {
@@ -778,8 +904,8 @@ export const RelayGatewayCard: React.FC = () => {
                           <span className="text-[11px] font-mono text-[var(--text-muted)]">
                             {slot.key_masked}
                           </span>
-                          <span className="text-[10px] uppercase font-medium px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
-                            {slot.plan}
+                          <span className="text-[10px] font-mono font-medium px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                            {formatCompactLimit(slot.monthly_limit)}
                           </span>
                           {slot.priority && slot.priority > 0 ? (
                             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/12 text-amber-700 dark:text-amber-400">
@@ -822,49 +948,128 @@ export const RelayGatewayCard: React.FC = () => {
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-end gap-1.5">
-                      <button
-                        type="button"
-                        disabled={saving || testingKeyId !== null}
-                        onClick={() => handleTest(slot.id)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-                      >
-                        <Zap size={11} />
-                        {isTestingThis ? copy.testing : copy.test}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={saving}
-                        onClick={() =>
-                          applyUpdate(
-                            { toggle_pause_key_id: slot.id },
-                            slot.status === 'paused' ? copy.keyResumed : copy.keyPaused
-                          )
-                        }
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-                      >
-                        {slot.status === 'paused' ? <Play size={11} /> : <Pause size={11} />}
-                        {slot.status === 'paused' ? copy.resume : copy.pause}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={saving}
-                        onClick={() => applyUpdate({ reset_key_id: slot.id }, copy.keyReset)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-                      >
-                        <RotateCcw size={11} />
-                        {copy.reset}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={saving}
-                        onClick={() => applyUpdate({ remove_key_id: slot.id }, copy.keyRemoved)}
-                        title={copy.remove}
-                        className="p-1.5 rounded-lg border border-[var(--border-subtle)] text-red-500 hover:bg-red-500/10 transition-colors"
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </div>
+                    {editingKeyId === slot.id ? (
+                      <div className="rounded-lg border border-[#0C7FF2]/30 bg-[var(--bg-surface)] p-2.5 space-y-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <input
+                            type="text"
+                            value={editLabel}
+                            onChange={(e) => setEditLabel(e.target.value)}
+                            placeholder={copy.labelPlaceholder}
+                            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#0C7FF2]"
+                          />
+                          <input
+                            type="number"
+                            min={1}
+                            max={10000000}
+                            value={editLimit}
+                            onChange={(e) => setEditLimit(e.target.value)}
+                            placeholder={copy.monthlyLimitPlaceholder}
+                            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 px-2.5 py-1.5 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[#0C7FF2]"
+                          />
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            value={editPriority}
+                            onChange={(e) => setEditPriority(e.target.value)}
+                            placeholder={copy.priorityPlaceholder}
+                            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 px-2.5 py-1.5 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[#0C7FF2]"
+                          />
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {LIMIT_PRESETS.map((preset) => {
+                            const selected = Number.parseInt(editLimit, 10) === preset.value;
+                            return (
+                              <button
+                                key={preset.value}
+                                type="button"
+                                onClick={() => setEditLimit(String(preset.value))}
+                                className={`px-2 py-0.5 rounded-md border text-[10px] font-medium transition-colors ${
+                                  selected
+                                    ? 'border-[#0C7FF2] bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
+                                    : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 text-[var(--text-secondary)]'
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingKeyId(null)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          >
+                            <X size={11} />
+                            {copy.cancel}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => handleSaveEditKey(slot)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-[#0C7FF2] text-white hover:opacity-90"
+                          >
+                            <Check size={11} />
+                            {copy.save}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          disabled={saving || testingKeyId !== null}
+                          onClick={() => handleTest(slot.id)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                        >
+                          <Zap size={11} />
+                          {isTestingThis ? copy.testing : copy.test}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => startEditKey(slot)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                        >
+                          <Pencil size={11} />
+                          {copy.edit}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() =>
+                            applyUpdate(
+                              { toggle_pause_key_id: slot.id },
+                              slot.status === 'paused' ? copy.keyResumed : copy.keyPaused
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                        >
+                          {slot.status === 'paused' ? <Play size={11} /> : <Pause size={11} />}
+                          {slot.status === 'paused' ? copy.resume : copy.pause}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => applyUpdate({ reset_key_id: slot.id }, copy.keyReset)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                        >
+                          <RotateCcw size={11} />
+                          {copy.reset}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => applyUpdate({ remove_key_id: slot.id }, copy.keyRemoved)}
+                          title={copy.remove}
+                          className="p-1.5 rounded-lg border border-[var(--border-subtle)] text-red-500 hover:bg-red-500/10 transition-colors"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -887,7 +1092,7 @@ export const RelayGatewayCard: React.FC = () => {
                     <button
                       key={p.id}
                       type="button"
-                      onClick={() => setProviderInput(p.id)}
+                      onClick={() => handleProviderSelect(p.id)}
                       className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
                         providerInput === p.id
                           ? 'border-[#0C7FF2] bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
@@ -910,6 +1115,18 @@ export const RelayGatewayCard: React.FC = () => {
                 />
                 <input
                   type="number"
+                  min={1}
+                  max={10000000}
+                  value={limitInput}
+                  onChange={(e) => {
+                    setLimitInput(e.target.value);
+                    setLimitTouched(true);
+                  }}
+                  placeholder={copy.monthlyLimitPlaceholder}
+                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#0C7FF2]"
+                />
+                <input
+                  type="number"
                   min={0}
                   max={100}
                   value={priorityInput}
@@ -917,21 +1134,32 @@ export const RelayGatewayCard: React.FC = () => {
                   placeholder={copy.priorityPlaceholder}
                   className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#0C7FF2]"
                 />
-                <div className="grid grid-cols-4 gap-1">
-                  {PLANS.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => setPlanInput(p.id)}
-                      className={`rounded-lg border text-[11px] font-medium py-1.5 transition-colors ${
-                        planInput === p.id
-                          ? 'border-[#0C7FF2] bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      {p.short}
-                    </button>
-                  ))}
+              </div>
+
+              {/* Quick Monthly Limit Presets */}
+              <div className="space-y-1">
+                <div className="text-[11px] text-[var(--text-muted)]">{copy.monthlyLimitLabel}</div>
+                <div className="flex flex-wrap gap-1">
+                  {LIMIT_PRESETS.map((preset) => {
+                    const selected = Number.parseInt(limitInput, 10) === preset.value;
+                    return (
+                      <button
+                        key={preset.value}
+                        type="button"
+                        onClick={() => {
+                          setLimitInput(String(preset.value));
+                          setLimitTouched(true);
+                        }}
+                        className={`px-2 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                          selected
+                            ? 'border-[#0C7FF2] bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -954,7 +1182,7 @@ export const RelayGatewayCard: React.FC = () => {
                       const nextVal = e.target.value;
                       setKeyInput(nextVal);
                       const detected = detectProviderFromKey(nextVal);
-                      if (detected) setProviderInput(detected);
+                      if (detected) handleProviderSelect(detected);
                     }}
                     placeholder={copy.keyPlaceholder}
                     autoComplete="off"

@@ -512,7 +512,7 @@ export interface ActivityHeatmapResponse {
 }
 
 export type RelayGatewayMode = 'off' | 'fallback' | 'priority';
-export type RelayGatewayPlan = 'free' | 'pro' | 'ultra' | 'mega';
+export type RelayGatewayPlan = 'free' | 'pro' | 'ultra' | 'mega' | 'custom';
 export type RelayGatewayKeyStatus = 'active' | 'quota_exceeded' | 'invalid_key' | 'paused';
 export type RelayGatewayProviderId = 'apish' | 'extracto' | 'hasdata' | 'apify' | 'scraperapi' | 'custom';
 
@@ -637,8 +637,10 @@ export interface RelayGatewayUpdatePayload {
   reset_key_id?: string;
   update_key_plan?: {
     id: string;
-    plan: RelayGatewayPlan;
+    plan?: RelayGatewayPlan;
     monthly_limit?: number;
+    label?: string;
+    priority?: number;
   };
   update_key_priority?: {
     id: string;

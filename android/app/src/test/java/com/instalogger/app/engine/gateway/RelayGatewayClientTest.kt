@@ -503,5 +503,70 @@ class RelayGatewayClientTest {
             )
         )
     }
+
+    @Test
+    fun burst429WithUpsellText_isNeverMarkedPermanentQuotaExhaustion() {
+        assertFalse(RelayGatewayManager.isQuotaExceededError(429, "Rate limit exceeded. Upgrade your plan for higher RPM."))
+        assertFalse(RelayGatewayManager.isQuotaExceededError(429, "Concurrency limit reached on your plan"))
+        assertFalse(RelayGatewayManager.isQuotaExceededError(429, "Too many requests per minute, slow down"))
+        assertFalse(RelayGatewayManager.isQuotaExceededError(429, "Burst limit exceeded"))
+        assertTrue(RelayGatewayManager.isQuotaExceededError(429, "Monthly quota exceeded"))
+        assertTrue(RelayGatewayManager.isQuotaExceededError(429, "You have 0 credits remaining"))
+        assertTrue(RelayGatewayManager.isQuotaExceededError(402, "Payment required"))
+    }
+
+    @Test
+    fun customMonthlyLimit_andCapabilityAwareDecision_workCorrectly() {
+        val customExtracto = GatewayKeySlot(
+            id = "k_custom",
+            label = "Extracto Custom",
+            maskedKey = "••••9999",
+            provider = GatewayProviderId.EXTRACTO,
+            plan = GatewayQuotaPlan.CUSTOM,
+            monthlyLimitOverride = 15_000,
+            monthlyUsed = 120,
+            status = GatewayKeyStatus.ACTIVE
+        )
+        assertEquals(15_000, customExtracto.monthlyLimit)
+        assertEquals(14_880, customExtracto.monthlyLimit - customExtracto.monthlyUsed)
+        assertTrue(customExtracto.isUsable())
+
+        val state = RelayGatewayState(
+            keys = listOf(customExtracto),
+            hasKey = true,
+            mode = GatewayRoutingMode.FALLBACK
+        )
+        assertTrue(state.hasActiveKeyFor(GatewayFeature.STORIES))
+        assertFalse(state.hasActiveKeyFor(GatewayFeature.HIGHLIGHTS))
+        assertEquals(
+            "no_capable_key(highlights)",
+            RelayGatewayManager.explainDecisionForState(state, GatewayFeature.HIGHLIGHTS, TargetGatewayPolicy.GLOBAL.key)
+        )
+        assertTrue(
+            RelayGatewayManager.explainDecisionForState(state, GatewayFeature.STORIES, TargetGatewayPolicy.GLOBAL.key)
+                .startsWith("allowed(mode=fallback")
+        )
+    }
+
+    @Test
+    fun providerHttpHelper_extractError_surfacesLaravelValidationAndRawSnippet() {
+        val laravelJson = JsonParser.parseString(
+            """{"message":"The input field is required.","errors":{"input":["The input field is required."]}}"""
+        )
+        val extracted = com.instalogger.app.engine.gateway.providers.ProviderHttpHelper.extractError(
+            laravelJson,
+            "HTTP 422"
+        )
+        assertTrue(extracted.contains("The input field is required."))
+
+        val fallbackSnippet = com.instalogger.app.engine.gateway.providers.ProviderHttpHelper.extractError(
+            null,
+            "HTTP 502",
+            rawBody = "Bad Gateway upstream timeout api_key=secret123456"
+        )
+        assertTrue(fallbackSnippet.contains("Bad Gateway"))
+        assertFalse(fallbackSnippet.contains("secret123456"))
+    }
 }
+
 

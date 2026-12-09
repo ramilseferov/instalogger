@@ -101,8 +101,14 @@ pub struct AddKeyPayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateKeyPlanPayload {
     pub id: String,
-    pub plan: String,
+    #[serde(default)]
+    pub plan: Option<String>,
+    #[serde(default)]
     pub monthly_limit: Option<i64>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub priority: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -310,6 +316,7 @@ pub fn normalize_plan(plan: &str) -> &'static str {
         "pro" => "pro",
         "ultra" => "ultra",
         "mega" => "mega",
+        "custom" => "custom",
         _ => "free",
     }
 }
@@ -906,15 +913,38 @@ pub async fn update_gateway(
 
     if let Some(ref upd_plan) = payload.update_key_plan {
         if let Some(slot) = pool.iter_mut().find(|k| k.id == upd_plan.id) {
-            let p = normalize_plan(&upd_plan.plan);
-            slot.plan = p.to_string();
-            slot.monthly_limit = upd_plan
+            if let Some(ref raw_label) = upd_plan.label {
+                let trimmed_label = raw_label.trim();
+                if !trimmed_label.is_empty() {
+                    slot.label = trimmed_label.chars().take(40).collect();
+                }
+            }
+            if let Some(prio) = upd_plan.priority {
+                slot.priority = prio.clamp(0, 100);
+            }
+            let explicit_limit = upd_plan
                 .monthly_limit
                 .filter(|&v| v > 0)
-                .map(|v| v.clamp(1, 10_000_000))
-                .unwrap_or_else(|| provider_default_limit(&slot.provider, p));
+                .map(|v| v.clamp(1, 10_000_000));
+            if let Some(ref raw_plan) = upd_plan.plan {
+                let p = normalize_plan(raw_plan);
+                slot.plan = p.to_string();
+                slot.monthly_limit = explicit_limit
+                    .unwrap_or_else(|| provider_default_limit(&slot.provider, p));
+            } else if let Some(lim) = explicit_limit {
+                slot.monthly_limit = lim;
+                slot.plan = match lim {
+                    50_000 => "pro".to_string(),
+                    250_000 => "ultra".to_string(),
+                    1_000_000 => "mega".to_string(),
+                    v if v == provider_default_limit(&slot.provider, "free") => "free".to_string(),
+                    _ => "custom".to_string(),
+                };
+            }
             if slot.status == "quota_exceeded" && slot.monthly_used < slot.monthly_limit {
                 slot.status = "active".to_string();
+                slot.cooldown_until = 0;
+                slot.last_error.clear();
             }
             pool_dirty = true;
         }

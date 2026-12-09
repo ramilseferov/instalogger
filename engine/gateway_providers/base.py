@@ -13,21 +13,51 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlencode, urlparse
 
-_QUOTA_KEYWORDS = (
-    "quota",
-    "limit exceeded",
-    "limit reached",
+_HARD_QUOTA_KEYWORDS = (
+    "monthly quota",
     "monthly limit",
-    "credit",
-    "insufficient",
-    "exhausted",
-    "plan limit",
-    "upgrade your plan",
+    "quota exceeded",
+    "quota exhausted",
+    "out of credits",
+    "no credits",
+    "0 credits",
+    "insufficient credits",
+    "credit balance",
+    "credits exhausted",
+    "credits depleted",
+    "payment required",
+    "subscription expired",
+    "billing limit",
+    "billing cycle",
+    "allowance exceeded",
+    "allowance reached",
     "out of requests",
     "no requests left",
-    "subscription expired",
-    "payment required",
+    "plan limit",
 )
+
+_TRANSIENT_BURST_KEYWORDS = (
+    "rate limit",
+    "rate_limit",
+    "per second",
+    "per 1 second",
+    "per minute",
+    "requests per",
+    "req/s",
+    "rpm",
+    "too many requests",
+    "slow down",
+    "try again",
+    "retry after",
+    "retry-after",
+    "burst",
+    "concurrent",
+    "concurrency",
+    "throttl",
+)
+
+_SOFT_QUOTA_NOUNS = ("monthly", "quota", "credit", "billing", "allowance", "insufficient")
+_SOFT_QUOTA_VERBS = ("exceed", "exhaust", "reach", "limit", "insufficient", "out of", "depleted", "zero")
 
 _ALLOWED_MEDIA_HOST_SUFFIXES = (
     ".cdninstagram.com",
@@ -109,12 +139,17 @@ def sanitize_media_url(raw_url: Optional[str]) -> str:
 
 
 def is_quota_error(http_code: int, raw_message: str = "") -> bool:
+    """Return True only for genuine monthly/credit quota exhaustion, never transient burst 429s."""
     if http_code == 402:
         return True
     msg = (raw_message or "").strip().lower()
     if not msg:
         return False
-    return any(kw in msg for kw in _QUOTA_KEYWORDS)
+    if any(kw in msg for kw in _HARD_QUOTA_KEYWORDS):
+        return True
+    if any(kw in msg for kw in _TRANSIENT_BURST_KEYWORDS):
+        return False
+    return any(n in msg for n in _SOFT_QUOTA_NOUNS) and any(v in msg for v in _SOFT_QUOTA_VERBS)
 
 
 def parse_timestamp_sec(raw: Any) -> int:
@@ -323,25 +358,63 @@ def host_pinned_http_request(
         return 0, "", {}, latency_ms, redact_proxy_uri(f"{type(exc).__name__}: {str(exc)}")[:180]
 
 
-def extract_error_message(parsed_json: Any, fallback: str = "") -> str:
+def extract_error_message(parsed_json: Any, fallback: str = "", raw_body: str = "") -> str:
+    primary = ""
+    validation_detail = ""
     if isinstance(parsed_json, dict):
         for key in ("message", "error", "detail", "errorDescription"):
             val = parsed_json.get(key)
             if isinstance(val, str) and val.strip():
-                return val.strip()[:220]
+                primary = val.strip()
+                break
             if isinstance(val, dict):
                 for inner in ("message", "detail", "type"):
                     iv = val.get(inner)
                     if isinstance(iv, str) and iv.strip():
-                        return iv.strip()[:220]
+                        primary = iv.strip()
+                        break
+                if primary:
+                    break
+        errors_obj = parsed_json.get("errors")
+        if isinstance(errors_obj, dict):
+            for field_name, fv in errors_obj.items():
+                if isinstance(fv, list) and fv and isinstance(fv[0], str) and fv[0].strip():
+                    validation_detail = f"{field_name}: {fv[0].strip()}"
+                    break
+                if isinstance(fv, str) and fv.strip():
+                    validation_detail = f"{field_name}: {fv.strip()}"
+                    break
+    if primary and validation_detail and validation_detail.lower() not in primary.lower():
+        return f"{primary} ({validation_detail})"[:220]
+    if primary:
+        return primary[:220]
+    if validation_detail:
+        return validation_detail[:220]
+    snippet = " ".join((raw_body or "").split())[:160]
+    if snippet:
+        return f"{fallback} — {snippet}"[:220] if fallback else snippet[:220]
     return fallback[:220]
 
 
-def classify_http_failure(http_code: int, parsed_json: Any, net_err: Optional[str]) -> Tuple[str, str]:
+def parse_retry_after_sec(headers: Optional[Dict[str, str]], default_sec: int = 15) -> int:
+    if not headers:
+        return default_sec
+    raw = str(headers.get("retry-after") or "").strip()
+    if raw.isdigit():
+        return max(5, min(60, int(raw)))
+    return default_sec
+
+
+def classify_http_failure(
+    http_code: int,
+    parsed_json: Any,
+    net_err: Optional[str],
+    raw_body: str = "",
+) -> Tuple[str, str]:
     if net_err:
         return "NETWORK_ERROR", net_err
-    msg = extract_error_message(parsed_json, f"HTTP {http_code} from gateway")
-    if http_code == 402 or is_quota_error(http_code, msg):
+    msg = extract_error_message(parsed_json, f"HTTP {http_code} from gateway", raw_body=raw_body)
+    if http_code == 402 or (http_code in (400, 403, 429) and is_quota_error(http_code, msg)):
         return "QUOTA_EXCEEDED", msg
     if http_code in (401, 403):
         return "AUTH_ERROR", msg
@@ -366,6 +439,7 @@ class AdapterResponse:
     has_next_page: bool = False
     next_cursor: Optional[str] = None
     zero_credit: bool = False
+    retry_after_sec: int = 0
     extra: Dict[str, Any] = field(default_factory=dict)
 
 

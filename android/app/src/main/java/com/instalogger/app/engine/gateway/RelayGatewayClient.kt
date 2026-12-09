@@ -30,6 +30,8 @@ enum class GatewayCallStatus {
     EMPTY,
     PARTIAL,
     NOT_FOUND,
+    UNSUPPORTED,
+    QUOTA_EXCEEDED,
     RATE_LIMITED,
     AUTH_ERROR,
     NETWORK_ERROR,
@@ -94,8 +96,6 @@ class RelayGatewayClient(
     val manager: RelayGatewayManager,
     httpClient: OkHttpClient? = null
 ) {
-    private val paceLock = Any()
-
     private val adapters: Map<GatewayProviderId, GatewayProviderAdapter> = mapOf(
         GatewayProviderId.APISH to ApiShProvider(),
         GatewayProviderId.EXTRACTO to ExtractoProvider(),
@@ -118,9 +118,8 @@ class RelayGatewayClient(
     // Short-TTL in-memory response cache to prevent accidental double-billing of API key credits
     private data class CachedGatewayResult(val storedAtMs: Long, val result: GatewayCallResult<*>)
     private val responseCache = ConcurrentHashMap<String, CachedGatewayResult>()
-
-    @Volatile
-    private var lastRequestAtMs: Long = 0L
+    private val lastRequestByKeyMs = ConcurrentHashMap<String, Long>()
+    private val keyPaceLocks = ConcurrentHashMap<String, Any>()
 
     private val client: OkHttpClient = httpClient ?: com.instalogger.app.engine.network.NetworkTransportFactory.buildOrFallback(
         category = com.instalogger.app.engine.network.TrafficCategory.GATEWAY_AND_UPDATES,
@@ -161,6 +160,7 @@ class RelayGatewayClient(
         return executeRouted(
             capability = "profiles",
             endpointTag = "userInfo",
+            targetLabel = "@$clean",
             cacheKey = if (bypassCache) null else "userInfo:$clean",
             ttlMs = USER_INFO_CACHE_TTL_MS,
             emptyValue = null
@@ -174,6 +174,7 @@ class RelayGatewayClient(
         return executeRouted(
             capability = "stories",
             endpointTag = "stories",
+            targetLabel = "@$clean",
             cacheKey = if (bypassCache) null else "stories:$clean",
             ttlMs = STORIES_CACHE_TTL_MS,
             emptyValue = emptyList()
@@ -187,6 +188,7 @@ class RelayGatewayClient(
         return executeRouted(
             capability = "highlights",
             endpointTag = "highlights",
+            targetLabel = "@$clean",
             cacheKey = if (bypassCache) null else "highlights:$clean",
             ttlMs = HIGHLIGHTS_CACHE_TTL_MS,
             emptyValue = emptyList()
@@ -200,6 +202,7 @@ class RelayGatewayClient(
         return executeRouted(
             capability = "highlight_items",
             endpointTag = "highlightStories",
+            targetLabel = normalizedId,
             cacheKey = if (bypassCache) null else "highlightStories:$normalizedId",
             ttlMs = HIGHLIGHT_ITEMS_CACHE_TTL_MS,
             emptyValue = emptyList()
@@ -213,6 +216,7 @@ class RelayGatewayClient(
         return executeRouted(
             capability = "posts",
             endpointTag = "posts",
+            targetLabel = "@$clean",
             cacheKey = if (bypassCache) null else "posts:$clean",
             ttlMs = POSTS_CACHE_TTL_MS,
             emptyValue = emptyList()
@@ -226,6 +230,7 @@ class RelayGatewayClient(
         return executeRouted(
             capability = "reels",
             endpointTag = "reels",
+            targetLabel = "@$clean",
             cacheKey = if (bypassCache) null else "reels:$clean",
             ttlMs = POSTS_CACHE_TTL_MS,
             emptyValue = emptyList()
@@ -239,6 +244,7 @@ class RelayGatewayClient(
         return executeRouted(
             capability = "tagged_posts",
             endpointTag = "taggedPosts",
+            targetLabel = "@$clean",
             cacheKey = "taggedPosts:$clean",
             ttlMs = POSTS_CACHE_TTL_MS,
             emptyValue = emptyList()
@@ -252,6 +258,7 @@ class RelayGatewayClient(
         return executeRouted(
             capability = "audience",
             endpointTag = "followers",
+            targetLabel = "@$clean",
             cacheKey = null,
             ttlMs = 0L,
             emptyValue = emptyList()
@@ -265,6 +272,7 @@ class RelayGatewayClient(
         return executeRouted(
             capability = "audience",
             endpointTag = "followings",
+            targetLabel = "@$clean",
             cacheKey = null,
             ttlMs = 0L,
             emptyValue = emptyList()
@@ -281,6 +289,7 @@ class RelayGatewayClient(
         return executeRouted(
             capability = "comments",
             endpointTag = "comments",
+            targetLabel = clean,
             cacheKey = "comments:$clean",
             ttlMs = HIGHLIGHT_ITEMS_CACHE_TTL_MS,
             emptyValue = emptyList()
@@ -297,6 +306,7 @@ class RelayGatewayClient(
         return executeRouted(
             capability = "audience",
             endpointTag = "likers",
+            targetLabel = clean,
             cacheKey = null,
             ttlMs = 0L,
             emptyValue = emptyList()
@@ -448,6 +458,7 @@ class RelayGatewayClient(
         val res = executeRouted(
             capability = "profiles",
             endpointTag = "userInfo",
+            targetLabel = "@$clean",
             cacheKey = null,
             ttlMs = 0L,
             emptyValue = null,
@@ -459,7 +470,9 @@ class RelayGatewayClient(
         val msg = when {
             ok -> "Connected via ${slot.provider.displayName} (@${res.data!!.username})"
             res.status == GatewayCallStatus.AUTH_ERROR -> res.errorMessage ?: "Invalid or unauthorized API key"
-            res.status == GatewayCallStatus.RATE_LIMITED -> res.errorMessage ?: "Rate limit or monthly quota reached"
+            res.status == GatewayCallStatus.QUOTA_EXCEEDED -> res.errorMessage ?: "Monthly quota exhausted"
+            res.status == GatewayCallStatus.RATE_LIMITED -> res.errorMessage ?: "Temporarily rate limited (HTTP 429)"
+            res.status == GatewayCallStatus.UNSUPPORTED -> res.errorMessage ?: "Operation not supported by ${slot.provider.displayName}"
             else -> res.errorMessage ?: "Connection check failed (${res.status.name})"
         }
         return GatewayTestReport(
@@ -477,6 +490,7 @@ class RelayGatewayClient(
     private fun <T> executeRouted(
         capability: String,
         endpointTag: String,
+        targetLabel: String,
         cacheKey: String?,
         ttlMs: Long,
         emptyValue: T,
@@ -490,7 +504,7 @@ class RelayGatewayClient(
         if (preferredKeyId == null && state.isDailyQuotaExceeded) {
             val msg = "Daily request cap reached (${state.todayUsed}/${state.dailyLimit})"
             manager.recordHealthOnly("rate_limited", 0L, msg)
-            AppLogger.rateLimitedWarn("gateway_daily_cap", 10L * 60_000L, TAG, "Gateway paused: $msg")
+            AppLogger.rateLimitedWarn("gateway_daily_cap", 10L * 60_000L, TAG, "Gateway paused for $capability($targetLabel): $msg")
             return GatewayCallResult(GatewayCallStatus.RATE_LIMITED, emptyValue, errorMessage = msg)
         }
 
@@ -503,22 +517,46 @@ class RelayGatewayClient(
             if (preferredKeyId == null && state.mode == GatewayRoutingMode.OFF) {
                 return GatewayCallResult(GatewayCallStatus.API_ERROR, emptyValue, errorMessage = "Cloud API Gateway is disabled")
             }
-            val msg = when {
-                !state.hasKey -> "No API key configured"
-                state.activeKeyCount == 0 && state.exhaustedKeyCount > 0 ->
-                    "All Cloud API keys have reached their quota (${state.exhaustedKeyCount}/${state.keys.size})"
-                state.activeKeyCount == 0 && state.invalidKeyCount > 0 ->
-                    "All Cloud API keys are invalid (${state.invalidKeyCount}/${state.keys.size})"
-                else -> "No active API key supports '$capability'"
+            val nowMs = System.currentTimeMillis()
+            val capableSlots = state.keys.filter { it.supports(capability) }
+            val coolingCapable = capableSlots.count { it.status == GatewayKeyStatus.ACTIVE && !it.isQuotaReached && it.isInCooldown(nowMs) }
+            val exhaustedCapable = capableSlots.count { it.isQuotaReached }
+            val (emptyStatus, msg) = when {
+                !state.hasKey -> GatewayCallStatus.AUTH_ERROR to "No API key configured"
+                capableSlots.isEmpty() -> {
+                    val activeProviders = state.keys
+                        .filter { it.status == GatewayKeyStatus.ACTIVE && !it.isQuotaReached }
+                        .map { it.provider.key }.distinct().joinToString(",")
+                    GatewayCallStatus.UNSUPPORTED to
+                        "No configured provider supports '$capability' (active=[${activeProviders.ifEmpty { "none" }}])"
+                }
+                coolingCapable > 0 ->
+                    GatewayCallStatus.RATE_LIMITED to
+                        "Capable keys for '$capability' are cooling down after burst 429 ($coolingCapable cooling)"
+                exhaustedCapable == capableSlots.size ->
+                    GatewayCallStatus.QUOTA_EXCEEDED to
+                        "All '$capability'-capable API keys exhausted ($exhaustedCapable/${capableSlots.size})"
+                state.activeKeyCount > 0 -> {
+                    val activeProviders = state.keys
+                        .filter { it.status == GatewayKeyStatus.ACTIVE && !it.isQuotaReached }
+                        .map { it.provider.key }.distinct().joinToString(",")
+                    GatewayCallStatus.UNSUPPORTED to
+                        "Active keys ([${activeProviders}]) do not support '$capability'"
+                }
+                state.invalidKeyCount > 0 ->
+                    GatewayCallStatus.AUTH_ERROR to
+                        "All Cloud API keys are invalid (${state.invalidKeyCount}/${state.keys.size})"
+                else ->
+                    GatewayCallStatus.AUTH_ERROR to "No active API keys available for '$capability'"
             }
             if (preferredKeyId == null) {
-                AppLogger.rateLimitedWarn("gateway_no_cap_$capability", 10L * 60_000L, TAG, msg)
+                if (emptyStatus == GatewayCallStatus.UNSUPPORTED) {
+                    AppLogger.d(TAG, "Gateway skip $capability($targetLabel): $msg")
+                } else {
+                    AppLogger.rateLimitedWarn("gateway_no_cap_$capability", 5L * 60_000L, TAG, "Gateway $capability($targetLabel) -> $emptyStatus: $msg")
+                }
             }
-            return GatewayCallResult(
-                if (state.exhaustedKeyCount > 0) GatewayCallStatus.RATE_LIMITED else GatewayCallStatus.AUTH_ERROR,
-                emptyValue,
-                errorMessage = msg
-            )
+            return GatewayCallResult(emptyStatus, emptyValue, errorMessage = msg)
         }
 
         val globalBase = state.baseUrl
@@ -527,25 +565,42 @@ class RelayGatewayClient(
         for ((idx, pair) in candidates.withIndex()) {
             val (slot, apiKey) = pair
             val hasNext = idx + 1 < candidates.size
+            val nextDesc = if (hasNext) {
+                val nextSlot = candidates[idx + 1].first
+                "failing over to [${nextSlot.provider.key}:${nextSlot.label}]"
+            } else {
+                "no capable keys left"
+            }
             val adapter = adapterFor(slot.provider)
-            paceRequest(maxOf(slot.plan.minIntervalMs, 450L))
+            val metricEndpoint = "${slot.provider.key}:$endpointTag"
+            paceKeyRequest(slot)
 
             val outcome = invoke(adapter, slot, apiKey, globalBase)
+            val safeErr = outcome.errorMessage?.let { com.instalogger.app.engine.media.LogSanitizer.redact(it) }
 
-            if (outcome.markQuotaExceeded) {
+            if (outcome.markQuotaExceeded || outcome.status == GatewayCallStatus.QUOTA_EXCEEDED) {
                 manager.recordKeyOutcome(
                     keyId = slot.id,
                     status = "quota_exceeded",
                     latencyMs = outcome.latencyMs,
-                    errorMessage = outcome.errorMessage ?: "Monthly quota reached",
-                    endpoint = endpointTag,
+                    errorMessage = safeErr ?: "Monthly quota reached",
+                    endpoint = metricEndpoint,
                     countUsage = false,
                     markQuotaExceeded = true,
                     remoteRemaining = outcome.remoteRemaining,
                     remoteLimit = outcome.remoteLimit
                 )
-                AppLogger.w(TAG, "Key [${slot.provider.key}:${slot.label}] quota exhausted — ${if (hasNext) "failing over" else "no keys left"}")
-                lastFailure = GatewayCallResult(GatewayCallStatus.RATE_LIMITED, emptyValue, errorMessage = outcome.errorMessage, latencyMs = outcome.latencyMs, httpCode = outcome.httpCode)
+                AppLogger.w(
+                    TAG,
+                    "Gateway [${slot.provider.key}:${slot.label}] $capability($targetLabel) -> QUOTA_EXCEEDED (HTTP ${outcome.httpCode}, ${outcome.latencyMs}ms): ${safeErr ?: "quota reached"} | $nextDesc"
+                )
+                lastFailure = GatewayCallResult(
+                    GatewayCallStatus.QUOTA_EXCEEDED,
+                    emptyValue,
+                    errorMessage = safeErr,
+                    latencyMs = outcome.latencyMs,
+                    httpCode = outcome.httpCode
+                )
                 continue
             }
 
@@ -554,30 +609,59 @@ class RelayGatewayClient(
                     keyId = slot.id,
                     status = "auth_error",
                     latencyMs = outcome.latencyMs,
-                    errorMessage = outcome.errorMessage ?: "Invalid API key",
-                    endpoint = endpointTag,
+                    errorMessage = safeErr ?: "Invalid API key",
+                    endpoint = metricEndpoint,
                     countUsage = false,
                     markInvalidKey = true
                 )
-                AppLogger.w(TAG, "Key [${slot.provider.key}:${slot.label}] auth rejected — ${if (hasNext) "failing over" else "no keys left"}")
-                lastFailure = GatewayCallResult(GatewayCallStatus.AUTH_ERROR, emptyValue, errorMessage = outcome.errorMessage, latencyMs = outcome.latencyMs, httpCode = outcome.httpCode)
+                AppLogger.w(
+                    TAG,
+                    "Gateway [${slot.provider.key}:${slot.label}] $capability($targetLabel) -> AUTH_ERROR (HTTP ${outcome.httpCode}, ${outcome.latencyMs}ms): ${safeErr ?: "unauthorized"} | $nextDesc"
+                )
+                lastFailure = GatewayCallResult(
+                    GatewayCallStatus.AUTH_ERROR,
+                    emptyValue,
+                    errorMessage = safeErr,
+                    latencyMs = outcome.latencyMs,
+                    httpCode = outcome.httpCode
+                )
                 continue
             }
 
             if (outcome.status == GatewayCallStatus.RATE_LIMITED) {
+                val coolMs = if (outcome.retryAfterMs > 0L) outcome.retryAfterMs else BURST_COOLDOWN_MS
                 manager.recordKeyOutcome(
                     keyId = slot.id,
                     status = "rate_limited",
                     latencyMs = outcome.latencyMs,
-                    errorMessage = outcome.errorMessage ?: "HTTP 429 rate limited",
-                    endpoint = endpointTag,
+                    errorMessage = safeErr ?: "HTTP 429 rate limited",
+                    endpoint = metricEndpoint,
                     countUsage = false,
-                    cooldownMs = BURST_COOLDOWN_MS,
+                    cooldownMs = coolMs,
                     remoteRemaining = outcome.remoteRemaining
                 )
-                AppLogger.w(TAG, "Key [${slot.provider.key}:${slot.label}] burst rate-limited — ${if (hasNext) "failing over" else "cooling down"}")
-                lastFailure = GatewayCallResult(GatewayCallStatus.RATE_LIMITED, emptyValue, errorMessage = outcome.errorMessage, latencyMs = outcome.latencyMs, httpCode = outcome.httpCode)
+                AppLogger.w(
+                    TAG,
+                    "Gateway [${slot.provider.key}:${slot.label}] $capability($targetLabel) -> RATE_LIMITED (HTTP ${outcome.httpCode}, ${outcome.latencyMs}ms, cooldown=${coolMs / 1000}s): ${safeErr ?: "burst limit"} | $nextDesc"
+                )
+                lastFailure = GatewayCallResult(
+                    GatewayCallStatus.RATE_LIMITED,
+                    emptyValue,
+                    errorMessage = safeErr,
+                    latencyMs = outcome.latencyMs,
+                    httpCode = outcome.httpCode
+                )
                 continue
+            }
+
+            if (outcome.status == GatewayCallStatus.UNSUPPORTED) {
+                AppLogger.d(
+                    TAG,
+                    "Gateway [${slot.provider.key}:${slot.label}] $capability($targetLabel) -> UNSUPPORTED: ${safeErr ?: "unsupported"} | $nextDesc"
+                )
+                lastFailure = GatewayCallResult(GatewayCallStatus.UNSUPPORTED, emptyValue, errorMessage = safeErr, latencyMs = outcome.latencyMs, httpCode = outcome.httpCode)
+                if (hasNext) continue
+                return lastFailure
             }
 
             if (outcome.status == GatewayCallStatus.NETWORK_ERROR || outcome.status == GatewayCallStatus.API_ERROR) {
@@ -585,14 +669,23 @@ class RelayGatewayClient(
                     keyId = slot.id,
                     status = if (outcome.status == GatewayCallStatus.NETWORK_ERROR) "network_error" else "error",
                     latencyMs = outcome.latencyMs,
-                    errorMessage = outcome.errorMessage,
-                    endpoint = endpointTag,
+                    errorMessage = safeErr,
+                    endpoint = metricEndpoint,
                     countUsage = outcome.creditsUsed > 0,
                     creditsUsed = outcome.creditsUsed,
                     remoteRemaining = outcome.remoteRemaining
                 )
-                AppLogger.w(TAG, "Gateway $capability [${slot.provider.key}:${slot.label}] ${outcome.status}: ${outcome.errorMessage}")
-                lastFailure = GatewayCallResult(outcome.status, emptyValue, errorMessage = outcome.errorMessage, latencyMs = outcome.latencyMs, httpCode = outcome.httpCode)
+                AppLogger.w(
+                    TAG,
+                    "Gateway [${slot.provider.key}:${slot.label}] $capability($targetLabel) -> ${outcome.status} (HTTP ${outcome.httpCode}, ${outcome.latencyMs}ms): ${safeErr ?: "unknown error"} | $nextDesc"
+                )
+                lastFailure = GatewayCallResult(
+                    outcome.status,
+                    emptyValue,
+                    errorMessage = safeErr,
+                    latencyMs = outcome.latencyMs,
+                    httpCode = outcome.httpCode
+                )
                 if (hasNext) continue
                 return lastFailure
             }
@@ -602,21 +695,31 @@ class RelayGatewayClient(
                 keyId = slot.id,
                 status = if (outcome.status == GatewayCallStatus.NOT_FOUND) "not_found" else "ok",
                 latencyMs = outcome.latencyMs,
-                errorMessage = if (outcome.status == GatewayCallStatus.NOT_FOUND) outcome.errorMessage else null,
-                endpoint = endpointTag,
+                errorMessage = if (outcome.status == GatewayCallStatus.NOT_FOUND) safeErr else null,
+                endpoint = metricEndpoint,
                 countUsage = outcome.creditsUsed > 0,
                 creditsUsed = outcome.creditsUsed,
                 remoteRemaining = outcome.remoteRemaining,
                 remoteLimit = outcome.remoteLimit
             )
+            val updatedSlot = manager.state.value.keys.firstOrNull { it.id == slot.id }
+            val usedStr = if (updatedSlot != null) {
+                val rem = updatedSlot.remoteRemaining ?: (updatedSlot.monthlyLimit - updatedSlot.monthlyUsed).coerceAtLeast(0)
+                "used=${updatedSlot.monthlyUsed}/${updatedSlot.monthlyLimit}, rem=$rem"
+            } else {
+                "cr=${outcome.creditsUsed}"
+            }
             AppLogger.clearThrottleKey("gateway_no_cap_$capability")
-            AppLogger.i(TAG, "Gateway $capability [${slot.provider.key}:${slot.label}] ${outcome.status} (${outcome.latencyMs}ms, ${outcome.creditsUsed} cr)")
+            AppLogger.i(
+                TAG,
+                "Gateway [${slot.provider.key}:${slot.label}] $capability($targetLabel) -> ${outcome.status} (HTTP ${outcome.httpCode}, ${outcome.latencyMs}ms, cr=${outcome.creditsUsed}, $usedStr)"
+            )
 
             val callResult = GatewayCallResult(
                 status = outcome.status,
                 data = outcome.data,
                 hasNextPage = outcome.hasNextPage,
-                errorMessage = outcome.errorMessage,
+                errorMessage = safeErr,
                 latencyMs = outcome.latencyMs,
                 httpCode = outcome.httpCode
             )
@@ -627,21 +730,27 @@ class RelayGatewayClient(
             }
         }
 
-        return lastFailure ?: GatewayCallResult(GatewayCallStatus.RATE_LIMITED, emptyValue, errorMessage = "No usable API keys available")
+        return lastFailure ?: GatewayCallResult(GatewayCallStatus.QUOTA_EXCEEDED, emptyValue, errorMessage = "No usable API keys available")
     }
 
-    private fun paceRequest(minIntervalMs: Long) {
-        synchronized(paceLock) {
+    private fun paceKeyRequest(slot: GatewayKeySlot) {
+        val minIntervalMs = maxOf(
+            slot.plan.minIntervalMs,
+            if (slot.provider == GatewayProviderId.EXTRACTO) 900L else 600L
+        )
+        val lock = keyPaceLocks.computeIfAbsent(slot.id) { Any() }
+        synchronized(lock) {
             val now = SystemClock.elapsedRealtime()
-            val waitMs = (lastRequestAtMs + minIntervalMs) - now
+            val last = lastRequestByKeyMs[slot.id] ?: 0L
+            val waitMs = (last + minIntervalMs) - now
             if (waitMs > 0L) {
                 try {
-                    Thread.sleep(waitMs.coerceAtMost(3000L))
+                    Thread.sleep(waitMs.coerceAtMost(3_000L))
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                 }
             }
-            lastRequestAtMs = SystemClock.elapsedRealtime()
+            lastRequestByKeyMs[slot.id] = SystemClock.elapsedRealtime()
         }
     }
 

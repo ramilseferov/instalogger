@@ -71,7 +71,7 @@ class ScraperApiProvider(
         if (!explicitErr.isNullOrBlank()) {
             if (RelayGatewayManager.isQuotaExceededError(raw.code, explicitErr)) {
                 return ProviderCallOutcome(
-                    status = GatewayCallStatus.RATE_LIMITED,
+                    status = GatewayCallStatus.QUOTA_EXCEEDED,
                     data = null,
                     httpCode = raw.code,
                     latencyMs = raw.latencyMs,
@@ -114,7 +114,8 @@ class ScraperApiProvider(
                 errorMessage = rawOutcome.errorMessage,
                 creditsUsed = rawOutcome.creditsUsed,
                 markQuotaExceeded = rawOutcome.markQuotaExceeded,
-                markInvalidKey = rawOutcome.markInvalidKey
+                markInvalidKey = rawOutcome.markInvalidKey,
+                retryAfterMs = rawOutcome.retryAfterMs
             )
         }
         val parsed = parser(root, rawOutcome.latencyMs, rawOutcome.httpCode)
@@ -148,7 +149,8 @@ class ScraperApiProvider(
                 errorMessage = raw.errorMessage,
                 creditsUsed = raw.creditsUsed,
                 markQuotaExceeded = raw.markQuotaExceeded,
-                markInvalidKey = raw.markInvalidKey
+                markInvalidKey = raw.markInvalidKey,
+                retryAfterMs = raw.retryAfterMs
             )
         }
         if (RelayGatewayClient.looksLikeNotFoundPayload(root)) {

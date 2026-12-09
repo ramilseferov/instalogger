@@ -350,6 +350,25 @@ object AppLogger {
                 .append(", today=").append(gw.todayUsed).append(if (gw.dailyLimit > 0) "/${gw.dailyLimit}" else "")
                 .append(", month=").append(gw.monthlyUsed).append("/").append(gw.monthlyLimit)
                 .append(", last=").append(gw.lastStatus).append(" (").append(gw.lastLatencyMs).append("ms)\n")
+            if (gw.keys.isNotEmpty()) {
+                val nowMs = System.currentTimeMillis()
+                sb.append("GatewayKeys: ")
+                    .append(
+                        gw.keys.mapIndexed { idx, slot ->
+                            val rem = slot.remoteRemaining ?: (slot.monthlyLimit - slot.monthlyUsed).coerceAtLeast(0)
+                            val cool = if (slot.isInCooldown(nowMs)) ",cool=${((slot.cooldownUntilMs - nowMs) / 1000L).coerceAtLeast(1L)}s" else ""
+                            val err = slot.lastError?.takeIf { it.isNotBlank() }?.let {
+                                ",err='${com.instalogger.app.engine.media.LogSanitizer.redact(it).take(60)}'"
+                            }.orEmpty()
+                            "[${idx + 1}] ${slot.provider.key}:'${slot.label}'(${slot.status.key},used=${slot.monthlyUsed}/${slot.monthlyLimit},rem=$rem,prio=${slot.priority}$cool$err)"
+                        }.joinToString("; ")
+                    )
+                    .append("\n")
+                val cov = gw.capabilityCoverage().entries
+                    .filter { it.value.isNotEmpty() }
+                    .joinToString(", ") { "${it.key}=[${it.value.joinToString("+") { p -> p.key }}]" }
+                sb.append("GatewayCoverage: ").append(cov.ifEmpty { "none" }).append("\n")
+            }
             sb.append("GatewayFeatures: profiles=").append(gw.features.profiles)
                 .append(", stories=").append(gw.features.stories)
                 .append(", highlights=").append(gw.features.highlights)
