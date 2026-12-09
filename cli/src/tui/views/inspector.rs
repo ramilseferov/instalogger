@@ -37,7 +37,7 @@ pub(super) fn render_inspector(f: &mut Frame, area: Rect, app: &App) {
                     Line::from(format!("{}: {}", tr(l, Key::LblSessionPolicy), t.session_policy)),
                     Line::from(format!("{}: {}", tr(l, Key::LblGatewayPolicy), t.api_gateway_policy)),
                     Line::from(""),
-                    Line::from(Span::styled("[Enter] Profile · [c] [s] [p] [t] [d]", app.palette.style_muted())),
+                    Line::from(Span::styled("[Enter] Profile · [v] Card · [c] [s] [p] [t] [d]", app.palette.style_muted())),
                 ]
             } else {
                 vec![Line::from(Span::styled(tr(l, Key::InspectorNoSelection), app.palette.style_muted()))]
@@ -81,13 +81,30 @@ pub(super) fn render_inspector(f: &mut Frame, area: Rect, app: &App) {
                     vec![Line::from(Span::styled(tr(l, Key::InspectorNoSelection), app.palette.style_muted()))]
                 }
             } else if let Some(n) = app.filtered_notifications().get(app.notif_selected) {
-                vec![
+                let mut v = vec![
                     Line::from(Span::styled(format!("@{}", n.username), app.palette.style_accent())),
                     Line::from(format!("{} · {}", n.event_type, format_relative_time(Some(&n.timestamp)))),
                     Line::from(""),
                     Line::from(Span::styled(n.title.clone(), Style::default().fg(app.palette.text_primary).add_modifier(Modifier::BOLD))),
                     Line::from(n.body.clone()),
-                ]
+                ];
+                if let Some(ref mt) = n.media_type {
+                    if !mt.is_empty() {
+                        v.push(Line::from(""));
+                        v.push(Line::from(Span::styled(
+                            format!("Media: {}", mt.to_uppercase()),
+                            Style::default().fg(app.palette.accent),
+                        )));
+                    }
+                }
+                if let Some(ref rid) = n.ref_id {
+                    if !rid.is_empty() {
+                        v.push(Line::from(Span::styled(format!("Ref: {}", rid), app.palette.style_muted())));
+                    }
+                }
+                v.push(Line::from(""));
+                v.push(Line::from(Span::styled("[Enter] Open media / profile · [m] Read", app.palette.style_muted())));
+                v
             } else {
                 vec![Line::from(Span::styled(tr(l, Key::EmptyNotifications), app.palette.style_muted()))]
             }

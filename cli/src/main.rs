@@ -90,6 +90,9 @@ async fn dispatch(ctx: &AppCtx, cmd: Command) -> Result<(), api::ApiError> {
         Command::Auth { action } => commands::auth::run(ctx, action).await,
         Command::Session { action } => commands::session::run(ctx, action).await,
         Command::Targets { action } => commands::targets::run(ctx, action).await,
+        Command::Card { target, refresh } => {
+            commands::targets::run(ctx, TargetsCmd::Card { target, refresh }).await
+        }
         Command::Downloads { action } => commands::downloads::run(ctx, action).await,
         Command::Notifications { action } => commands::notifications::run(ctx, action).await,
         Command::Followers { action } => commands::followers::run(ctx, action).await,
@@ -423,6 +426,21 @@ mod tests {
                     cached_bytes: None,
                 },
             ));
+            let backend = TestBackend::new(w, h);
+            let mut term = Terminal::new(backend).unwrap();
+            term.draw(|f| tui::views::render(f, &app)).unwrap();
+
+            // Verify AccountCard modal renders cleanly across all viewport breakpoints
+            let card_target = app.detail_target.clone().unwrap();
+            let qr_lines = output::qr::encode("https://www.instagram.com/sample_creator/")
+                .map(|m| output::qr::render_tui_lines(&m, true))
+                .unwrap_or_default();
+            app.modal = Some(tui::app::Modal::AccountCard(tui::app::AccountCardState {
+                target: card_target,
+                loading: false,
+                error: None,
+                qr_lines,
+            }));
             let backend = TestBackend::new(w, h);
             let mut term = Terminal::new(backend).unwrap();
             term.draw(|f| tui::views::render(f, &app)).unwrap();

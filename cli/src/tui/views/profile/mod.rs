@@ -101,8 +101,8 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
     }
 
     let hint = match app.detail_tab {
-        ProfileTab::Overview => "[←/→/Tab] Tabs  [[ / ]] Range  [m] Series  [c] Check  [s] Sync  [R] Refresh  [Esc] Back",
-        ProfileTab::Media => "[↑/↓] Select  [Enter] View  [f] Type  [/] Search  [d] Delete  [R] Refresh  [Esc] Back",
+        ProfileTab::Overview => "[←/→/Tab] Tabs  [v] Card  [[ / ]] Range  [m] Series  [c] Check  [s] Sync  [R] Refresh  [Esc] Back",
+        ProfileTab::Media => "[↑/↓] Select  [Enter] View  [f] Type  [/] Search  [d] Delete  [v] Card  [Esc] Back",
         ProfileTab::Avatars => "[↑/↓] Select  [Enter] View  [c] Check & Archive  [d] Delete  [Esc] Back",
         ProfileTab::Followers => "[↑/↓] Select  [f] Followers/Following/Audits  [/] Search  [s] Sync  [Esc] Back",
         ProfileTab::Comments => "[↑/↓] Select  [Enter] Read  [p] Post  [f] Filter  [/] Search  [s] Sync Post  [A] Batch All  [X] Stop  [t] Track  [e] Export",

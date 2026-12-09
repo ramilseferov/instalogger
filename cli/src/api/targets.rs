@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use super::dto::{
     ArchivedMedia, BatchArchiveStatus, ChangeLog, CommentTracker, EnrichedRepostItem,
     FollowerHistoryPoint, MediaAsset, PostComment, RelationshipsResponse, RepostCacheStats,
-    Target, TargetPoolConfig,
+    Target, TargetAboutResponse, TargetPoolConfig,
 };
 use super::{ApiClient, ApiError};
 
@@ -27,6 +27,25 @@ impl ApiClient {
             .cloned()
             .ok_or_else(|| ApiError::NotFound(format!("Profile @{} not found", clean)))?;
         serde_json::from_value(t).map_err(|e| ApiError::Server(e.to_string()))
+    }
+
+    pub async fn get_target_about(
+        &self,
+        id_or_username: &str,
+        refresh: bool,
+    ) -> Result<TargetAboutResponse, ApiError> {
+        let clean = id_or_username.trim().trim_start_matches('@');
+        let mut q = Vec::new();
+        if refresh {
+            q.push(("refresh", "1".to_string()));
+        }
+        self.req_json(
+            Method::GET,
+            &format!("/api/targets/{}/about", clean),
+            None,
+            &q,
+        )
+        .await
     }
 
     pub async fn add_target(&self, username: &str, turbo: bool) -> Result<Value, ApiError> {

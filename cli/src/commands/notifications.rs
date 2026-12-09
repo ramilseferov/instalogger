@@ -54,10 +54,19 @@ pub async fn run(ctx: &AppCtx, action: NotificationsCmd) -> Result<(), ApiError>
                 .iter()
                 .map(|n| {
                     let mark = if n.is_read { " " } else { "●" };
+                    let media_tag = match n.media_type.as_deref().map(|s| s.to_ascii_lowercase()) {
+                        Some(ref mt) if mt == "video" || mt == "reel" => "[VIDEO] ",
+                        Some(ref mt) if mt == "story" => "[STORY] ",
+                        Some(ref mt) if mt == "highlight" => "[HIGHLIGHT] ",
+                        Some(ref mt) if mt == "repost" => "[REPOST] ",
+                        Some(ref mt) if mt == "avatar" => "[AVATAR] ",
+                        Some(ref mt) if !mt.is_empty() => "[MEDIA] ",
+                        _ => "",
+                    };
                     vec![
                         n.id.to_string(),
                         format!("{} @{}", mark, n.username),
-                        n.title.clone(),
+                        format!("{}{}", media_tag, n.title),
                         n.body.clone(),
                         format_relative_time(Some(&n.timestamp)),
                     ]

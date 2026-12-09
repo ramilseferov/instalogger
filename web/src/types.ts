@@ -22,6 +22,21 @@ export interface Target {
   last_checked_at: string | null;
   last_status_change_at: string | null;
   created_at: string;
+  account_joined_date?: string | null;
+  account_country?: string | null;
+  is_verified?: boolean;
+  account_about_checked_at?: number;
+}
+
+export interface TargetAboutResponse {
+  target_id: string;
+  username: string;
+  joined_date: string | null;
+  country: string | null;
+  is_verified: boolean;
+  requires_session: boolean;
+  checked_at: number;
+  cached?: boolean;
 }
 
 export interface ChangeLog {
@@ -284,6 +299,9 @@ export interface NotificationRecord {
   body: string;
   is_read: boolean;
   timestamp: string;
+  media_thumbnail?: string | null;
+  media_type?: string | null;
+  ref_id?: string | null;
 }
 
 export interface NotificationRule {

@@ -39,6 +39,7 @@ import com.instalogger.app.ui.theme.StatusRed
 import java.text.SimpleDateFormat
 import java.util.*
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NotificationItem(
     notification: NotificationEntity,
@@ -51,7 +52,7 @@ fun NotificationItem(
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val cardShape = ShapeTokens.LargeShape
+    val cardShape = RoundedCornerShape(20.dp)
     val currentLang by com.instalogger.app.util.LanguageManager.currentLanguage.collectAsState()
 
     val formattedTime = remember(notification.timestamp, currentLang) {
@@ -83,24 +84,28 @@ fun NotificationItem(
     }
     val canDirectOpenMedia = remember(notification.eventType) {
         val t = notification.eventType.lowercase(Locale.ROOT)
-        t in setOf("repost_added", "repost_vanished", "post_added", "post_vanished")
+        t.startsWith("repost_") ||
+            t.startsWith("post_") ||
+            t.startsWith("story_") ||
+            t.startsWith("highlight_") ||
+            t == "avatar_change"
     }
 
     val isUnread = !notification.isRead
 
     val containerColor by animateColorAsState(
         targetValue = if (isUnread) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
-        animationSpec = tween(260),
+        animationSpec = tween(240),
         label = "notif_container_color"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (isUnread) visuals.accentColor.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-        animationSpec = tween(260),
+        targetValue = if (isUnread) visuals.accentColor.copy(alpha = 0.28f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
+        animationSpec = tween(240),
         label = "notif_border_color"
     )
     val unreadStripAlpha by animateFloatAsState(
-        targetValue = if (isUnread) 1f else 0.22f,
-        animationSpec = tween(260),
+        targetValue = if (isUnread) 0.92f else 0.16f,
+        animationSpec = tween(240),
         label = "notif_unread_strip"
     )
 
@@ -108,26 +113,27 @@ fun NotificationItem(
         modifier = modifier
             .fillMaxWidth()
             .clip(cardShape)
-            .border(if (isUnread) 1.25.dp else ShapeTokens.BorderSubtle, borderColor, cardShape)
-            .bouncyClickable(pressScale = 0.985f) {
+            .border(if (isUnread) 1.dp else 0.75.dp, borderColor, cardShape)
+            .bouncyClickable(pressScale = 0.988f) {
                 if (isUnread) onMarkRead()
-                if (notification.username.isNotBlank()) {
+                if (canDirectOpenMedia && onOpenMedia != null) {
+                    onOpenMedia(notification)
+                } else if (notification.username.isNotBlank()) {
                     onOpenTarget(notification.username, targetTab)
                 }
             },
         shape = cardShape,
         color = containerColor,
-        tonalElevation = if (isUnread) 2.dp else 0.dp
+        tonalElevation = if (isUnread) 1.5.dp else 0.dp
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(IntrinsicSize.Min)
         ) {
-            // Permanent left semantic accent bar
             Box(
                 modifier = Modifier
-                    .width(4.dp)
+                    .width(3.5.dp)
                     .fillMaxHeight()
                     .background(visuals.accentColor.copy(alpha = unreadStripAlpha))
             )
@@ -141,52 +147,56 @@ fun NotificationItem(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(11.dp)
                 ) {
                     AnimatedEventIconBadge(
                         spec = visuals,
                         isHighlighted = isUnread,
                         animatePulse = false,
-                        size = 42.dp,
+                        size = 40.dp,
                         animateEntry = animateEntry
                     )
 
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             if (notification.username.isNotBlank()) {
                                 Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHighest
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    modifier = Modifier.bouncyClickable(pressScale = 0.95f) {
+                                        if (isUnread) onMarkRead()
+                                        onOpenTarget(notification.username, targetTab)
+                                    }
                                 ) {
                                     Text(
                                         text = "@${notification.username}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
                                     )
                                 }
                             }
 
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = visuals.accentColor.copy(alpha = if (isUnread) 0.16f else 0.10f)
+                                shape = RoundedCornerShape(7.dp),
+                                color = visuals.accentColor.copy(alpha = if (isUnread) 0.14f else 0.09f)
                             ) {
                                 Text(
                                     text = stringResource(visuals.badgeLabelRes),
                                     style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isUnread) visuals.accentColor else visuals.accentColor.copy(alpha = 0.8f),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isUnread) visuals.accentColor else visuals.accentColor.copy(alpha = 0.82f),
                                     maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
                                 )
                             }
                         }
@@ -198,11 +208,10 @@ fun NotificationItem(
                         )
                     }
 
-                    // Action Slot: Mark-Read Button (hides cleanly once read) + Delete Button
                     Row(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val actionShape = ShapeTokens.SmallShape
+                        val actionShape = RoundedCornerShape(10.dp)
 
                         AnimatedVisibility(
                             visible = isUnread,
@@ -221,17 +230,16 @@ fun NotificationItem(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(34.dp)
+                                        .size(33.dp)
                                         .clip(actionShape)
-                                        .background(AccentBlue.copy(alpha = 0.14f))
-                                        .border(ShapeTokens.BorderSubtle, AccentBlue.copy(alpha = 0.45f), actionShape),
+                                        .background(AccentBlue.copy(alpha = 0.12f)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Check,
                                         contentDescription = stringResource(R.string.action_mark_read),
                                         tint = AccentBlue,
-                                        modifier = Modifier.size(17.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
                                 }
                             }
@@ -248,40 +256,30 @@ fun NotificationItem(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(33.dp)
                                     .clip(actionShape)
-                                    .background(StatusRed.copy(alpha = 0.10f))
-                                    .border(ShapeTokens.BorderSubtle, StatusRed.copy(alpha = 0.22f), actionShape),
+                                    .background(StatusRed.copy(alpha = 0.09f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.DeleteOutline,
                                     contentDescription = stringResource(R.string.action_delete),
                                     tint = StatusRed,
-                                    modifier = Modifier.size(17.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
                     }
                 }
 
-                // Title + Rich Media Preview Card OR Structured Visual Diff Strip
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = localizedTitle,
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = if (isUnread) FontWeight.Bold else FontWeight.SemiBold,
-                        color = if (isUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                        fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (isUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
                         maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = if (canDirectOpenMedia && onOpenMedia != null) {
-                            Modifier.bouncyClickable(pressScale = 0.98f) {
-                                if (isUnread) onMarkRead()
-                                onOpenMedia(notification)
-                            }
-                        } else {
-                            Modifier
-                        }
+                        overflow = TextOverflow.Ellipsis
                     )
 
                     if (showRichMediaCard) {
@@ -298,7 +296,8 @@ fun NotificationItem(
                                     onOpenMedia(notification)
                                 }
                             } else null,
-                            animateEntry = animateEntry
+                            animateEntry = animateEntry,
+                            username = notification.username
                         )
                     } else if (localizedMessage.isNotBlank()) {
                         VisualDiffTransitionBlock(

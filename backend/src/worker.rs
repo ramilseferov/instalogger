@@ -203,6 +203,23 @@ pub struct ResolveRepostMediaResult {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountAboutResult {
+    pub status: String,
+    #[serde(default)]
+    pub target_id: Option<String>,
+    #[serde(default)]
+    pub joined_date: Option<String>,
+    #[serde(default)]
+    pub country: Option<String>,
+    #[serde(default)]
+    pub is_verified: bool,
+    #[serde(default)]
+    pub requires_session: bool,
+    #[serde(default)]
+    pub source: String,
+}
+
 #[derive(Clone)]
 pub struct WorkerBridge {
     pub python_bin: String,
@@ -711,6 +728,45 @@ impl WorkerBridge {
         }
         let parsed: RelayGatewayTestResult = serde_json::from_str(last_line)
             .map_err(|e| anyhow!("Invalid test_relay_gateway JSON: {}", e))?;
+        Ok(parsed)
+    }
+
+    pub async fn fetch_account_about(
+        &self,
+        username: &str,
+        target_id: Option<&str>,
+        session_path: Option<&str>,
+        gateway_policy: Option<&str>,
+    ) -> Result<AccountAboutResult> {
+        let mut cmd = self.python_cmd_with_policy(gateway_policy);
+        cmd.arg(&self.script_path)
+            .arg("fetch_account_about")
+            .arg("--target")
+            .arg(username);
+        if let Some(tid) = target_id.filter(|s| !s.trim().is_empty()) {
+            cmd.arg("--target-id").arg(tid);
+        }
+        if let Some(sess) = session_path {
+            cmd.arg("--session").arg(sess);
+        }
+        let output = cmd.output().await?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Self::forward_worker_stderr("fetch_account_about", &stderr);
+        let last_line = stdout
+            .lines()
+            .rev()
+            .find(|l| l.trim().starts_with('{'))
+            .unwrap_or("");
+        if !output.status.success() || last_line.is_empty() {
+            return Err(anyhow!(
+                "Worker fetch_account_about failed (exit {:?}): {}",
+                output.status.code(),
+                stderr.trim()
+            ));
+        }
+        let parsed: AccountAboutResult = serde_json::from_str(last_line)
+            .map_err(|e| anyhow!("Invalid fetch_account_about JSON: {}", e))?;
         Ok(parsed)
     }
 }

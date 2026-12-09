@@ -26,6 +26,10 @@ fn test_db_init_and_target_lifecycle() {
         last_checked_at: None,
         last_status_change_at: None,
         created_at: chrono::Utc::now(),
+        account_joined_date: None,
+        account_country: None,
+        is_verified: false,
+        account_about_checked_at: 0,
     };
     db.create_target(&target).expect("create_target failed");
     let fetched = db.get_target("12345678").expect("get_target failed").unwrap();

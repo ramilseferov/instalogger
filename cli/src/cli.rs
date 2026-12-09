@@ -123,6 +123,13 @@ pub enum Command {
         #[command(subcommand)]
         action: TargetsCmd,
     },
+    /// Show Account Card (QR code, bio, metrics, join date, and country)
+    Card {
+        target: String,
+        /// Force refresh live account metadata from Instagram
+        #[arg(long)]
+        refresh: bool,
+    },
     /// Inspect and control media download queue
     #[command(alias = "dl")]
     Downloads {
@@ -291,6 +298,12 @@ pub enum TargetsCmd {
     },
     /// Inspect detailed profile card, policies, and recent timeline
     Show { target: String },
+    /// Show Account Card with scannable QR code, bio, metrics, join date, and country
+    Card {
+        target: String,
+        #[arg(long)]
+        refresh: bool,
+    },
     /// Remove a monitored profile
     #[command(alias = "remove")]
     Rm {

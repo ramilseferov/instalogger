@@ -39,6 +39,14 @@ pub struct Target {
     pub last_checked_at: Option<DateTime<Utc>>,
     pub last_status_change_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub account_joined_date: Option<String>,
+    #[serde(default)]
+    pub account_country: Option<String>,
+    #[serde(default)]
+    pub is_verified: bool,
+    #[serde(default)]
+    pub account_about_checked_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -204,6 +212,12 @@ pub struct NotificationRecord {
     pub body: String,
     pub is_read: bool,
     pub timestamp: DateTime<Utc>,
+    #[serde(default)]
+    pub media_thumbnail: Option<String>,
+    #[serde(default)]
+    pub media_type: Option<String>,
+    #[serde(default)]
+    pub ref_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

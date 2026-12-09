@@ -881,7 +881,8 @@ fun RichEventMediaPreviewCard(
     detailMessage: String?,
     onMediaClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-    animateEntry: Boolean = true
+    animateEntry: Boolean = true,
+    username: String = ""
 ) {
     val context = LocalContext.current
     val type = eventType.lowercase(Locale.ROOT)
@@ -895,9 +896,14 @@ fun RichEventMediaPreviewCard(
         if (!entered) entered = true
     }
     val enterScale by animateFloatAsState(
-        targetValue = if (entered) 1f else 0.96f,
+        targetValue = if (entered) 1f else 0.97f,
         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "rich_media_enter"
+    )
+    val enterAlpha by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        label = "rich_media_alpha"
     )
 
     val isVanished = type.endsWith("_vanished")
@@ -907,27 +913,46 @@ fun RichEventMediaPreviewCard(
     val isVideo = mType.contains("video") || mType.contains("reel")
     val isCarousel = mType.contains("carousel")
 
-    val localFile by produceState<File?>(initialValue = null, mediaThumbnailPath) {
-        value = withContext(Dispatchers.IO) {
-            if (!mediaThumbnailPath.isNullOrBlank() && !mediaThumbnailPath.startsWith("http")) {
-                File(mediaThumbnailPath).takeIf { it.exists() && it.length() > 0L }
-            } else null
-        }
+    val resolvedPreview by produceState(
+        initialValue = com.instalogger.app.util.ResolvedNotificationPreview(
+            model = null,
+            hasLocalFile = false,
+            isVideoSource = isVideo
+        ),
+        eventType,
+        username,
+        mediaThumbnailPath,
+        mediaType,
+        refId
+    ) {
+        value = com.instalogger.app.util.NotificationMediaPreviewHelper.resolvePreview(
+            context = context,
+            eventType = eventType,
+            username = username,
+            mediaThumbnailPath = mediaThumbnailPath,
+            mediaType = mediaType,
+            refId = refId,
+            subtitleMeta = subtitleMeta
+        )
     }
-    val hasLocalVaultFile = localFile != null
-    val imageModel: Any? = localFile ?: mediaThumbnailPath?.takeIf { it.startsWith("http") }
+
+    val hasLocalVaultFile = resolvedPreview.hasLocalFile
+    val imageModel = resolvedPreview.model
+    val effectiveIsVideo = isVideo || resolvedPreview.isVideoSource
 
     val mediaTypeLabel = when {
         isAvatar -> stringResource(R.string.notif_badge_avatar)
-        mType == "story_video" -> "${stringResource(R.string.notif_media_type_story)} · ${stringResource(R.string.notif_media_type_video)}"
+        mType == "story_video" || (type.startsWith("story_") && effectiveIsVideo) ->
+            "${stringResource(R.string.notif_media_type_story)} · ${stringResource(R.string.notif_media_type_video)}"
         mType == "story_image" || type.startsWith("story_") -> stringResource(R.string.notif_media_type_story)
-        mType == "highlight_video" -> "${stringResource(R.string.notif_media_type_highlight)} · ${stringResource(R.string.notif_media_type_video)}"
+        mType == "highlight_video" || (type.startsWith("highlight_") && effectiveIsVideo) ->
+            "${stringResource(R.string.notif_media_type_highlight)} · ${stringResource(R.string.notif_media_type_video)}"
         mType == "highlight_image" || type.startsWith("highlight_") -> stringResource(R.string.notif_media_type_highlight)
-        isRepost && isVideo -> "${stringResource(R.string.notif_media_type_repost)} · ${stringResource(R.string.notif_media_type_video)}"
+        isRepost && effectiveIsVideo -> "${stringResource(R.string.notif_media_type_repost)} · ${stringResource(R.string.notif_media_type_video)}"
         isRepost && isCarousel -> "${stringResource(R.string.notif_media_type_repost)} · ${stringResource(R.string.notif_media_type_carousel)}"
         isRepost -> stringResource(R.string.notif_media_type_repost)
         mType.contains("reel") -> stringResource(R.string.notif_media_type_reel)
-        isVideo -> stringResource(R.string.notif_media_type_video)
+        effectiveIsVideo -> stringResource(R.string.notif_media_type_video)
         isCarousel -> stringResource(R.string.notif_media_type_carousel)
         else -> stringResource(R.string.notif_media_type_photo)
     }
@@ -937,7 +962,7 @@ fun RichEventMediaPreviewCard(
         isRepost -> Icons.Rounded.Repeat
         type.startsWith("highlight_") -> Icons.Rounded.CollectionsBookmark
         type.startsWith("story_") -> Icons.Rounded.PlayCircle
-        isVideo -> Icons.Rounded.Videocam
+        effectiveIsVideo -> Icons.Rounded.Videocam
         isCarousel -> Icons.Rounded.Collections
         else -> Icons.Rounded.Photo
     }
@@ -960,13 +985,14 @@ fun RichEventMediaPreviewCard(
         else -> ""
     }
 
-    val cardShape = RoundedCornerShape(14.dp)
+    val cardShape = RoundedCornerShape(16.dp)
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
                 scaleX = enterScale
                 scaleY = enterScale
+                alpha = enterAlpha
             }
             .clip(cardShape)
             .then(
@@ -977,25 +1003,25 @@ fun RichEventMediaPreviewCard(
                 }
             ),
         shape = cardShape,
-        color = spec.accentColor.copy(alpha = 0.07f),
-        border = BorderStroke(1.dp, spec.accentColor.copy(alpha = 0.25f))
+        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.62f),
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(11.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Left Thumbnail Box (Portrait 3:4 for Story/Highlight, Circle for Avatar, Square for Post/Repost)
+            // Left Thumbnail Box (Portrait 3:4 for Story/Highlight, Circle for Avatar, Square for Post/Repost/Video)
             val thumbShape = when {
                 isAvatar -> CircleShape
-                else -> RoundedCornerShape(11.dp)
+                else -> RoundedCornerShape(12.dp)
             }
             val thumbModifier = when {
-                isAvatar -> Modifier.size(50.dp)
-                isStoryOrHighlight -> Modifier.width(50.dp).height(66.dp)
-                else -> Modifier.size(62.dp)
+                isAvatar -> Modifier.size(54.dp)
+                isStoryOrHighlight -> Modifier.width(54.dp).height(72.dp)
+                else -> Modifier.size(66.dp)
             }
 
             Box(
@@ -1004,64 +1030,86 @@ fun RichEventMediaPreviewCard(
                     .background(
                         Brush.linearGradient(
                             listOf(
-                                spec.accentColor.copy(alpha = 0.18f),
-                                spec.secondaryColor.copy(alpha = 0.10f)
+                                spec.accentColor.copy(alpha = 0.14f),
+                                MaterialTheme.colorScheme.surfaceContainerHigh
                             )
                         )
                     )
                     .border(
-                        width = if (isAvatar) 1.5.dp else 1.dp,
-                        color = spec.accentColor.copy(alpha = 0.45f),
+                        width = if (isAvatar) 1.25.dp else 0.75.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                         shape = thumbShape
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                if (imageModel != null && !(isVideo && localFile?.name?.endsWith(".mp4.enc", ignoreCase = true) == true)) {
+                if (imageModel != null) {
                     AsyncImage(
                         model = remember(imageModel) {
                             ImageRequest.Builder(context)
                                 .data(imageModel)
-                                .size(220)
-                                .crossfade(true)
+                                .size(260)
+                                .crossfade(180)
                                 .build()
                         },
                         contentDescription = mediaTypeLabel,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
+                    if (effectiveIsVideo && !isAvatar) {
+                        // Subtle bottom scrim + clean centered play pill so playable videos stand out calmly
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.16f))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.58f))
+                                .border(0.75.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
                 } else {
                     Icon(
                         imageVector = mediaTypeIcon,
                         contentDescription = null,
-                        tint = spec.accentColor,
+                        tint = spec.accentColor.copy(alpha = 0.9f),
                         modifier = Modifier.size(24.dp)
                     )
                 }
 
-                // Subtle corner overlay badge on thumbnail (video play / carousel / repost / deleted)
+                // Corner overlay indicator for vanished / carousel / repost
                 if (!isAvatar) {
-                    val overlayIcon = when {
+                    val cornerIcon = when {
                         isVanished -> Icons.Rounded.DeleteOutline
-                        isVideo -> Icons.Rounded.PlayArrow
                         isCarousel -> Icons.Rounded.Collections
-                        isRepost -> Icons.Rounded.Repeat
+                        isRepost && !effectiveIsVideo -> Icons.Rounded.Repeat
                         else -> null
                     }
-                    if (overlayIcon != null) {
+                    if (cornerIcon != null) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(4.dp)
-                                .size(19.dp)
+                                .size(20.dp)
                                 .clip(CircleShape)
                                 .background(
                                     if (isVanished) StatusRed.copy(alpha = 0.88f)
-                                    else Color.Black.copy(alpha = 0.68f)
+                                    else Color.Black.copy(alpha = 0.62f)
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = overlayIcon,
+                                imageVector = cornerIcon,
                                 contentDescription = null,
                                 tint = Color.White,
                                 modifier = Modifier.size(12.dp)
@@ -1080,15 +1128,14 @@ fun RichEventMediaPreviewCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    // Media Type Chip
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = spec.accentColor.copy(alpha = 0.16f)
+                        shape = RoundedCornerShape(7.dp),
+                        color = spec.accentColor.copy(alpha = 0.13f)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
                                 imageVector = mediaTypeIcon,
@@ -1099,7 +1146,7 @@ fun RichEventMediaPreviewCard(
                             Text(
                                 text = mediaTypeLabel,
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 color = spec.accentColor,
                                 fontSize = 10.sp,
                                 maxLines = 1
@@ -1107,29 +1154,28 @@ fun RichEventMediaPreviewCard(
                         }
                     }
 
-                    // Status Chip (Vanished / Archived / Downloading / Failed / Queued)
                     if (isVanished) {
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = StatusRed.copy(alpha = 0.16f)
+                            shape = RoundedCornerShape(7.dp),
+                            color = StatusRed.copy(alpha = 0.13f)
                         ) {
                             Text(
                                 text = stringResource(R.string.notif_status_vanished_badge),
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 color = StatusRed,
                                 fontSize = 10.sp,
                                 maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
                             )
                         }
                     } else if (hasLocalVaultFile || archiveStage == com.instalogger.app.util.AdaptiveNotificationSync.STAGE_ARCHIVED) {
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = StatusGreen.copy(alpha = 0.14f)
+                            shape = RoundedCornerShape(7.dp),
+                            color = StatusGreen.copy(alpha = 0.12f)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
@@ -1142,7 +1188,7 @@ fun RichEventMediaPreviewCard(
                                 Text(
                                     text = stringResource(R.string.notif_status_archived_badge),
                                     style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = StatusGreen,
                                     fontSize = 10.sp,
                                     maxLines = 1
@@ -1151,47 +1197,47 @@ fun RichEventMediaPreviewCard(
                         }
                     } else if (archiveStage == com.instalogger.app.util.AdaptiveNotificationSync.STAGE_DOWNLOADING) {
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = AccentBlue.copy(alpha = 0.14f)
+                            shape = RoundedCornerShape(7.dp),
+                            color = AccentBlue.copy(alpha = 0.12f)
                         ) {
                             Text(
                                 text = stringResource(R.string.notif_status_downloading_badge),
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 color = AccentBlue,
                                 fontSize = 10.sp,
                                 maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
                             )
                         }
                     } else if (archiveStage == com.instalogger.app.util.AdaptiveNotificationSync.STAGE_FAILED) {
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = StatusRed.copy(alpha = 0.14f)
+                            shape = RoundedCornerShape(7.dp),
+                            color = StatusRed.copy(alpha = 0.12f)
                         ) {
                             Text(
                                 text = stringResource(R.string.notif_status_failed_badge),
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 color = StatusRed,
                                 fontSize = 10.sp,
                                 maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
                             )
                         }
                     } else if (archiveStage == com.instalogger.app.util.AdaptiveNotificationSync.STAGE_QUEUED) {
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = StatusAmber.copy(alpha = 0.14f)
+                            shape = RoundedCornerShape(7.dp),
+                            color = StatusAmber.copy(alpha = 0.12f)
                         ) {
                             Text(
                                 text = stringResource(R.string.notif_status_queued_badge),
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 color = StatusAmber,
                                 fontSize = 10.sp,
                                 maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
                             )
                         }
                     }
@@ -1223,16 +1269,16 @@ fun RichEventMediaPreviewCard(
             if (onMediaClick != null) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(30.dp)
                         .clip(CircleShape)
-                        .background(spec.accentColor.copy(alpha = 0.14f)),
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                        imageVector = if (effectiveIsVideo) Icons.Rounded.PlayArrow else Icons.AutoMirrored.Rounded.ArrowForward,
                         contentDescription = null,
-                        tint = spec.accentColor,
-                        modifier = Modifier.size(15.dp)
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }

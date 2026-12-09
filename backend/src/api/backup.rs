@@ -937,6 +937,10 @@ pub async fn import_backup(
                     last_checked_at: None,
                     last_status_change_at: None,
                     created_at: Utc::now(),
+                    account_joined_date: None,
+                    account_country: None,
+                    is_verified: false,
+                    account_about_checked_at: 0,
                 };
                 if state.db.create_target(&new_target).is_ok() {
                     targets_added += 1;

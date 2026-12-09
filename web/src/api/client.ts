@@ -1,5 +1,6 @@
 import {
   Target,
+  TargetAboutResponse,
   ChangeLog,
   ArchivedMedia,
   SystemSettings,
@@ -67,6 +68,22 @@ export const api = {
     const res = await fetch(`${BASE_URL}/targets/${encodeURIComponent(idOrUsername)}`);
     const data = await parseJsonOrThrow(res);
     return data.target;
+  },
+
+  async getTargetAbout(idOrUsername: string, refresh = false): Promise<TargetAboutResponse> {
+    const query = refresh ? '?refresh=1' : '';
+    const res = await fetch(`${BASE_URL}/targets/${encodeURIComponent(idOrUsername)}/about${query}`);
+    const data = await parseJsonOrThrow(res);
+    return {
+      target_id: data.target_id || idOrUsername,
+      username: data.username || '',
+      joined_date: data.joined_date ?? null,
+      country: data.country ?? null,
+      is_verified: Boolean(data.is_verified),
+      requires_session: Boolean(data.requires_session),
+      checked_at: Number(data.checked_at || 0),
+      cached: Boolean(data.cached),
+    };
   },
 
   async addTarget(username: string, turbo: boolean = false): Promise<{ target: Target; warning?: string | null }> {

@@ -235,6 +235,13 @@ impl App {
                 },
                 _ => self.modal = Some(Modal::MediaViewer(state)),
             },
+            Modal::AccountCard(state) => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('v') | KeyCode::Char('C') => {}
+                KeyCode::Char('r') | KeyCode::Char('R') => {
+                    self.open_account_card(state.target, true);
+                }
+                _ => self.modal = Some(Modal::AccountCard(state)),
+            },
             Modal::CommandPalette { mut query, mut selected } => match key.code {
                 KeyCode::Esc => {}
                 KeyCode::Backspace => {

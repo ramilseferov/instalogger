@@ -96,6 +96,33 @@ impl Notifier {
         content: &str,
         high_priority: bool,
     ) -> Result<()> {
+        self.send_event_with_media(
+            target_id,
+            username,
+            event_type,
+            title,
+            content,
+            high_priority,
+            None,
+            None,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_event_with_media(
+        &self,
+        target_id: &str,
+        username: &str,
+        event_type: &str,
+        title: &str,
+        content: &str,
+        high_priority: bool,
+        media_thumbnail: Option<&str>,
+        media_type: Option<&str>,
+        ref_id: Option<&str>,
+    ) -> Result<()> {
         let global_rule = self
             .db
             .get_notification_rule("global")
@@ -115,7 +142,16 @@ impl Notifier {
         // Persist into Notification Center inbox regardless of quiet hours
         let notif_id = self
             .db
-            .insert_notification(target_id, username, event_type, title, content)
+            .insert_notification_with_media(
+                target_id,
+                username,
+                event_type,
+                title,
+                content,
+                media_thumbnail,
+                media_type,
+                ref_id,
+            )
             .ok();
 
         let quiet = is_in_quiet_hours(

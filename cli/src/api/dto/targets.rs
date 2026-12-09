@@ -40,6 +40,38 @@ pub struct Target {
     pub last_status_change_at: Option<String>,
     #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
+    pub account_joined_date: Option<String>,
+    #[serde(default)]
+    pub account_country: Option<String>,
+    #[serde(default)]
+    pub is_verified: bool,
+    #[serde(default)]
+    pub account_about_checked_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TargetAboutResponse {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub target_id: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default, alias = "account_joined_date")]
+    pub joined_date: Option<String>,
+    #[serde(default, alias = "account_country")]
+    pub country: Option<String>,
+    #[serde(default)]
+    pub is_verified: bool,
+    #[serde(default)]
+    pub requires_session: bool,
+    #[serde(default)]
+    pub checked_at: i64,
+    #[serde(default)]
+    pub cached: bool,
+    #[serde(default)]
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

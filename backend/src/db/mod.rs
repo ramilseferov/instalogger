@@ -305,6 +305,13 @@ impl Database {
         let _ = conn.execute("ALTER TABLE post_comments ADD COLUMN deleted_at TEXT", []);
         let _ = conn.execute("ALTER TABLE post_comments ADD COLUMN first_seen_at TEXT", []);
         let _ = conn.execute("ALTER TABLE post_comments ADD COLUMN last_seen_at TEXT", []);
+        let _ = conn.execute("ALTER TABLE targets ADD COLUMN account_joined_date TEXT", []);
+        let _ = conn.execute("ALTER TABLE targets ADD COLUMN account_country TEXT", []);
+        let _ = conn.execute("ALTER TABLE targets ADD COLUMN is_verified BOOLEAN NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE targets ADD COLUMN account_about_checked_at INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE notifications ADD COLUMN media_thumbnail TEXT", []);
+        let _ = conn.execute("ALTER TABLE notifications ADD COLUMN media_type TEXT", []);
+        let _ = conn.execute("ALTER TABLE notifications ADD COLUMN ref_id TEXT", []);
         Ok(())
     }
 

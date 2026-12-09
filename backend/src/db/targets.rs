@@ -17,8 +17,9 @@ impl Database {
                 media_count, followers_count, following_count, latest_story_at,
                 profile_pic_path, avatar_hash, profile_hash, status, turbo_mode,
                 check_interval_seconds, session_policy, api_gateway_policy,
-                last_checked_at, last_status_change_at, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+                last_checked_at, last_status_change_at, created_at,
+                account_joined_date, account_country, is_verified, account_about_checked_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
             params![
                 target.id,
                 target.username,
@@ -41,6 +42,10 @@ impl Database {
                 target.last_checked_at.map(|t| t.to_rfc3339()),
                 target.last_status_change_at.map(|t| t.to_rfc3339()),
                 target.created_at.to_rfc3339(),
+                target.account_joined_date,
+                target.account_country,
+                target.is_verified,
+                target.account_about_checked_at,
             ],
         )?;
         Ok(())
@@ -53,7 +58,8 @@ impl Database {
                     media_count, followers_count, following_count, latest_story_at,
                     profile_pic_path, avatar_hash, profile_hash, status, turbo_mode,
                     check_interval_seconds, session_policy, api_gateway_policy,
-                    last_checked_at, last_status_change_at, created_at
+                    last_checked_at, last_status_change_at, created_at,
+                    account_joined_date, account_country, is_verified, account_about_checked_at
              FROM targets WHERE id = ?1 OR LOWER(username) = LOWER(?1) LIMIT 1",
         )?;
 
@@ -89,6 +95,10 @@ impl Database {
                     created_at: DateTime::parse_from_rfc3339(&row.get::<_, String>(20)?)
                         .map(|dt| dt.with_timezone(&Utc))
                         .unwrap_or_else(|_| Utc::now()),
+                    account_joined_date: row.get(21)?,
+                    account_country: row.get(22)?,
+                    is_verified: row.get::<_, Option<bool>>(23)?.unwrap_or(false),
+                    account_about_checked_at: row.get::<_, Option<i64>>(24)?.unwrap_or(0),
                 })
             })
             .optional()?;
@@ -103,7 +113,8 @@ impl Database {
                     media_count, followers_count, following_count, latest_story_at,
                     profile_pic_path, avatar_hash, profile_hash, status, turbo_mode,
                     check_interval_seconds, session_policy, api_gateway_policy,
-                    last_checked_at, last_status_change_at, created_at
+                    last_checked_at, last_status_change_at, created_at,
+                    account_joined_date, account_country, is_verified, account_about_checked_at
              FROM targets ORDER BY created_at DESC",
         )?;
 
@@ -138,6 +149,10 @@ impl Database {
                 created_at: DateTime::parse_from_rfc3339(&row.get::<_, String>(20)?)
                     .map(|dt| dt.with_timezone(&Utc))
                     .unwrap_or_else(|_| Utc::now()),
+                account_joined_date: row.get(21)?,
+                account_country: row.get(22)?,
+                is_verified: row.get::<_, Option<bool>>(23)?.unwrap_or(false),
+                account_about_checked_at: row.get::<_, Option<i64>>(24)?.unwrap_or(0),
             })
         })?;
 
@@ -146,6 +161,27 @@ impl Database {
             targets.push(r?);
         }
         Ok(targets)
+    }
+
+    pub fn update_target_account_about(
+        &self,
+        id: &str,
+        joined_date: Option<&str>,
+        country: Option<&str>,
+        is_verified: bool,
+        checked_at: i64,
+    ) -> Result<()> {
+        let conn = self.lock_conn();
+        conn.execute(
+            "UPDATE targets SET
+                account_joined_date = COALESCE(?1, account_joined_date),
+                account_country = COALESCE(?2, account_country),
+                is_verified = ?3,
+                account_about_checked_at = ?4
+             WHERE id = ?5 OR LOWER(username) = LOWER(?5)",
+            params![joined_date, country, is_verified, checked_at, id],
+        )?;
+        Ok(())
     }
 
     pub fn update_target_profile(&self, target: &Target) -> Result<()> {

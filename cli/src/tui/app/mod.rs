@@ -273,6 +273,14 @@ pub enum ConfirmAction {
 }
 
 #[derive(Debug, Clone)]
+pub struct AccountCardState {
+    pub target: Target,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub qr_lines: Vec<ratatui::text::Line<'static>>,
+}
+
+#[derive(Debug, Clone)]
 pub enum Modal {
     Input {
         title: String,
@@ -291,6 +299,7 @@ pub enum Modal {
         selected: usize,
     },
     MediaViewer(crate::tui::media_viewer::MediaViewerState),
+    AccountCard(AccountCardState),
     DetailViewer {
         title: String,
         lines: Vec<String>,
@@ -373,6 +382,17 @@ pub enum BgResult {
         bytes: Option<Vec<u8>>,
         local_path: Option<std::path::PathBuf>,
         source: String,
+    },
+    AccountAboutLoaded {
+        target_id: String,
+        about: Result<TargetAboutResponse, String>,
+    },
+    AlertMediaResolved {
+        notification: NotificationRecord,
+        target: Target,
+        media: Vec<ArchivedMedia>,
+        avatars: Vec<String>,
+        reposts: Vec<EnrichedRepostItem>,
     },
     Toast(ToastKind, String),
     AuthUnlocked(AuthUnlockResponse),
@@ -683,6 +703,89 @@ impl App {
                     batch_comments,
                 })
                 .await;
+        });
+    }
+
+    pub(in crate::tui::app) fn open_account_card(&mut self, target: Target, force_refresh: bool) {
+        let profile_url = format!("https://www.instagram.com/{}/", target.username);
+        let qr_lines = crate::output::qr::encode(&profile_url)
+            .map(|m| crate::output::qr::render_tui_lines(&m, self.palette.unicode))
+            .unwrap_or_default();
+        let tid = target.id.clone();
+        self.modal = Some(Modal::AccountCard(AccountCardState {
+            target,
+            loading: true,
+            error: None,
+            qr_lines,
+        }));
+        let api = self.api.clone();
+        let tx = self.bg_tx.clone();
+        tokio::spawn(async move {
+            let res = api
+                .get_target_about(&tid, force_refresh)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx
+                .send(BgResult::AccountAboutLoaded {
+                    target_id: tid,
+                    about: res,
+                })
+                .await;
+        });
+    }
+
+    pub(in crate::tui::app) fn open_notification_interactive(&mut self, n: NotificationRecord) {
+        if let Some(item) = self
+            .notifications
+            .notifications
+            .iter_mut()
+            .find(|x| x.id == n.id)
+        {
+            if !item.is_read {
+                item.is_read = true;
+                self.notifications.unread_count = self.notifications.unread_count.saturating_sub(1);
+            }
+        }
+        let lookup = if !n.target_id.trim().is_empty() {
+            n.target_id.clone()
+        } else {
+            n.username.clone()
+        };
+        let cached_target = self
+            .targets
+            .iter()
+            .find(|t| t.id == n.target_id || t.username.eq_ignore_ascii_case(&n.username))
+            .cloned();
+        let (api, tx) = (self.api.clone(), self.bg_tx.clone());
+        tokio::spawn(async move {
+            let _ = api.mark_notification_read(n.id).await;
+            let resolved = match api.resolve_target(&lookup).await {
+                Ok(t) => Some(t),
+                Err(_) => cached_target,
+            };
+            let Some(target) = resolved else {
+                let _ = tx
+                    .send(BgResult::Toast(
+                        ToastKind::Warn,
+                        format!("Profile @{} not found", n.username),
+                    ))
+                    .await;
+                let _ = tx.send(BgResult::NeedRefresh(Workspace::Alerts)).await;
+                return;
+            };
+            let media = api.list_target_media(&target.id, None).await.unwrap_or_default();
+            let avatars = api.get_target_avatars(&target.id).await.unwrap_or_default();
+            let reposts = api.list_reposts(&target.id).await.unwrap_or_default();
+            let _ = tx
+                .send(BgResult::AlertMediaResolved {
+                    notification: n,
+                    target,
+                    media,
+                    avatars,
+                    reposts,
+                })
+                .await;
+            let _ = tx.send(BgResult::NeedRefresh(Workspace::Alerts)).await;
         });
     }
 }

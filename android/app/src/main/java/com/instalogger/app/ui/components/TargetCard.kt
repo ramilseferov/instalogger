@@ -234,9 +234,10 @@ fun TargetCard(
 
                         Spacer(modifier = Modifier.height(6.dp))
 
-                        Row(
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             PrivacyBadge(isPrivate = target.isPrivate)
                             if (target.hasActiveStory) {

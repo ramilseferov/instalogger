@@ -45,6 +45,11 @@ pub struct HistoryQuery {
     pub range: Option<String>, // 24h | 7d | 30d | all
 }
 
+#[derive(Deserialize)]
+pub struct AboutQuery {
+    pub refresh: Option<String>,
+}
+
 pub fn resolve_target_session_file(target: &Target) -> Option<String> {
     if target.session_policy.eq_ignore_ascii_case("no_session") {
         return None;
@@ -82,6 +87,108 @@ pub async fn get_target(
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "status": "error", "message": e.to_string() })),
+        ),
+    }
+}
+
+pub async fn get_target_about(
+    State(state): State<Arc<AppState>>,
+    Path(id_or_username): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<AboutQuery>,
+) -> impl IntoResponse {
+    let target = match state.db.get_target(&id_or_username) {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "status": "not_found", "message": "Target not found" })),
+            )
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "status": "error", "message": e.to_string() })),
+            )
+        }
+    };
+
+    let force_refresh = matches!(
+        query.refresh.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1") | Some("true") | Some("yes")
+    );
+    let now_ms = Utc::now().timestamp_millis();
+    let ttl_ms = 24 * 60 * 60 * 1000_i64;
+    let has_cached = target.account_joined_date.is_some() || target.account_country.is_some();
+    let is_fresh = target.account_about_checked_at > 0 && (now_ms - target.account_about_checked_at) < ttl_ms;
+
+    if !force_refresh && is_fresh && has_cached {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "status": "ok",
+                "target_id": target.id,
+                "username": target.username,
+                "joined_date": target.account_joined_date,
+                "country": target.account_country,
+                "is_verified": target.is_verified,
+                "requires_session": false,
+                "checked_at": target.account_about_checked_at,
+                "cached": true
+            })),
+        );
+    }
+
+    let session_path = resolve_target_session_file(&target);
+    match state
+        .scheduler
+        .worker
+        .fetch_account_about(
+            &target.username,
+            Some(&target.id),
+            session_path.as_deref(),
+            Some(&target.api_gateway_policy),
+        )
+        .await
+    {
+        Ok(res) => {
+            let joined = res.joined_date.or(target.account_joined_date.clone());
+            let country = res.country.or(target.account_country.clone());
+            let verified = res.is_verified || target.is_verified;
+            let _ = state.db.update_target_account_about(
+                &target.id,
+                joined.as_deref(),
+                country.as_deref(),
+                verified,
+                now_ms,
+            );
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "status": "ok",
+                    "target_id": target.id,
+                    "username": target.username,
+                    "joined_date": joined,
+                    "country": country,
+                    "is_verified": verified,
+                    "requires_session": res.requires_session,
+                    "checked_at": now_ms,
+                    "cached": false
+                })),
+            )
+        }
+        Err(_) => (
+            StatusCode::OK,
+            Json(json!({
+                "status": "ok",
+                "target_id": target.id,
+                "username": target.username,
+                "joined_date": target.account_joined_date,
+                "country": target.account_country,
+                "is_verified": target.is_verified,
+                "requires_session": session_path.is_none(),
+                "checked_at": target.account_about_checked_at,
+                "cached": true
+            })),
         ),
     }
 }
@@ -196,6 +303,10 @@ pub async fn add_target(
         last_checked_at: Some(Utc::now()),
         last_status_change_at: None,
         created_at: Utc::now(),
+        account_joined_date: None,
+        account_country: None,
+        is_verified: false,
+        account_about_checked_at: 0,
     };
 
     if let Ok(Some(existing)) = state.db.get_target(&target.id) {

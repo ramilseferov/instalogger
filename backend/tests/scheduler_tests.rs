@@ -26,6 +26,10 @@ fn test_state_machine_transition_detection() {
         last_checked_at: Some(Utc::now()),
         last_status_change_at: None,
         created_at: Utc::now(),
+        account_joined_date: None,
+        account_country: None,
+        is_verified: false,
+        account_about_checked_at: 0,
     };
 
     let new_profile = ProfileSnapshot {
@@ -87,6 +91,10 @@ fn test_unhydrated_target_emits_no_spurious_changes() {
         last_checked_at: None,
         last_status_change_at: None,
         created_at: Utc::now(),
+        account_joined_date: None,
+        account_country: None,
+        is_verified: false,
+        account_about_checked_at: 0,
     };
 
     let hydrated = ProfileSnapshot {

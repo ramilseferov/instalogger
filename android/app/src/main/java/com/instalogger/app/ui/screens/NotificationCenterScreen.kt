@@ -39,13 +39,17 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
+import com.instalogger.app.data.local.HighlightEntity
+import com.instalogger.app.data.local.HighlightMediaEntity
 import com.instalogger.app.data.local.NotificationEntity
 import com.instalogger.app.data.local.PostEntity
 import com.instalogger.app.data.local.RepostEntity
 import com.instalogger.app.settings.NotificationCategory
 import com.instalogger.app.ui.animation.bouncyClickable
 import com.instalogger.app.ui.components.HeaderActionButton
+import com.instalogger.app.ui.components.ImagePreviewDialog
 import com.instalogger.app.ui.components.InstagramPostViewerDialog
+import com.instalogger.app.ui.components.InstagramStoryViewer
 import com.instalogger.app.ui.components.NotificationItem
 import com.instalogger.app.ui.components.NotificationSettingsBottomSheet
 import com.instalogger.app.ui.components.ReachabilityHeader
@@ -97,6 +101,8 @@ fun NotificationCenterScreen(
     var showClearConfirmDialog by remember { mutableStateOf(false) }
     var selectedRepostForViewer by remember { mutableStateOf<RepostEntity?>(null) }
     var selectedPostForViewer by remember { mutableStateOf<PostEntity?>(null) }
+    var selectedStoryPayload by remember { mutableStateOf<Triple<HighlightEntity, List<HighlightMediaEntity>, Int>?>(null) }
+    var selectedAvatarPreview by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val shortcodePattern = remember { Regex("""/(?:p|reel|tv)/([A-Za-z0-9_-]{5,32})""") }
 
@@ -162,12 +168,12 @@ fun NotificationCenterScreen(
             } else if (type.startsWith("post_")) {
                 val resolvedPost = withContext(Dispatchers.IO) {
                     shortcode.takeIf { it.isNotBlank() }?.let { app.database.postDao().getPostById(it) }
+                        ?: if (cleanUser.isNotBlank()) app.database.postDao().getPostsListForUser(cleanUser).firstOrNull() else null
                 }
                 if (resolvedPost != null) {
                     selectedPostForViewer = resolvedPost
                     return@launch
                 }
-                // If not in local posts DB (e.g. public account or not archived yet), open via RepostViewerDialog's 3-tier online/cache resolver!
                 if (shortcode.isNotBlank()) {
                     val mType = notif.mediaType.orEmpty().lowercase(java.util.Locale.ROOT)
                     selectedRepostForViewer = RepostEntity(
@@ -191,9 +197,93 @@ fun NotificationCenterScreen(
                     )
                     return@launch
                 }
+            } else if (type.startsWith("story_")) {
+                val storyBundle = withContext(Dispatchers.IO) {
+                    val hDao = app.database.highlightDao()
+                    val stories = if (cleanUser.isNotBlank()) {
+                        hDao.getArchivedStoriesListForUser(cleanUser)
+                    } else emptyList()
+                    val directMedia = rawRef.takeIf { it.isNotBlank() }?.let { hDao.getMediaById(it) }
+                    val list = when {
+                        stories.isNotEmpty() -> stories
+                        directMedia != null -> listOf(directMedia)
+                        else -> emptyList()
+                    }
+                    if (list.isNotEmpty()) {
+                        val idx = rawRef.takeIf { it.isNotBlank() }
+                            ?.let { ref -> list.indexOfFirst { it.id == ref || it.id.endsWith(ref) } }
+                            ?.takeIf { it >= 0 } ?: 0
+                        val target = if (cleanUser.isNotBlank()) app.database.targetDao().getTarget(cleanUser) else null
+                        val header = HighlightEntity(
+                            id = "active_story:$cleanUser",
+                            username = cleanUser,
+                            title = if (cleanUser.isNotBlank()) "@$cleanUser" else context.getString(R.string.notif_media_type_story),
+                            coverUrl = target?.avatarUrl.orEmpty(),
+                            localCoverPath = target?.localAvatarPath,
+                            mediaCount = list.size
+                        )
+                        Triple(header, list, idx)
+                    } else null
+                }
+                if (storyBundle != null) {
+                    selectedStoryPayload = storyBundle
+                    return@launch
+                }
+            } else if (type.startsWith("highlight_")) {
+                val highlightBundle = withContext(Dispatchers.IO) {
+                    val hDao = app.database.highlightDao()
+                    val directMedia = rawRef.takeIf { it.isNotBlank() }?.let { hDao.getMediaById(it) }
+                    val hl = directMedia?.highlightId?.let { hDao.getHighlightById(it) }
+                        ?: rawRef.takeIf { it.isNotBlank() }?.let { hDao.getHighlightById(it) }
+                        ?: if (cleanUser.isNotBlank()) hDao.getHighlightsListForUser(cleanUser).firstOrNull() else null
+                    val items = when {
+                        hl != null -> hDao.getMediaListForHighlight(hl.id)
+                        directMedia != null -> listOf(directMedia)
+                        else -> emptyList()
+                    }
+                    if (items.isNotEmpty()) {
+                        val resolvedHl = hl ?: HighlightEntity(
+                            id = directMedia?.highlightId ?: "highlight:$cleanUser",
+                            username = cleanUser,
+                            title = notif.subtitleMeta?.takeIf { it.isNotBlank() } ?: context.getString(R.string.notif_media_type_highlight),
+                            coverUrl = "",
+                            mediaCount = items.size
+                        )
+                        val idx = rawRef.takeIf { it.isNotBlank() }
+                            ?.let { ref -> items.indexOfFirst { it.id == ref || it.id.endsWith(ref) } }
+                            ?.takeIf { it >= 0 } ?: 0
+                        Triple(resolvedHl, items, idx)
+                    } else null
+                }
+                if (highlightBundle != null) {
+                    selectedStoryPayload = highlightBundle
+                    return@launch
+                }
+            } else if (type == "avatar_change") {
+                val avatarPath: String? = withContext(Dispatchers.IO) {
+                    val direct = notif.mediaThumbnailPath?.trim().orEmpty()
+                    val validDirect = direct.takeIf {
+                        it.startsWith("http") || (it.isNotBlank() && java.io.File(it).let { f -> f.exists() && f.length() > 0L })
+                    }
+                    if (!validDirect.isNullOrBlank()) {
+                        validDirect
+                    } else if (cleanUser.isNotBlank()) {
+                        val avatars = app.database.avatarHistoryDao().getAvatarsListForTarget(cleanUser)
+                        val exact = rawRef.takeIf { it.isNotBlank() }?.let { hash ->
+                            avatars.firstOrNull { it.fileHash.equals(hash, ignoreCase = true) }
+                        }
+                        (exact ?: avatars.firstOrNull())?.localPath
+                            ?: app.database.targetDao().getTarget(cleanUser)?.let { t ->
+                                t.localAvatarPath?.takeIf { path -> java.io.File(path).exists() } ?: t.avatarUrl
+                            }
+                    } else null
+                }
+                if (!avatarPath.isNullOrBlank()) {
+                    selectedAvatarPreview = avatarPath to cleanUser
+                    return@launch
+                }
             }
 
-            // Fallback: open the target's profile tab if shortcode wasn't available
             if (cleanUser.isNotBlank()) {
                 val tab = com.instalogger.app.ui.components.resolveProfileTabForEvent(notif.eventType)
                 onNavigateToDetail(cleanUser, tab)
@@ -531,6 +621,24 @@ fun NotificationCenterScreen(
         InstagramPostViewerDialog(
             post = post,
             onDismiss = { selectedPostForViewer = null }
+        )
+    }
+
+    selectedStoryPayload?.let { (highlight, mediaList, startIndex) ->
+        InstagramStoryViewer(
+            highlight = highlight,
+            mediaList = mediaList,
+            initialIndex = startIndex,
+            hasSession = app.sessionManager.hasSession(),
+            onDismiss = { selectedStoryPayload = null }
+        )
+    }
+
+    selectedAvatarPreview?.let { (path, username) ->
+        ImagePreviewDialog(
+            imagePath = path,
+            username = username.ifBlank { null },
+            onDismiss = { selectedAvatarPreview = null }
         )
     }
 }

@@ -124,6 +124,12 @@ pub struct NotificationRecord {
     pub is_read: bool,
     #[serde(default)]
     pub timestamp: String,
+    #[serde(default)]
+    pub media_thumbnail: Option<String>,
+    #[serde(default)]
+    pub media_type: Option<String>,
+    #[serde(default)]
+    pub ref_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

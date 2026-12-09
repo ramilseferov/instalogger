@@ -36,6 +36,12 @@ impl App {
                 }
                 return;
             }
+            KeyCode::Char('v') | KeyCode::Char('C') => {
+                if let Some(t) = self.detail_target.clone() {
+                    self.open_account_card(t, false);
+                }
+                return;
+            }
             _ => {}
         }
 

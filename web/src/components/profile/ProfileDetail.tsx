@@ -25,6 +25,7 @@ import { HighlightCirclesRow } from './HighlightCirclesRow';
 import { InstagramStoryViewerModal } from './InstagramStoryViewerModal';
 import { RepostsGallery } from './RepostsGallery';
 import { CommentsAnalyzerSection } from './CommentsAnalyzerSection';
+import { AccountCardModal } from './AccountCardModal';
 import { useWebSocket } from '../../hooks/useWebSocket';
 import { useI18n } from '../../i18n';
 import {
@@ -46,6 +47,7 @@ import {
   Clock,
   Repeat2,
   MessageSquare,
+  QrCode,
 } from 'lucide-react';
 
 type ProfileDetailTab = 'gallery' | 'comments' | 'reposts' | 'timeline';
@@ -88,6 +90,7 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [isAvatarModalOpen, setIsAvatarModalOpen] = useState(false);
+  const [isAccountCardOpen, setIsAccountCardOpen] = useState(false);
   const [followersModalTab, setFollowersModalTab] = useState<'followers' | 'following' | 'changes' | null>(null);
   const [activeStoryGroup, setActiveStoryGroup] = useState<{ title: string; items: ArchivedMedia[] } | null>(null);
 
@@ -472,6 +475,16 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
 
             <button
               type="button"
+              onClick={() => setIsAccountCardOpen(true)}
+              className="w-9 h-9 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[#0C7FF2] dark:hover:text-[#58A6FF] hover:border-[var(--border-strong)] flex items-center justify-center active:scale-95 transition-[color,border-color,transform] duration-150"
+              title={language === 'az' ? 'Hesab Kartı' : language === 'tr' ? 'Hesap Kartı' : language === 'ru' ? 'Карточка аккаунта' : 'Account Card'}
+              aria-label="Account Card"
+            >
+              <QrCode size={15} strokeWidth={1.75} />
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowPoolPanel((v) => !v)}
               className={`w-9 h-9 rounded-xl border flex items-center justify-center active:scale-95 transition-[background-color,border-color,color,transform] duration-150 ${
                 showPoolPanel
@@ -609,6 +622,14 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
                     {t.story_badge} ({activeStories.length})
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setIsAccountCardOpen(true)}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)] transition-colors duration-150"
+                >
+                  <QrCode size={11} strokeWidth={1.8} />
+                  <span>{language === 'az' ? 'Hesab Kartı' : language === 'tr' ? 'Hesap Kartı' : language === 'ru' ? 'Карточка' : 'Account Card'}</span>
+                </button>
                 {pool && pool.override_mode !== 'GLOBAL' && (
                   <button
                     type="button"
@@ -972,6 +993,12 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
           onClose={() => setIsAvatarModalOpen(false)}
           targetId={target.id}
           username={target.username}
+        />
+
+        <AccountCardModal
+          isOpen={isAccountCardOpen}
+          target={target}
+          onClose={() => setIsAccountCardOpen(false)}
         />
 
         <FollowersModal

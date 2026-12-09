@@ -1404,6 +1404,149 @@ def action_test_relay_gateway(probe_username: str = "instagram", key_id: Optiona
     print(json.dumps(report, ensure_ascii=False))
 
 
+def _extract_about_fields_from_payload(raw_text: str) -> Dict[str, Optional[str]]:
+    import re
+    joined: Optional[str] = None
+    country: Optional[str] = None
+    if not raw_text:
+        return {"joined_date": None, "country": None}
+
+    normalized = raw_text.replace('\\"', '"').replace("\\u0026", "&")
+    # Decode escaped unicode sequences safely for localized labels
+    try:
+        decoded = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), normalized)
+    except Exception:
+        decoded = normalized
+
+    joined_patterns = [
+        r'"Date joined"\s*,\s*"([^"]{3,64})"',
+        r'"Date joined"[^"]{0,120}"subtitle"\s*:\s*"([^"]{3,64})"',
+        r'"Date joined"[^"]{0,160}"text"\s*:\s*"([^"]{3,64})"',
+        r'"date_joined"\s*:\s*"([^"]{3,64})"',
+        r'"Qoşulma tarixi"\s*,\s*"([^"]{3,64})"',
+        r'"Katılma tarihi"\s*,\s*"([^"]{3,64})"',
+        r'"Дата регистрации"\s*,\s*"([^"]{3,64})"',
+    ]
+    country_patterns = [
+        r'"Account based in"\s*,\s*"([^"]{2,64})"',
+        r'"Account based in"[^"]{0,120}"subtitle"\s*:\s*"([^"]{2,64})"',
+        r'"Account based in"[^"]{0,160}"text"\s*:\s*"([^"]{2,64})"',
+        r'"country_name"\s*:\s*"([^"]{2,64})"',
+        r'"Hesabın yerləşdiyi ölkə"\s*,\s*"([^"]{2,64})"',
+        r'"Hesabın bulunduğu yer"\s*,\s*"([^"]{2,64})"',
+        r'"Страна или регион аккаунта"\s*,\s*"([^"]{2,64})"',
+    ]
+    invalid_vals = {"not shared", "unavailable", "unknown", "none", "null", "true", "false"}
+    for pat in joined_patterns:
+        m = re.search(pat, decoded, re.IGNORECASE)
+        if m:
+            cand = m.group(1).strip()
+            if cand and cand.lower() not in invalid_vals:
+                joined = cand
+                break
+    for pat in country_patterns:
+        m = re.search(pat, decoded, re.IGNORECASE)
+        if m:
+            cand = m.group(1).strip()
+            if cand and cand.lower() not in invalid_vals and not cand.startswith("http"):
+                country = cand
+                break
+    return {"joined_date": joined, "country": country}
+
+
+def action_fetch_account_about(
+    target_username: str,
+    target_id: Optional[str] = None,
+    session_path: Optional[str] = None,
+):
+    clean_user = (target_username or "").strip().lstrip("@")
+    client = InstagramClient(session_path=session_path)
+    has_session = bool(getattr(client, "has_session", False) or (session_path and os.path.exists(session_path)))
+    numeric_uid = (target_id or "").strip()
+    is_verified = False
+
+    if not numeric_uid.isdigit() or True:
+        try:
+            user_data = client.fetch_user_profile(clean_user)
+            if isinstance(user_data, dict):
+                uid_cand = str(user_data.get("pk") or user_data.get("id") or "").strip()
+                if uid_cand.isdigit():
+                    numeric_uid = uid_cand
+                is_verified = bool(user_data.get("is_verified", False))
+        except Exception as e:
+            emit_engine_log("D", "AccountAbout", f"profile lookup for @{clean_user}: {e}")
+
+    joined_date: Optional[str] = None
+    country: Optional[str] = None
+    source = "none"
+
+    if numeric_uid.isdigit():
+        bloks_params = json.dumps(
+            {"referer_type": "ProfileUsername", "target_user_id": numeric_uid},
+            separators=(",", ":"),
+        )
+        form_data = {
+            "params": bloks_params,
+            "bk_client_context": json.dumps(
+                {"bloks_version": "5f56efad68e1edec7801f630b5c122704ec5378adbee6609a448f105f34a9c73", "styles_id": "instagram"},
+                separators=(",", ":"),
+            ),
+            "bloks_versioning_id": "5f56efad68e1edec7801f630b5c122704ec5378adbee6609a448f105f34a9c73",
+        }
+        endpoints = [
+            "https://www.instagram.com/api/v1/bloks/apps/com.instagram.interactions.about_this_account/",
+            "https://i.instagram.com/api/v1/bloks/apps/com.instagram.interactions.about_this_account/",
+        ]
+        sess = getattr(client, "session", None)
+        csrf = ""
+        if sess is not None:
+            try:
+                csrf = sess.cookies.get("csrftoken") or ""
+            except Exception:
+                csrf = ""
+        for url in endpoints:
+            if joined_date and country:
+                break
+            if sess is None:
+                break
+            try:
+                headers = {
+                    "X-IG-App-ID": "936619743392459",
+                    "X-Requested-With": "XMLHttpRequest",
+                    "Referer": f"https://www.instagram.com/{clean_user}/",
+                    "Origin": "https://www.instagram.com",
+                    "Accept": "*/*",
+                }
+                if csrf:
+                    headers["X-CSRFToken"] = csrf
+                resp = sess.post(url, data=form_data, headers=headers, timeout=15)
+                if resp.status_code == 200 and resp.text:
+                    parsed = _extract_about_fields_from_payload(resp.text)
+                    if parsed["joined_date"] and not joined_date:
+                        joined_date = parsed["joined_date"]
+                        source = "bloks"
+                    if parsed["country"] and not country:
+                        country = parsed["country"]
+                        source = "bloks"
+            except Exception as e:
+                emit_engine_log("D", "AccountAbout", f"Bloks fetch failed ({url}): {e}")
+
+    print(
+        json.dumps(
+            {
+                "status": "ok",
+                "target_id": numeric_uid or None,
+                "joined_date": joined_date,
+                "country": country,
+                "is_verified": is_verified,
+                "requires_session": (not has_session) and (joined_date is None and country is None),
+                "source": source,
+            },
+            ensure_ascii=False,
+        )
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description="Instalogger Python Scraping & Archival Worker")
     subparsers = parser.add_subparsers(dest="action", required=True)
@@ -1474,6 +1617,11 @@ def main():
     p_gw_test.add_argument("--probe", default="instagram", help="Public username for connectivity probe")
     p_gw_test.add_argument("--key-id", default=None, help="Optional specific key slot ID to test")
 
+    p_about = subparsers.add_parser("fetch_account_about")
+    p_about.add_argument("--target", required=True, help="Target username")
+    p_about.add_argument("--target-id", default=None, help="Numeric Instagram user ID")
+    p_about.add_argument("--session", default=None, help="Session file path")
+
     parser.add_argument(
         "--gateway-policy",
         default=None,
@@ -1530,6 +1678,8 @@ def main():
         )
     elif args.action == "test_relay_gateway":
         action_test_relay_gateway(args.probe, args.key_id)
+    elif args.action == "fetch_account_about":
+        action_fetch_account_about(args.target, args.target_id, args.session)
 
 
 if __name__ == "__main__":

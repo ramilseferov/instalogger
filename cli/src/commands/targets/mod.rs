@@ -16,6 +16,7 @@ pub async fn run(ctx: &AppCtx, action: TargetsCmd) -> Result<(), ApiError> {
         TargetsCmd::Ls { status, turbo, search } => cmd_list(ctx, status, turbo, search).await,
         TargetsCmd::Add { username, turbo } => cmd_add(ctx, username, turbo).await,
         TargetsCmd::Show { target } => cmd_show(ctx, target).await,
+        TargetsCmd::Card { target, refresh } => cmd_card(ctx, target, refresh).await,
         TargetsCmd::Rm { target, yes } => cmd_remove(ctx, target, yes).await,
         TargetsCmd::Check { target, all } => cmd_check(ctx, target, all).await,
         TargetsCmd::Sync { target, watch } => cmd_sync(ctx, target, watch).await,
@@ -208,6 +209,88 @@ async fn cmd_show(ctx: &AppCtx, target: String) -> Result<(), ApiError> {
                 l.old_value,
                 l.new_value
             );
+        }
+    }
+    Ok(())
+}
+
+async fn cmd_card(ctx: &AppCtx, target: String, refresh: bool) -> Result<(), ApiError> {
+    let t = with_auth(ctx, || ctx.api.resolve_target(&target)).await?;
+    let sp = spinner(&ctx.out, &format!("Loading account card for @{}...", t.username));
+    let about = with_auth(ctx, || ctx.api.get_target_about(&t.id, refresh)).await.ok();
+    sp.finish_and_clear();
+
+    let joined = about
+        .as_ref()
+        .and_then(|a| a.joined_date.clone())
+        .or_else(|| t.account_joined_date.clone());
+    let country = about
+        .as_ref()
+        .and_then(|a| a.country.clone())
+        .or_else(|| t.account_country.clone());
+    let verified = about.as_ref().map(|a| a.is_verified).unwrap_or(t.is_verified);
+    let profile_url = format!("https://www.instagram.com/{}/", t.username);
+
+    if ctx.out.json {
+        ctx.out.print_json(&json!({
+            "target": t,
+            "profile_url": profile_url,
+            "is_verified": verified,
+            "account_joined_date": joined,
+            "account_country": country,
+            "about": about,
+        }));
+        return Ok(());
+    }
+
+    let title_suffix = if verified { " ✓" } else { "" };
+    ctx.out.section(&format!("Account Card · @{}{}", t.username, title_suffix));
+    if !t.full_name.trim().is_empty() {
+        ctx.out.kv("Name", &t.full_name);
+    }
+    ctx.out.kv("Username", &format!("@{}", t.username));
+    ctx.out.kv(
+        "Privacy",
+        if t.is_private {
+            tr(ctx.lang, Key::Private)
+        } else {
+            tr(ctx.lang, Key::Public)
+        },
+    );
+    ctx.out.kv(
+        "Metrics",
+        &format!(
+            "{} followers · {} following · {} posts",
+            format_count(t.followers_count),
+            format_count(t.following_count),
+            format_count(t.media_count)
+        ),
+    );
+    ctx.out.kv("Date Joined", joined.as_deref().unwrap_or("—"));
+    ctx.out.kv("Country", country.as_deref().unwrap_or("—"));
+    ctx.out.kv("Profile URL", &profile_url);
+
+    let bio = t.biography.trim();
+    if !bio.is_empty() {
+        println!();
+        ctx.out.kv("Bio", &bio.replace('\n', " / "));
+    }
+
+    if let Ok(matrix) = crate::output::qr::encode(&profile_url) {
+        println!();
+        for row in crate::output::qr::render_cli_lines(
+            &matrix,
+            ctx.out.caps.unicode,
+            ctx.out.caps.ansi_enabled(),
+        ) {
+            println!("  {}", row);
+        }
+        println!();
+    }
+
+    if let Some(warn) = about.as_ref().and_then(|a| a.warning.as_deref()) {
+        if !warn.is_empty() {
+            ctx.out.warn(warn);
         }
     }
     Ok(())

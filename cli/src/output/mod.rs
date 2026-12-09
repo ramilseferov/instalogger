@@ -1,6 +1,7 @@
 mod chart;
 pub mod progress;
 pub mod prompt;
+pub mod qr;
 pub mod table;
 
 pub use chart::render_braille_chart;

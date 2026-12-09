@@ -11,11 +11,11 @@ import android.graphics.RectF
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -24,21 +24,18 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -53,7 +50,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -64,6 +60,7 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -83,11 +80,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -115,13 +112,12 @@ import com.instalogger.app.data.local.TargetEntity
 import com.instalogger.app.engine.InstagramAccountAbout
 import com.instalogger.app.ui.animation.bouncyClickable
 import com.instalogger.app.ui.theme.AccentBlue
-import com.instalogger.app.ui.theme.ShapeTokens
 import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.util.FormatUtils
 import com.instalogger.app.util.QrCodeEncoder
 import com.instalogger.app.util.QrMatrix
+import com.instalogger.app.util.cleanDisplayText
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -146,8 +142,8 @@ fun AccountCardDialog(
     val cleanUsername = remember(target.username) { target.username.trim().trimStart('@') }
     val profileUrl = remember(cleanUsername) { "https://www.instagram.com/$cleanUsername/" }
     val displayUrl = remember(cleanUsername) { "instagram.com/$cleanUsername" }
+    val cleanBio = remember(target.biography) { target.biography.cleanDisplayText().trim() }
 
-    // Pre-compute QR matrix once off the main thread
     var qrMatrix by remember(profileUrl) { mutableStateOf<QrMatrix?>(null) }
     LaunchedEffect(profileUrl) {
         qrMatrix = withContext(Dispatchers.Default) {
@@ -155,16 +151,15 @@ fun AccountCardDialog(
         }
     }
 
-    // Account "About This Account" live state (initialized from Room cache)
     var joinedDate by remember(target.username) { mutableStateOf(target.accountJoinedDate) }
     var accountCountry by remember(target.username) { mutableStateOf(target.accountCountry) }
     var isVerified by remember(target.username) { mutableStateOf(target.isVerified) }
     var requiresSession by remember(target.username) { mutableStateOf(false) }
     var isLoadingAbout by remember(target.username) { mutableStateOf(false) }
+    var bioExpanded by remember(target.username) { mutableStateOf(false) }
     var copiedLink by remember { mutableStateOf(false) }
     var isSharing by remember { mutableStateOf(false) }
 
-    // Sync any DB updates into local state
     LaunchedEffect(target.accountJoinedDate, target.accountCountry, target.isVerified) {
         if (!target.accountJoinedDate.isNullOrBlank()) joinedDate = target.accountJoinedDate
         if (!target.accountCountry.isNullOrBlank()) accountCountry = target.accountCountry
@@ -188,12 +183,9 @@ fun AccountCardDialog(
         }
     }
 
-    // Smooth GPU-only physics choreography for open, close, stagger, and interactive 3D tilt
+    // Calm GPU-only spring choreography (zero per-frame recompositions)
     val openProgress = remember { Animatable(0f) }
     val scrimProgress = remember { Animatable(0f) }
-    val contentStagger = remember { Animatable(0f) }
-    val tiltX = remember { Animatable(0f) }
-    val tiltY = remember { Animatable(0f) }
     val dragDismissY = remember { Animatable(0f) }
     var isClosing by remember { mutableStateOf(false) }
 
@@ -201,26 +193,18 @@ fun AccountCardDialog(
         launch {
             scrimProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
             )
         }
         launch {
             openProgress.animateTo(
                 targetValue = 1f,
                 animationSpec = spring(
-                    dampingRatio = 0.78f,
-                    stiffness = 340f
+                    dampingRatio = 0.86f,
+                    stiffness = 410f
                 )
             )
         }
-        launch {
-            delay(75)
-            contentStagger.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
-            )
-        }
-        // Fetch live "About This Account" metadata in background (uses 24h Room cache when fresh)
         refreshAboutMetadata(force = false)
     }
 
@@ -232,20 +216,14 @@ fun AccountCardDialog(
                 launch {
                     scrimProgress.animateTo(
                         targetValue = 0f,
-                        animationSpec = tween(durationMillis = 210, easing = FastOutSlowInEasing)
+                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
                     )
                 }
                 launch {
                     openProgress.animateTo(
                         targetValue = 0f,
-                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                        animationSpec = tween(durationMillis = 195, easing = FastOutSlowInEasing)
                     )
-                }
-                launch {
-                    tiltX.animateTo(0f, tween(160))
-                }
-                launch {
-                    tiltY.animateTo(0f, tween(160))
                 }
             }
             onDismiss()
@@ -253,18 +231,17 @@ fun AccountCardDialog(
     }
 
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f || isSystemInDarkTheme()
-    val cardTopBg = if (isDark) Color(0xFF151C28) else Color(0xFFFFFFFF)
-    val cardBottomBg = if (isDark) Color(0xFF0E131C) else Color(0xFFF4F7FC)
-    val cardBorderColor = if (isDark) Color.White.copy(alpha = 0.11f) else Color(0xFFCBD5E1).copy(alpha = 0.75f)
-    val innerTileBg = if (isDark) Color(0xFF1C2434).copy(alpha = 0.88f) else Color(0xFFEEF3FA)
-    val innerTileBorder = if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFFD8E2F0)
-    val mutedText = MaterialTheme.colorScheme.onSurfaceVariant
+    val sheetBg = if (isDark) Color(0xFF17191F) else Color(0xFFFFFFFF)
+    val groupBg = if (isDark) Color(0xFF21242D) else Color(0xFFF3F5F9)
+    val hairlineColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
+    val controlBg = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f)
     val primaryText = MaterialTheme.colorScheme.onSurface
+    val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
 
-    val cardShape = RoundedCornerShape(30.dp)
-    val slideOffsetPx = with(density) { 64.dp.toPx() }
-    val staggerShiftPx = with(density) { 18.dp.toPx() }
-    val dismissThresholdPx = with(density) { 115.dp.toPx() }
+    val cardShape = RoundedCornerShape(32.dp)
+    val groupShape = RoundedCornerShape(20.dp)
+    val riseOffsetPx = with(density) { 42.dp.toPx() }
+    val dismissThresholdPx = with(density) { 110.dp.toPx() }
 
     Dialog(
         onDismissRequest = { requestClose() },
@@ -283,36 +260,29 @@ fun AccountCardDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("account_card_dialog")
-                .background(Color.Black.copy(alpha = (0.68f * scrimProgress.value).coerceIn(0f, 0.68f)))
+                .background(Color.Black.copy(alpha = (0.56f * scrimProgress.value).coerceIn(0f, 0.56f)))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) { requestClose() }
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 16.dp),
+                .padding(horizontal = 16.dp, vertical = 18.dp),
             contentAlignment = Alignment.Center
         ) {
-            // Card container — consumes taps and supports gentle 3D tilt + pull-down dismiss
-            Box(
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 410.dp)
+                    .widthIn(max = 408.dp)
                     .graphicsLayer {
-                        val p = openProgress.value.coerceIn(0f, 1.06f)
-                        val dismissFade = (1f - (dragDismissY.value / (dismissThresholdPx * 2.4f)).coerceIn(0f, 0.45f))
-                        alpha = p.coerceIn(0f, 1f) * dismissFade
-                        val scale = 0.87f + (0.13f * p) - (dragDismissY.value / (dismissThresholdPx * 14f)).coerceIn(0f, 0.06f)
+                        val p = openProgress.value.coerceIn(0f, 1.03f)
+                        val dragRatio = (dragDismissY.value / (dismissThresholdPx * 2.5f)).coerceIn(0f, 0.35f)
+                        alpha = p.coerceIn(0f, 1f) * (1f - dragRatio)
+                        val scale = 0.94f + (0.06f * p) - (dragRatio * 0.08f)
                         scaleX = scale
                         scaleY = scale
-                        translationY = (1f - p) * slideOffsetPx + dragDismissY.value
-                        rotationX = (1f - p) * 9f + tiltX.value
-                        rotationY = tiltY.value
-                        cameraDistance = 14f * density.density
+                        translationY = (1f - p) * riseOffsetPx + dragDismissY.value
                     }
-                    .clip(cardShape)
-                    .background(Brush.verticalGradient(listOf(cardTopBg, cardBottomBg)))
-                    .border(1.dp, cardBorderColor, cardShape)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -320,137 +290,79 @@ fun AccountCardDialog(
                     )
                     .pointerInput(isClosing) {
                         if (isClosing) return@pointerInput
-                        detectDragGestures(
+                        detectVerticalDragGestures(
                             onDragEnd = {
                                 scope.launch {
                                     if (dragDismissY.value > dismissThresholdPx) {
                                         requestClose()
                                     } else {
-                                        launch {
-                                            dragDismissY.animateTo(
-                                                0f,
-                                                spring(dampingRatio = 0.72f, stiffness = 360f)
-                                            )
-                                        }
-                                        launch {
-                                            tiltX.animateTo(
-                                                0f,
-                                                spring(dampingRatio = 0.68f, stiffness = 300f)
-                                            )
-                                        }
-                                        launch {
-                                            tiltY.animateTo(
-                                                0f,
-                                                spring(dampingRatio = 0.68f, stiffness = 300f)
-                                            )
-                                        }
+                                        dragDismissY.animateTo(
+                                            0f,
+                                            spring(dampingRatio = 0.82f, stiffness = 420f)
+                                        )
                                     }
                                 }
                             },
                             onDragCancel = {
                                 scope.launch {
-                                    launch { dragDismissY.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = 360f)) }
-                                    launch { tiltX.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = 320f)) }
-                                    launch { tiltY.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = 320f)) }
+                                    dragDismissY.animateTo(
+                                        0f,
+                                        spring(dampingRatio = 0.82f, stiffness = 420f)
+                                    )
                                 }
                             },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                scope.launch {
-                                    val nextY = (dragDismissY.value + dragAmount.y * 0.55f).coerceIn(-18f, dismissThresholdPx * 1.8f)
-                                    dragDismissY.snapTo(nextY)
-                                    val nextTiltY = (tiltY.value + dragAmount.x * 0.045f).coerceIn(-7.5f, 7.5f)
-                                    val nextTiltX = (tiltX.value - dragAmount.y * 0.035f).coerceIn(-6.5f, 6.5f)
-                                    tiltY.snapTo(nextTiltY)
-                                    tiltX.snapTo(nextTiltX)
+                            onVerticalDrag = { change, dragAmount ->
+                                if (dragAmount > 0f || dragDismissY.value > 0f) {
+                                    change.consume()
+                                    scope.launch {
+                                        val next = (dragDismissY.value + dragAmount * 0.65f)
+                                            .coerceIn(0f, dismissThresholdPx * 1.9f)
+                                        dragDismissY.snapTo(next)
+                                    }
                                 }
                             }
                         )
-                    }
+                    },
+                shape = cardShape,
+                color = sheetBg,
+                tonalElevation = 0.dp,
+                shadowElevation = if (isDark) 0.dp else 16.dp
             ) {
-                // Soft ambient top glow behind avatar (calm, eye-friendly depth)
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(175.dp)
-                ) {
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                AccentBlue.copy(alpha = if (isDark) 0.16f else 0.10f),
-                                Color(0xFF6366F1).copy(alpha = if (isDark) 0.07f else 0.04f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.5f, 0f),
-                            radius = size.width * 0.78f
-                        )
-                    )
-                }
-
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .border(0.75.dp, hairlineColor, cardShape)
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                        .padding(horizontal = 22.dp, vertical = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Drag indicator pill
-                    Box(
-                        modifier = Modifier
-                            .width(36.dp)
-                            .height(4.dp)
-                            .clip(CircleShape)
-                            .background(mutedText.copy(alpha = 0.28f))
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // Top bar: Account Card badge + Refresh + Close
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Surface(
-                            shape = ShapeTokens.PillShape,
-                            color = AccentBlue.copy(alpha = if (isDark) 0.16f else 0.10f),
-                            border = BorderStroke(0.75.dp, AccentBlue.copy(alpha = 0.30f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Badge,
-                                    contentDescription = null,
-                                    tint = AccentBlue,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = stringResource(R.string.account_card_title),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = AccentBlue
-                                )
-                            }
-                        }
+                    // Subtle handle + minimal top-right controls
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 4.dp)
+                                .width(36.dp)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(secondaryText.copy(alpha = 0.26f))
+                        )
 
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            modifier = Modifier.align(Alignment.CenterEnd),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             val refreshLabel = stringResource(R.string.account_card_refresh)
                             val closeLabel = stringResource(R.string.account_card_close)
-                            val spinTransition = rememberInfiniteTransition(label = "about_refresh_spin")
+                            val spinTransition = rememberInfiniteTransition(label = "card_refresh_spin")
                             val spinAngle by spinTransition.animateFloat(
                                 initialValue = 0f,
                                 targetValue = 360f,
                                 animationSpec = infiniteRepeatable(
-                                    animation = tween(900, easing = LinearEasing),
+                                    animation = tween(850, easing = LinearEasing),
                                     repeatMode = RepeatMode.Restart
                                 ),
-                                label = "about_refresh_angle"
+                                label = "card_refresh_angle"
                             )
 
                             Box(
@@ -461,7 +373,7 @@ fun AccountCardDialog(
                                         contentDescription = refreshLabel
                                         role = Role.Button
                                     }
-                                    .bouncyClickable(pressScale = 0.88f) {
+                                    .bouncyClickable(pressScale = 0.90f) {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         refreshAboutMetadata(force = true)
                                     },
@@ -469,16 +381,15 @@ fun AccountCardDialog(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(34.dp)
                                         .clip(CircleShape)
-                                        .background(innerTileBg)
-                                        .border(0.75.dp, innerTileBorder, CircleShape),
+                                        .background(controlBg),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Refresh,
                                         contentDescription = null,
-                                        tint = if (isLoadingAbout) AccentBlue else mutedText,
+                                        tint = if (isLoadingAbout) AccentBlue else secondaryText,
                                         modifier = Modifier
                                             .size(18.dp)
                                             .graphicsLayer {
@@ -496,15 +407,14 @@ fun AccountCardDialog(
                                         contentDescription = closeLabel
                                         role = Role.Button
                                     }
-                                    .bouncyClickable(pressScale = 0.88f) { requestClose() },
+                                    .bouncyClickable(pressScale = 0.90f) { requestClose() },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(34.dp)
                                         .clip(CircleShape)
-                                        .background(innerTileBg)
-                                        .border(0.75.dp, innerTileBorder, CircleShape),
+                                        .background(controlBg),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
@@ -518,347 +428,284 @@ fun AccountCardDialog(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(6.dp))
+                    // Avatar
+                    val storyRingBrush = remember(hasActiveStory, hairlineColor) {
+                        if (hasActiveStory) {
+                            Brush.linearGradient(
+                                listOf(
+                                    Color(0xFFF58529),
+                                    Color(0xFFDD2A7B),
+                                    Color(0xFF8134AF),
+                                    Color(0xFF515BD4)
+                                )
+                            )
+                        } else {
+                            Brush.linearGradient(listOf(hairlineColor, hairlineColor))
+                        }
+                    }
 
-                    // Identity section: Avatar + Full Name + @username + badges
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer {
-                                val s = ((contentStagger.value - 0.0f) / 0.65f).coerceIn(0f, 1f)
-                                alpha = 0.25f + 0.75f * s
-                                translationY = (1f - s) * staggerShiftPx * 0.6f
-                            }
+                            .size(84.dp)
+                            .clip(CircleShape)
+                            .border(
+                                width = if (hasActiveStory) 2.5.dp else 1.dp,
+                                brush = storyRingBrush,
+                                shape = CircleShape
+                            )
+                            .padding(if (hasActiveStory) 4.dp else 2.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        val ringBrush = remember(hasActiveStory) {
-                            if (hasActiveStory) {
-                                Brush.linearGradient(
-                                    listOf(
-                                        Color(0xFFF58529),
-                                        Color(0xFFDD2A7B),
-                                        Color(0xFF8134AF),
-                                        Color(0xFF515BD4)
-                                    )
-                                )
-                            } else {
-                                Brush.linearGradient(
-                                    listOf(
-                                        AccentBlue.copy(alpha = 0.85f),
-                                        Color(0xFF60A5FA).copy(alpha = 0.65f)
-                                    )
-                                )
-                            }
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .size(86.dp)
-                                .clip(CircleShape)
-                                .border(2.5.dp, ringBrush, CircleShape)
-                                .padding(4.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (avatarSource != null) {
-                                AsyncImage(
-                                    model = ImageRequest.Builder(context)
-                                        .data(avatarSource)
-                                        .memoryCacheKey("card_avatar_${cleanUsername.lowercase()}_${target.avatarHash ?: target.lastCheckedAt ?: 0L}")
-                                        .crossfade(true)
-                                        .build(),
-                                    contentDescription = cleanUsername,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(CircleShape),
-                                    contentScale = ContentScale.Crop
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(CircleShape)
-                                        .background(innerTileBg),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Person,
-                                        contentDescription = null,
-                                        tint = mutedText,
-                                        modifier = Modifier.size(36.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        val displayName = target.fullName.trim().ifBlank { "@$cleanUsername" }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier.padding(horizontal = 8.dp)
-                        ) {
-                            Text(
-                                text = displayName,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = primaryText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center
+                        if (avatarSource != null) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(avatarSource)
+                                    .memoryCacheKey("card_avatar_${cleanUsername.lowercase()}_${target.avatarHash ?: target.lastCheckedAt ?: 0L}")
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = cleanUsername,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape),
+                                contentScale = ContentScale.Crop
                             )
-                            if (isVerified) {
-                                Spacer(modifier = Modifier.width(5.dp))
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape)
+                                    .background(groupBg),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Verified,
-                                    contentDescription = stringResource(R.string.account_card_verified),
-                                    tint = AccentBlue,
-                                    modifier = Modifier.size(19.dp)
+                                    imageVector = Icons.Rounded.Person,
+                                    contentDescription = null,
+                                    tint = secondaryText,
+                                    modifier = Modifier.size(34.dp)
                                 )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(3.dp))
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "@$cleanUsername",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = AccentBlue,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-
-                            if (target.isPrivate) {
-                                Surface(
-                                    shape = ShapeTokens.PillShape,
-                                    color = innerTileBg,
-                                    border = BorderStroke(0.75.dp, innerTileBorder)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Lock,
-                                            contentDescription = null,
-                                            tint = mutedText,
-                                            modifier = Modifier.size(11.dp)
-                                        )
-                                        Text(
-                                            text = stringResource(R.string.badge_private),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = mutedText
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
-                    // Stats ribbon: Followers · Following · Posts
+                    // Full name + Verified badge
+                    val displayName = target.fullName.trim().ifBlank { "@$cleanUsername" }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    ) {
+                        Text(
+                            text = displayName,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = primaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                        if (isVerified) {
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.Verified,
+                                contentDescription = stringResource(R.string.account_card_verified),
+                                tint = AccentBlue,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(3.dp))
+
+                    // @username + subtle private indicator
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "@$cleanUsername",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = secondaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (target.isPrivate) {
+                            Text(
+                                text = "·",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = secondaryText.copy(alpha = 0.5f)
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = stringResource(R.string.badge_private),
+                                tint = secondaryText,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.badge_private),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = secondaryText
+                            )
+                        }
+                    }
+
+                    // Bio section (calm inset card, tap to expand if long)
+                    if (cleanBio.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(groupBg)
+                                .animateContentSize(animationSpec = tween(220, easing = FastOutSlowInEasing))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { bioExpanded = !bioExpanded }
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                        ) {
+                            Text(
+                                text = cleanBio,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = primaryText.copy(alpha = 0.88f),
+                                lineHeight = 19.sp,
+                                textAlign = TextAlign.Center,
+                                maxLines = if (bioExpanded) 12 else 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Spacious 3-column metrics surface
                     val postsDisplay = if (target.mediaCount > 0L) target.mediaCount else localPostsCount.toLong()
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .graphicsLayer {
-                                val s = ((contentStagger.value - 0.12f) / 0.65f).coerceIn(0f, 1f)
-                                alpha = 0.15f + 0.85f * s
-                                translationY = (1f - s) * staggerShiftPx
-                            }
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(innerTileBg)
-                            .border(0.75.dp, innerTileBorder, RoundedCornerShape(18.dp))
-                            .padding(vertical = 12.dp, horizontal = 8.dp),
+                            .clip(groupShape)
+                            .background(groupBg)
+                            .padding(vertical = 14.dp, horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        AccountCardStatColumn(
+                        AccountMetricColumn(
                             value = FormatUtils.formatCompactNumber(target.followersCount),
                             label = stringResource(R.string.followers),
                             modifier = Modifier.weight(1f)
                         )
-                        Box(
-                            modifier = Modifier
-                                .width(1.dp)
-                                .height(26.dp)
-                                .background(innerTileBorder)
-                        )
-                        AccountCardStatColumn(
+                        AccountMetricColumn(
                             value = FormatUtils.formatCompactNumber(target.followingCount),
                             label = stringResource(R.string.following),
                             modifier = Modifier.weight(1f)
                         )
-                        Box(
-                            modifier = Modifier
-                                .width(1.dp)
-                                .height(26.dp)
-                                .background(innerTileBorder)
-                        )
-                        AccountCardStatColumn(
+                        AccountMetricColumn(
                             value = FormatUtils.formatCompactNumber(postsDisplay),
                             label = stringResource(R.string.posts),
                             modifier = Modifier.weight(1f)
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
-                    // Account Origin Metadata Row: Creation Date + Country / Location
+                    // Grouped inset metadata rows (Joined Date + Country)
                     val unavailableText = if (requiresSession) {
                         stringResource(R.string.account_card_session_needed)
                     } else {
                         stringResource(R.string.account_card_unavailable)
                     }
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(IntrinsicSize.Min)
-                            .graphicsLayer {
-                                val s = ((contentStagger.value - 0.24f) / 0.65f).coerceIn(0f, 1f)
-                                alpha = 0.10f + 0.90f * s
-                                translationY = (1f - s) * staggerShiftPx
-                            },
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            .clip(groupShape)
+                            .background(groupBg)
                     ) {
-                        AccountOriginTile(
+                        AccountDetailRow(
                             icon = Icons.Rounded.CalendarMonth,
                             label = stringResource(R.string.account_card_joined_label),
                             value = joinedDate,
                             fallbackValue = unavailableText,
-                            isLoading = isLoadingAbout && joinedDate.isNullOrBlank(),
-                            bgColor = innerTileBg,
-                            borderColor = innerTileBorder,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
+                            isLoading = isLoadingAbout && joinedDate.isNullOrBlank()
                         )
-                        AccountOriginTile(
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 54.dp, end = 16.dp),
+                            thickness = 0.75.dp,
+                            color = hairlineColor
+                        )
+                        AccountDetailRow(
                             icon = Icons.Rounded.Public,
                             label = stringResource(R.string.account_card_country_label),
                             value = accountCountry,
                             fallbackValue = unavailableText,
-                            isLoading = isLoadingAbout && accountCountry.isNullOrBlank(),
-                            bgColor = innerTileBg,
-                            borderColor = innerTileBorder,
+                            isLoading = isLoadingAbout && accountCountry.isNullOrBlank()
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    // Clean high-contrast QR squircle
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = Color.White,
+                        shadowElevation = if (isDark) 0.dp else 1.dp,
+                        modifier = Modifier.border(
+                            width = 0.75.dp,
+                            color = if (isDark) Color.White.copy(alpha = 0.08f) else hairlineColor,
+                            shape = RoundedCornerShape(24.dp)
+                        )
+                    ) {
+                        Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // Perforated ticket-style divider
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.dp)
-                    ) {
-                        drawLine(
-                            color = innerTileBorder,
-                            start = Offset(0f, 0f),
-                            end = Offset(size.width, 0f),
-                            strokeWidth = 1.dp.toPx(),
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // High-contrast QR Code showcase
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer {
-                                val s = ((contentStagger.value - 0.34f) / 0.66f).coerceIn(0f, 1f)
-                                alpha = s
-                                val qrScale = 0.93f + 0.07f * s
-                                scaleX = qrScale
-                                scaleY = qrScale
-                                translationY = (1f - s) * staggerShiftPx
-                            }
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(22.dp),
-                            color = Color.White,
-                            border = BorderStroke(
-                                1.dp,
-                                if (isDark) Color.White.copy(alpha = 0.14f) else Color(0xFFD5DFEC)
-                            ),
-                            shadowElevation = if (isDark) 0.dp else 2.dp
+                                .size(180.dp)
+                                .padding(14.dp)
+                                .testTag("account_card_qr_code"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(188.dp)
-                                    .padding(14.dp)
-                                    .testTag("account_card_qr_code"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                val matrix = qrMatrix
-                                if (matrix != null) {
-                                    StyledQrCanvas(
-                                        matrix = matrix,
-                                        moduleColor = Color(0xFF0F172A),
-                                        finderAccentColor = Color(0xFF0B5ED7),
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    ShimmerPlaceholderBar(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .clip(RoundedCornerShape(12.dp)),
-                                        baseColor = Color(0xFFE2E8F0)
-                                    )
-                                }
+                            val matrix = qrMatrix
+                            if (matrix != null) {
+                                CleanQrCanvas(
+                                    matrix = matrix,
+                                    moduleColor = Color(0xFF111827),
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                ShimmerPill(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(12.dp)),
+                                    baseColor = Color(0xFFE5E7EB)
+                                )
                             }
                         }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Text(
-                            text = displayUrl,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = mutedText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(9.dp))
 
-                    // Bottom Action Bar: Copy Link + Share Card
+                    Text(
+                        text = displayUrl,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = secondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    // Clean bottom pill actions
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer {
-                                val s = ((contentStagger.value - 0.42f) / 0.58f).coerceIn(0f, 1f)
-                                alpha = s
-                                translationY = (1f - s) * (staggerShiftPx * 0.7f)
-                            },
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         val copySuccessMsg = stringResource(R.string.account_card_link_copied)
                         Surface(
-                            shape = RoundedCornerShape(15.dp),
-                            color = if (copiedLink) StatusGreen.copy(alpha = 0.16f) else innerTileBg,
-                            border = BorderStroke(
-                                0.85.dp,
-                                if (copiedLink) StatusGreen.copy(alpha = 0.45f) else innerTileBorder
-                            ),
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (copiedLink) StatusGreen.copy(alpha = 0.14f) else groupBg,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .height(50.dp)
                                 .testTag("account_card_copy_btn")
-                                .bouncyClickable(pressScale = 0.95f) {
+                                .bouncyClickable(pressScale = 0.96f) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                     cm?.setPrimaryClip(ClipData.newPlainText("instagram_url", profileUrl))
@@ -912,13 +759,13 @@ fun AccountCardDialog(
                         val countryLabel = stringResource(R.string.account_card_country_label)
 
                         Surface(
-                            shape = RoundedCornerShape(15.dp),
+                            shape = RoundedCornerShape(18.dp),
                             color = AccentBlue,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .height(50.dp)
                                 .testTag("account_card_share_btn")
-                                .bouncyClickable(pressScale = 0.95f) {
+                                .bouncyClickable(pressScale = 0.96f) {
                                     if (isSharing) return@bouncyClickable
                                     isSharing = true
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -928,6 +775,7 @@ fun AccountCardDialog(
                                                 context = context,
                                                 username = cleanUsername,
                                                 fullName = target.fullName.trim(),
+                                                biography = cleanBio,
                                                 followersCount = target.followersCount,
                                                 followingCount = target.followingCount,
                                                 joinedDate = joinedDate,
@@ -971,6 +819,8 @@ fun AccountCardDialog(
                             }
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(6.dp))
                 }
             }
         }
@@ -978,7 +828,7 @@ fun AccountCardDialog(
 }
 
 @Composable
-private fun AccountCardStatColumn(
+private fun AccountMetricColumn(
     value: String,
     label: String,
     modifier: Modifier = Modifier
@@ -1007,88 +857,80 @@ private fun AccountCardStatColumn(
 }
 
 @Composable
-private fun AccountOriginTile(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+private fun AccountDetailRow(
+    icon: ImageVector,
     label: String,
     value: String?,
     fallbackValue: String,
-    isLoading: Boolean,
-    bgColor: Color,
-    borderColor: Color,
-    modifier: Modifier = Modifier
+    isLoading: Boolean
 ) {
-    val tileShape = RoundedCornerShape(16.dp)
     val hasRealValue = !value.isNullOrBlank()
-    Column(
-        modifier = modifier
-            .clip(tileShape)
-            .background(bgColor)
-            .border(0.75.dp, borderColor, tileShape)
-            .padding(horizontal = 12.dp, vertical = 11.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(AccentBlue.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(24.dp)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(AccentBlue.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = AccentBlue,
-                    modifier = Modifier.size(14.dp)
-                )
-            }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = AccentBlue,
+                modifier = Modifier.size(16.dp)
             )
         }
 
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+
         if (isLoading) {
-            ShimmerPlaceholderBar(
+            ShimmerPill(
                 modifier = Modifier
-                    .fillMaxWidth(0.78f)
-                    .height(16.dp)
+                    .width(84.dp)
+                    .height(14.dp)
                     .clip(RoundedCornerShape(6.dp)),
                 baseColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
             )
         } else {
             Text(
                 text = if (hasRealValue) value!! else fallbackValue,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 fontWeight = if (hasRealValue) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (hasRealValue) {
                     MaterialTheme.colorScheme.onSurface
                 } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
                 },
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                lineHeight = 18.sp
+                textAlign = TextAlign.End
             )
         }
     }
 }
 
 @Composable
-private fun ShimmerPlaceholderBar(
+private fun ShimmerPill(
     modifier: Modifier = Modifier,
     baseColor: Color
 ) {
     val transition = rememberInfiniteTransition(label = "card_shimmer")
     val alpha by transition.animateFloat(
         initialValue = 0.35f,
-        targetValue = 0.82f,
+        targetValue = 0.78f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
@@ -1103,10 +945,9 @@ private fun ShimmerPlaceholderBar(
 }
 
 @Composable
-private fun StyledQrCanvas(
+private fun CleanQrCanvas(
     matrix: QrMatrix,
     moduleColor: Color,
-    finderAccentColor: Color,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
@@ -1116,11 +957,10 @@ private fun StyledQrCanvas(
         val cell = side / count.toFloat()
         val offsetX = (size.width - side) / 2f
         val offsetY = (size.height - side) / 2f
-        val dotGap = cell * 0.08f
+        val dotGap = cell * 0.07f
         val dotSize = cell - (dotGap * 2f)
-        val dotRadius = CornerRadius(cell * 0.34f, cell * 0.34f)
+        val dotRadius = CornerRadius(cell * 0.28f, cell * 0.28f)
 
-        // Draw non-finder modules as smooth rounded dots
         for (y in 0 until count) {
             for (x in 0 until count) {
                 if (matrix.isFinderZone(x, y)) continue
@@ -1135,7 +975,6 @@ private fun StyledQrCanvas(
             }
         }
 
-        // Draw the 3 iconic finder eyes with refined rounded geometry (100% scanner-compatible)
         val finderOrigins = arrayOf(
             0 to 0,
             (count - 7) to 0,
@@ -1146,20 +985,18 @@ private fun StyledQrCanvas(
             val top = offsetY + fy * cell
             val outerSize = 7f * cell
             val stroke = cell
-            // Outer 7x7 ring (1-module stroke centered on ring)
             drawRoundRect(
                 color = moduleColor,
                 topLeft = Offset(left + stroke / 2f, top + stroke / 2f),
                 size = Size(outerSize - stroke, outerSize - stroke),
-                cornerRadius = CornerRadius(cell * 1.35f, cell * 1.35f),
+                cornerRadius = CornerRadius(cell * 1.25f, cell * 1.25f),
                 style = Stroke(width = stroke)
             )
-            // Inner 3x3 eye
             drawRoundRect(
-                color = finderAccentColor,
+                color = moduleColor,
                 topLeft = Offset(left + 2f * cell, top + 2f * cell),
                 size = Size(3f * cell, 3f * cell),
-                cornerRadius = CornerRadius(cell * 0.85f, cell * 0.85f)
+                cornerRadius = CornerRadius(cell * 0.72f, cell * 0.72f)
             )
         }
     }
@@ -1169,6 +1006,7 @@ private suspend fun shareAccountCard(
     context: Context,
     username: String,
     fullName: String,
+    biography: String,
     followersCount: Long,
     followingCount: Long,
     joinedDate: String?,
@@ -1183,6 +1021,7 @@ private suspend fun shareAccountCard(
 ) {
     val summaryText = buildString {
         if (fullName.isNotBlank()) append("$fullName (@$username)\n") else append("@$username\n")
+        if (biography.isNotBlank()) append("${biography.take(140)}\n")
         append("$followersLabel: ${FormatUtils.formatCompactNumber(followersCount)} · $followingLabel: ${FormatUtils.formatCompactNumber(followingCount)}\n")
         if (!joinedDate.isNullOrBlank()) append("$joinedLabel: $joinedDate\n")
         if (!country.isNullOrBlank()) append("$countryLabel: $country\n")
@@ -1235,30 +1074,27 @@ private fun renderShareableQrBitmap(
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     val canvas = AndroidCanvas(bitmap)
 
-    // Clean calm dark card background
-    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color(0xFF121824).toArgb() }
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color(0xFF17191F).toArgb() }
     canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), 56f, 56f, bgPaint)
 
-    // Header text
     val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = android.graphics.Color.WHITE
-        textSize = 48f
+        textSize = 46f
         isFakeBoldText = true
         textAlign = Paint.Align.CENTER
     }
     val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AccentBlue.toArgb()
-        textSize = 34f
+        color = Color(0xFF9CA3AF).toArgb()
+        textSize = 32f
         textAlign = Paint.Align.CENTER
     }
     val heading = fullName.ifBlank { "@$username" }
     canvas.drawText(heading, width / 2f, 118f, titlePaint)
-    canvas.drawText("@$username", width / 2f, 170f, subPaint)
+    canvas.drawText("@$username", width / 2f, 168f, subPaint)
 
-    // White QR plate
     val plateSize = 660f
     val plateLeft = (width - plateSize) / 2f
-    val plateTop = 230f
+    val plateTop = 232f
     val whitePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE }
     canvas.drawRoundRect(
         RectF(plateLeft, plateTop, plateLeft + plateSize, plateTop + plateSize),
@@ -1267,39 +1103,34 @@ private fun renderShareableQrBitmap(
         whitePaint
     )
 
-    val qrPadding = 56f
+    val qrPadding = 58f
     val qrArea = plateSize - qrPadding * 2f
     val cell = qrArea / matrix.size.toFloat()
     val startX = plateLeft + qrPadding
     val startY = plateTop + qrPadding
 
-    val darkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color(0xFF0F172A).toArgb() }
-    val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color(0xFF0B5ED7).toArgb() }
-
+    val darkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color(0xFF111827).toArgb() }
     for (y in 0 until matrix.size) {
         for (x in 0 until matrix.size) {
             if (matrix.get(x, y)) {
                 val cx = startX + x * cell
                 val cy = startY + y * cell
-                val isCenterEye = (x in 2..4 && y in 2..4) ||
-                    (x in (matrix.size - 5)..(matrix.size - 3) && y in 2..4) ||
-                    (x in 2..4 && y in (matrix.size - 5)..(matrix.size - 3))
                 canvas.drawRoundRect(
                     RectF(cx + cell * 0.06f, cy + cell * 0.06f, cx + cell * 0.94f, cy + cell * 0.94f),
-                    cell * 0.28f,
-                    cell * 0.28f,
-                    if (isCenterEye) accentPaint else darkPaint
+                    cell * 0.24f,
+                    cell * 0.24f,
+                    darkPaint
                 )
             }
         }
     }
 
     val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color(0xFF94A3B8).toArgb()
-        textSize = 30f
+        color = Color(0xFF9CA3AF).toArgb()
+        textSize = 28f
         textAlign = Paint.Align.CENTER
     }
-    canvas.drawText("instagram.com/$username", width / 2f, 975f, footerPaint)
+    canvas.drawText("instagram.com/$username", width / 2f, 976f, footerPaint)
 
     return bitmap
 }

@@ -747,7 +747,20 @@ impl Scheduler {
         let has_avatar_change = changes.iter().any(|c| c.event_type == "avatar_change");
         if has_avatar_change {
             let (title, body) = format_notification(&notif_lang, "avatar_change", &target.username, "");
-            let _ = self.notify.send_event(&target.id, &target.username, "avatar_change", &title, &body, false).await;
+            let _ = self
+                .notify
+                .send_event_with_media(
+                    &target.id,
+                    &target.username,
+                    "avatar_change",
+                    &title,
+                    &body,
+                    false,
+                    target_updated.profile_pic_path.as_deref(),
+                    Some("avatar"),
+                    target_updated.avatar_hash.as_deref(),
+                )
+                .await;
         }
 
         if let Some(bc) = changes.iter().find(|c| c.event_type == "bio_change") {
@@ -1239,9 +1252,31 @@ impl Scheduler {
             let old_meta = format!("{}|{}", shortcode, old_item.relative_file_path);
             let _ = self.db.log_change(target_id, "post_vanished", &old_meta, &detail);
             let (title, body) = format_notification(&notif_lang, "post_vanished", username, &detail);
+            let thumb = if !old_item.relative_file_path.trim().is_empty() {
+                Some(old_item.relative_file_path.as_str())
+            } else if !old_item.cdn_url.trim().is_empty() {
+                Some(old_item.cdn_url.as_str())
+            } else {
+                None
+            };
+            let mtype = if old_item.relative_file_path.to_ascii_lowercase().ends_with(".mp4") || old_item.media_type == "reel" {
+                "video"
+            } else {
+                old_item.media_type.as_str()
+            };
             let _ = self
                 .notify
-                .send_event(target_id, username, "post_vanished", &title, &body, true)
+                .send_event_with_media(
+                    target_id,
+                    username,
+                    "post_vanished",
+                    &title,
+                    &body,
+                    true,
+                    thumb,
+                    Some(mtype),
+                    Some(&old_item.id),
+                )
                 .await;
             let msg = serde_json::json!({
                 "type": "change_detected",
@@ -1553,9 +1588,35 @@ impl Scheduler {
                         };
                         let _ = self.db.log_change(target_id, "post_added", "", &detail);
                         let (title, body) = format_notification(&notif_lang, "post_added", username, &detail);
+                        let thumb = post
+                            .relative_file_path
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| if !post.cdn_url.trim().is_empty() { Some(post.cdn_url.as_str()) } else { None });
+                        let mtype = if post.media_type == "reel"
+                            || post
+                                .relative_file_path
+                                .as_deref()
+                                .map(|p| p.to_ascii_lowercase().ends_with(".mp4"))
+                                .unwrap_or(false)
+                        {
+                            "video"
+                        } else {
+                            post.media_type.as_str()
+                        };
                         let _ = self
                             .notify
-                            .send_event(target_id, username, "post_added", &title, &body, false)
+                            .send_event_with_media(
+                                target_id,
+                                username,
+                                "post_added",
+                                &title,
+                                &body,
+                                false,
+                                thumb,
+                                Some(mtype),
+                                Some(&post.id),
+                            )
                             .await;
                         let msg = serde_json::json!({
                             "type": "change_detected",
@@ -1571,9 +1632,26 @@ impl Scheduler {
                     let detail = format!("+{} posts", new_posts.len());
                     let _ = self.db.log_change(target_id, "post_added", "", &detail);
                     let (title, body) = format_notification(&notif_lang, "post_added", username, &detail);
+                    let first_post = new_posts.first();
+                    let thumb = first_post.and_then(|p| {
+                        p.relative_file_path
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| if !p.cdn_url.trim().is_empty() { Some(p.cdn_url.as_str()) } else { None })
+                    });
                     let _ = self
                         .notify
-                        .send_event(target_id, username, "post_added", &title, &body, false)
+                        .send_event_with_media(
+                            target_id,
+                            username,
+                            "post_added",
+                            &title,
+                            &body,
+                            false,
+                            thumb,
+                            first_post.map(|p| p.media_type.as_str()),
+                            first_post.map(|p| p.id.as_str()),
+                        )
                         .await;
                     let msg = serde_json::json!({
                         "type": "change_detected",
@@ -1601,9 +1679,26 @@ impl Scheduler {
                 };
                 let _ = self.db.log_change(target_id, "story_added", "", &detail);
                 let (title, body) = format_notification(&notif_lang, "story_added", username, &detail);
+                let first_story = new_stories.first();
+                let thumb = first_story.and_then(|s| {
+                    s.relative_file_path
+                        .as_deref()
+                        .filter(|v| !v.trim().is_empty())
+                        .or_else(|| if !s.cdn_url.trim().is_empty() { Some(s.cdn_url.as_str()) } else { None })
+                });
                 let _ = self
                     .notify
-                    .send_event(target_id, username, "story_added", &title, &body, false)
+                    .send_event_with_media(
+                        target_id,
+                        username,
+                        "story_added",
+                        &title,
+                        &body,
+                        false,
+                        thumb,
+                        Some("story"),
+                        first_story.map(|s| s.id.as_str()),
+                    )
                     .await;
                 let msg = serde_json::json!({
                     "type": "change_detected",
@@ -1669,9 +1764,26 @@ impl Scheduler {
                             let detail = format!("Story {} ({})", old_story.id.trim_start_matches("story_"), old_story.posted_at.format("%d.%m %H:%M"));
                             let _ = self.db.log_change(target_id, "story_vanished", &old_story.id, &detail);
                             let (title, body) = format_notification(&notif_lang, "story_vanished", username, &detail);
+                            let thumb = if !old_story.relative_file_path.trim().is_empty() {
+                                Some(old_story.relative_file_path.as_str())
+                            } else if !old_story.cdn_url.trim().is_empty() {
+                                Some(old_story.cdn_url.as_str())
+                            } else {
+                                None
+                            };
                             let _ = self
                                 .notify
-                                .send_event(target_id, username, "story_vanished", &title, &body, true)
+                                .send_event_with_media(
+                                    target_id,
+                                    username,
+                                    "story_vanished",
+                                    &title,
+                                    &body,
+                                    true,
+                                    thumb,
+                                    Some("story"),
+                                    Some(&old_story.id),
+                                )
                                 .await;
                             let msg = serde_json::json!({
                                 "type": "change_detected",
@@ -1931,9 +2043,24 @@ impl Scheduler {
                 );
                 if notify_new {
                     let (title, body) = format_notification(&notif_lang, "repost_added", &target.username, &author_label);
+                    let thumb = record
+                        .cache_relative_path
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| if !record.thumbnail_url.trim().is_empty() { Some(record.thumbnail_url.as_str()) } else { None });
                     let _ = self
                         .notify
-                        .send_event(&target.id, &target.username, "repost_added", &title, &body, false)
+                        .send_event_with_media(
+                            &target.id,
+                            &target.username,
+                            "repost_added",
+                            &title,
+                            &body,
+                            false,
+                            thumb,
+                            Some(&record.media_type),
+                            Some(&record.original_shortcode),
+                        )
                         .await;
                 }
             }
@@ -1997,9 +2124,24 @@ impl Scheduler {
                             &target.username,
                             &author_label,
                         );
+                        let thumb = prev
+                            .cache_relative_path
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| if !prev.thumbnail_url.trim().is_empty() { Some(prev.thumbnail_url.as_str()) } else { None });
                         let _ = self
                             .notify
-                            .send_event(&target.id, &target.username, "repost_vanished", &title, &body, true)
+                            .send_event_with_media(
+                                &target.id,
+                                &target.username,
+                                "repost_vanished",
+                                &title,
+                                &body,
+                                true,
+                                thumb,
+                                Some(&prev.media_type),
+                                Some(&prev.original_shortcode),
+                            )
                             .await;
                     }
                     let msg = serde_json::json!({

@@ -1,10 +1,14 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { api } from '../../api/client';
-import { NotificationRecord, Target } from '../../types';
+import { ArchivedMedia, NotificationRecord, RepostRecord, Target } from '../../types';
 import { useI18n, getLocaleTag } from '../../i18n';
 import { Button } from '../common/Button';
 import { EventIconBadge } from '../common/EventIconBadge';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { MediaViewerModal } from '../profile/MediaViewerModal';
+import { InstagramStoryViewerModal } from '../profile/InstagramStoryViewerModal';
+import { RepostViewerModal } from '../profile/RepostViewerModal';
+import { AvatarHistoryModal } from '../profile/AvatarHistoryModal';
 import {
   resolveEventVisual,
   TONE_CLASSES,
@@ -22,6 +26,12 @@ import {
   RefreshCw,
   ArrowUpRight,
   User,
+  Play,
+  Film,
+  Image as ImageIcon,
+  Repeat2,
+  Sparkles,
+  Loader2,
 } from 'lucide-react';
 
 interface NotificationsViewProps {
@@ -33,6 +43,31 @@ interface NotificationsViewProps {
 }
 
 type NotifFilter = 'all' | 'unread' | 'activity' | 'profile' | 'privacy';
+
+function isMediaEventType(eventType: string): boolean {
+  const ev = (eventType || '').toLowerCase();
+  return (
+    ev.startsWith('post_') ||
+    ev.startsWith('story_') ||
+    ev.startsWith('highlight_') ||
+    ev.startsWith('repost_') ||
+    ev === 'avatar_change'
+  );
+}
+
+function resolveMediaUrl(raw?: string | null): string | null {
+  const val = (raw || '').trim();
+  if (!val) return null;
+  if (/^https?:\/\//i.test(val)) return val;
+  return val.startsWith('/') ? val : `/${val}`;
+}
+
+function isVideoPath(path?: string | null, mediaType?: string | null): boolean {
+  const mt = (mediaType || '').toLowerCase();
+  if (mt.includes('video') || mt.includes('reel')) return true;
+  if (!path) return false;
+  return /\.(mp4|m4v|webm|mov)(\?|#|$)/i.test(path);
+}
 
 export const NotificationsView: React.FC<NotificationsViewProps> = ({
   targets = [],
@@ -49,6 +84,14 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   const [refreshing, setRefreshing] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [brokenAvatars, setBrokenAvatars] = useState<Record<string, boolean>>({});
+  const [brokenThumbs, setBrokenThumbs] = useState<Record<number, boolean>>({});
+  const [openingNotifId, setOpeningNotifId] = useState<number | null>(null);
+
+  // Direct interactive media viewers launched straight from notifications
+  const [activeMedia, setActiveMedia] = useState<ArchivedMedia | null>(null);
+  const [activeStoryGroup, setActiveStoryGroup] = useState<{ title: string; items: ArchivedMedia[] } | null>(null);
+  const [activeRepost, setActiveRepost] = useState<{ targetId: string; repost: RepostRecord } | null>(null);
+  const [activeAvatarModal, setActiveAvatarModal] = useState<{ targetId: string; username: string } | null>(null);
 
   const load = useCallback(
     async (silent = false) => {
@@ -75,6 +118,14 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
     const map = new Map<string, Target>();
     for (const tgt of targets) {
       map.set((tgt.username || '').toLowerCase(), tgt);
+    }
+    return map;
+  }, [targets]);
+
+  const targetById = useMemo(() => {
+    const map = new Map<string, Target>();
+    for (const tgt of targets) {
+      map.set(tgt.id, tgt);
     }
     return map;
   }, [targets]);
@@ -153,6 +204,10 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
     language === 'az' ? 'Cəmi bildiriş' : language === 'ru' ? 'Всего уведомлений' : language === 'tr' ? 'Toplam bildirim' : 'Total alerts';
   const searchPlaceholder =
     language === 'az' ? 'Bildiriş və ya @profil axtar' : language === 'ru' ? 'Поиск уведомлений или @профиля' : language === 'tr' ? 'Bildirim veya @profil ara' : 'Search alerts or @profile';
+  const openMediaLabel =
+    language === 'az' ? 'Aç' : language === 'ru' ? 'Открыть' : language === 'tr' ? 'Aç' : 'Open';
+  const watchVideoLabel =
+    language === 'az' ? 'Videonu aç' : language === 'ru' ? 'Смотреть видео' : language === 'tr' ? 'Videoyu aç' : 'Play video';
 
   const handleMarkRead = async (id: number) => {
     setItems((prev) => {
@@ -180,6 +235,76 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
     }
   };
 
+  const openNotificationMedia = useCallback(
+    async (n: NotificationRecord, fallbackTab: 'gallery' | 'comments' | 'reposts' | 'timeline') => {
+      if (!n.is_read) handleMarkRead(n.id);
+      const ev = (n.event_type || '').toLowerCase();
+      const cleanUser = (n.username || '').replace(/^@/, '').trim();
+      const target = targetById.get(n.target_id) || (cleanUser ? targetByUsername.get(cleanUser.toLowerCase()) : undefined);
+      const tid = target?.id || n.target_id;
+
+      if (!isMediaEventType(ev) || !tid) {
+        if (cleanUser && onOpenTarget) onOpenTarget(cleanUser, fallbackTab);
+        return;
+      }
+
+      setOpeningNotifId(n.id);
+      try {
+        if (ev === 'avatar_change') {
+          setActiveAvatarModal({ targetId: tid, username: cleanUser || target?.username || '' });
+          return;
+        }
+
+        if (ev.startsWith('repost_')) {
+          const reposts = await api.getTargetReposts(tid);
+          const ref = (n.ref_id || '').trim();
+          const matched =
+            reposts.find((r) => ref && (r.id === ref || r.original_shortcode === ref)) ||
+            reposts[0];
+          if (matched) {
+            setActiveRepost({ targetId: tid, repost: matched });
+            return;
+          }
+        } else if (ev.startsWith('story_') || ev.startsWith('highlight_')) {
+          const mediaType = ev.startsWith('story_') ? 'story' : 'highlight';
+          const list = await api.getMedia(tid, mediaType);
+          if (list.length > 0) {
+            const ref = (n.ref_id || '').trim();
+            const idx = ref ? list.findIndex((m) => m.id === ref || m.id.endsWith(ref)) : -1;
+            const ordered = idx > 0 ? [list[idx], ...list.filter((_, i) => i !== idx)] : list;
+            setActiveStoryGroup({
+              title: ordered[0]?.highlight_title || (cleanUser ? `@${cleanUser}` : mediaType),
+              items: ordered,
+            });
+            return;
+          }
+        } else if (ev.startsWith('post_')) {
+          const list = await api.getMedia(tid);
+          const ref = (n.ref_id || '').trim();
+          const shortcodeMatch = `${n.body}`.match(/\/(?:p|reel|tv)\/([A-Za-z0-9_-]{5,32})/);
+          const code = ref || shortcodeMatch?.[1] || '';
+          const matched =
+            (code
+              ? list.find((m) => m.id === code || m.id.endsWith(`_${code}`) || m.id.includes(code))
+              : undefined) ||
+            list.find((m) => m.media_type === 'post' || m.media_type === 'reel');
+          if (matched) {
+            setActiveMedia(matched);
+            return;
+          }
+        }
+      } catch {
+      } finally {
+        setOpeningNotifId(null);
+      }
+
+      if (cleanUser && onOpenTarget) {
+        onOpenTarget(cleanUser, fallbackTab);
+      }
+    },
+    [targetById, targetByUsername, onOpenTarget]
+  );
+
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6 pb-20">
       {/* Page Header */}
@@ -190,12 +315,12 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
           </h1>
           <p className="text-sm text-[var(--text-secondary)]">
             {language === 'az'
-              ? 'Profillərdəki izləyici, hekayə, post və gizlilik dəyişikliklərinin xronoloji axını'
+              ? 'Profillərdəki izləyici, hekayə, post və gizlilik dəyişikliklərinin interaktiv axını'
               : language === 'ru'
-              ? 'Хронология изменений подписчиков, историй, постов и приватности'
+              ? 'Интерактивная лента изменений подписчиков, историй, постов и приватности'
               : language === 'tr'
-              ? 'Takipçi, hikaye, gönderi ve gizlilik değişikliklerinin kronolojik akışı'
-              : 'Chronological stream of follower, story, post, and privacy events'}
+              ? 'Takipçi, hikaye, gönderi ve gizlilik değişikliklerinin etkileşimli akışı'
+              : 'Interactive stream of follower, story, post, video, and privacy events'}
           </p>
         </div>
 
@@ -329,8 +454,8 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                 ? 'Axtarış meyarına uyğun bildiriş tapılmadı'
                 : 'No alerts matched this filter'
               : language === 'az'
-              ? 'İzlənilən profillərdə dəyişiklik aşkarlandıqda burada ikonlar və detallarla görünəcək'
-              : 'Detected profile changes will appear here with event icons and details'}
+              ? 'İzlənilən profillərdə dəyişiklik aşkarlandıqda burada önizləmə və detallarla görünəcək'
+              : 'Detected profile changes will appear here with rich previews and quick open'}
           </p>
         </div>
       ) : (
@@ -347,12 +472,19 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                 </span>
               </div>
 
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 {bucket.entries.map(({ item: n, spec, tsMs }) => {
                   const tone = TONE_CLASSES[spec.tone];
                   const isUnread = !n.is_read;
                   const cleanUser = (n.username || '').replace(/^@/, '').trim();
                   const matchedTarget = cleanUser ? targetByUsername.get(cleanUser.toLowerCase()) : undefined;
+                  const mediaEvent = isMediaEventType(n.event_type);
+                  const thumbUrl = resolveMediaUrl(n.media_thumbnail);
+                  const thumbIsVideo = isVideoPath(thumbUrl, n.media_type);
+                  const isAvatarEvent = n.event_type === 'avatar_change';
+                  const isStoryEvent = n.event_type.startsWith('story_') || n.event_type.startsWith('highlight_');
+                  const isRepostEvent = n.event_type.startsWith('repost_');
+                  const isOpening = openingNotifId === n.id;
                   const exactTime = tsMs
                     ? new Date(tsMs).toLocaleString(locale, {
                         day: '2-digit',
@@ -366,34 +498,36 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                   return (
                     <article
                       key={n.id}
-                      onClick={() => {
-                        if (isUnread) handleMarkRead(n.id);
-                        if (cleanUser && onOpenTarget) {
-                          onOpenTarget(cleanUser, spec.profileTab);
-                        }
-                      }}
-                      className={`cv-auto group relative rounded-2xl border overflow-hidden transition-[border-color,background-color] duration-150 cursor-pointer flex items-stretch ${
+                      onClick={() => openNotificationMedia(n, spec.profileTab)}
+                      className={`cv-auto group relative rounded-2xl border overflow-hidden transition-all duration-200 cursor-pointer flex items-stretch ${
                         isUnread
-                          ? `bg-[var(--bg-surface)] ${tone.borderUnread} hover:border-[var(--border-strong)]`
-                          : 'bg-[var(--bg-surface)]/80 border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
+                          ? `bg-[var(--bg-surface)] ${tone.borderUnread} hover:border-[var(--border-strong)] shadow-[var(--shadow-card)]`
+                          : 'bg-[var(--bg-surface)]/85 border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
                       }`}
                     >
                       {/* Left Semantic Accent Bar */}
                       <div
-                        className={`w-[3px] shrink-0 transition-opacity duration-150 ${tone.bar} ${
-                          isUnread ? 'opacity-100' : 'opacity-25'
+                        className={`w-[3px] shrink-0 transition-opacity duration-200 ${tone.bar} ${
+                          isUnread ? 'opacity-90' : 'opacity-20'
                         }`}
                       />
 
                       <div className="flex-1 min-w-0 p-4 flex items-start gap-3.5">
-                        {/* Semantic Event Icon Tile */}
                         <EventIconBadge spec={spec} highlighted={isUnread} size="md" />
 
                         {/* Main Content Column */}
-                        <div className="flex-1 min-w-0 space-y-1.5">
+                        <div className="flex-1 min-w-0 space-y-2">
                           <div className="flex flex-wrap items-center gap-1.5">
                             {cleanUser && (
-                              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)]">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (isUnread) handleMarkRead(n.id);
+                                  onOpenTarget?.(cleanUser, spec.profileTab);
+                                }}
+                                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--border-subtle)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] transition-colors duration-150"
+                              >
                                 {matchedTarget?.profile_pic_path && !brokenAvatars[matchedTarget.id] ? (
                                   <img
                                     src={
@@ -402,6 +536,8 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                                         : `/${matchedTarget.profile_pic_path}`
                                     }
                                     alt=""
+                                    loading="lazy"
+                                    decoding="async"
                                     onError={() =>
                                       setBrokenAvatars((prev) =>
                                         prev[matchedTarget.id] ? prev : { ...prev, [matchedTarget.id]: true }
@@ -413,7 +549,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                                   <User size={11} strokeWidth={1.6} className="text-[var(--text-muted)] shrink-0" />
                                 )}
                                 <span>@{cleanUser}</span>
-                              </span>
+                              </button>
                             )}
 
                             <span
@@ -447,10 +583,105 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                             {n.title}
                           </h3>
 
-                          {n.body && (
-                            <p className="text-xs text-[var(--text-secondary)] leading-relaxed break-words">
-                              {n.body}
-                            </p>
+                          {/* Interactive Rich Media Preview Strip */}
+                          {mediaEvent ? (
+                            <div
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openNotificationMedia(n, spec.profileTab);
+                              }}
+                              className="rounded-xl bg-[var(--bg-subtle)]/75 hover:bg-[var(--bg-subtle)] border border-[var(--border-subtle)] p-2.5 flex items-center gap-3 transition-colors duration-200"
+                            >
+                              <div
+                                className={`relative shrink-0 overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex items-center justify-center ${
+                                  isAvatarEvent
+                                    ? 'w-12 h-12 rounded-full'
+                                    : isStoryEvent
+                                    ? 'w-12 h-16 rounded-lg'
+                                    : 'w-14 h-14 rounded-lg'
+                                }`}
+                              >
+                                {thumbUrl && !brokenThumbs[n.id] ? (
+                                  thumbIsVideo ? (
+                                    <>
+                                      <video
+                                        src={`${thumbUrl}#t=0.1`}
+                                        preload="metadata"
+                                        muted
+                                        playsInline
+                                        onError={() =>
+                                          setBrokenThumbs((prev) =>
+                                            prev[n.id] ? prev : { ...prev, [n.id]: true }
+                                          )
+                                        }
+                                        className="w-full h-full object-cover"
+                                      />
+                                      <div className="absolute inset-0 bg-black/20 flex items-center justify-center">
+                                        <span className="w-6 h-6 rounded-full bg-black/60 backdrop-blur-sm text-white flex items-center justify-center ring-1 ring-white/30">
+                                          <Play size={11} fill="currentColor" className="ml-0.5" />
+                                        </span>
+                                      </div>
+                                    </>
+                                  ) : (
+                                    <img
+                                      src={thumbUrl}
+                                      alt=""
+                                      loading="lazy"
+                                      decoding="async"
+                                      onError={() =>
+                                        setBrokenThumbs((prev) =>
+                                          prev[n.id] ? prev : { ...prev, [n.id]: true }
+                                        )
+                                      }
+                                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                                    />
+                                  )
+                                ) : thumbIsVideo ? (
+                                  <Film size={18} strokeWidth={1.6} className="text-[var(--text-muted)]" />
+                                ) : isRepostEvent ? (
+                                  <Repeat2 size={18} strokeWidth={1.6} className="text-[var(--text-muted)]" />
+                                ) : isStoryEvent ? (
+                                  <Sparkles size={18} strokeWidth={1.6} className="text-[var(--text-muted)]" />
+                                ) : (
+                                  <ImageIcon size={18} strokeWidth={1.6} className="text-[var(--text-muted)]" />
+                                )}
+                              </div>
+
+                              <div className="flex-1 min-w-0 space-y-1">
+                                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                                  <span>{n.media_type ? n.media_type.toUpperCase() : spec.badgeText}</span>
+                                  {n.ref_id && (
+                                    <span className="font-mono text-[10px] text-[var(--text-muted)] truncate">
+                                      · {n.ref_id}
+                                    </span>
+                                  )}
+                                </div>
+                                {n.body && (
+                                  <p className="text-xs text-[var(--text-secondary)] line-clamp-2 leading-relaxed break-words">
+                                    {n.body}
+                                  </p>
+                                )}
+                              </div>
+
+                              <span className="shrink-0 h-8 px-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 group-hover:border-[var(--accent)]/50 group-hover:text-[var(--accent)] transition-colors duration-150">
+                                {isOpening ? (
+                                  <Loader2 size={12} className="animate-spin" />
+                                ) : thumbIsVideo ? (
+                                  <Play size={11} fill="currentColor" />
+                                ) : (
+                                  <ArrowUpRight size={12} />
+                                )}
+                                <span className="hidden sm:inline">
+                                  {thumbIsVideo ? watchVideoLabel : openMediaLabel}
+                                </span>
+                              </span>
+                            </div>
+                          ) : (
+                            n.body && (
+                              <p className="text-xs text-[var(--text-secondary)] leading-relaxed break-words">
+                                {n.body}
+                              </p>
+                            )
                           )}
 
                           <div className="pt-0.5 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
@@ -501,6 +732,34 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
             </section>
           ))}
         </div>
+      )}
+
+      {/* Direct Interactive Viewers Launched From Notifications */}
+      <MediaViewerModal media={activeMedia} onClose={() => setActiveMedia(null)} />
+
+      {activeStoryGroup && (
+        <InstagramStoryViewerModal
+          title={activeStoryGroup.title}
+          items={activeStoryGroup.items}
+          onClose={() => setActiveStoryGroup(null)}
+        />
+      )}
+
+      {activeRepost && (
+        <RepostViewerModal
+          targetId={activeRepost.targetId}
+          repost={activeRepost.repost}
+          onClose={() => setActiveRepost(null)}
+        />
+      )}
+
+      {activeAvatarModal && (
+        <AvatarHistoryModal
+          isOpen
+          targetId={activeAvatarModal.targetId}
+          username={activeAvatarModal.username}
+          onClose={() => setActiveAvatarModal(null)}
+        />
       )}
 
       <ConfirmDialog

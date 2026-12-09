@@ -89,7 +89,7 @@ pub(super) fn render_alerts(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoin
         .borders(Borders::ALL)
         .border_style(app.palette.style_border(true))
         .title(format!(
-            " {} · {}: {} {} · [g] {} ",
+            " {} · {}: {} {} · [Enter] Open · [g] {} ",
             tr(l, Key::NavAlerts),
             tr(l, Key::HdrUnread),
             app.notifications.unread_count,
@@ -122,21 +122,30 @@ pub(super) fn render_alerts(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoin
             } else {
                 Style::default().fg(app.palette.accent)
             };
+            let badge = notification_media_badge(n, &app.palette);
+            let badge_w = badge.as_ref().map(|(s, _)| s.chars().count() + 1).unwrap_or(0);
+            let mut title_spans = vec![Span::styled(dot, dot_style)];
+            if let Some((lbl, style)) = badge {
+                title_spans.push(Span::styled(lbl, style));
+                title_spans.push(Span::raw(" "));
+            }
+            title_spans.push(Span::styled(
+                truncate_display(&n.title, w.saturating_sub(10 + badge_w)),
+                Style::default().fg(app.palette.text_primary),
+            ));
+            title_spans.push(Span::raw(" "));
+            title_spans.push(Span::styled(
+                format_relative_time(Some(&n.timestamp)),
+                app.palette.style_muted(),
+            ));
+            let body_prefix = match n.ref_id.as_deref() {
+                Some(r) if !r.trim().is_empty() => format!("  [{}] {}", r.trim(), n.body),
+                _ => format!("  {}", n.body),
+            };
             ListItem::new(vec![
-                Line::from(vec![
-                    Span::styled(dot, dot_style),
-                    Span::styled(
-                        truncate_display(&n.title, w.saturating_sub(10)),
-                        Style::default().fg(app.palette.text_primary),
-                    ),
-                    Span::raw(" "),
-                    Span::styled(
-                        format_relative_time(Some(&n.timestamp)),
-                        app.palette.style_muted(),
-                    ),
-                ]),
+                Line::from(title_spans),
                 Line::from(Span::styled(
-                    truncate_display(&format!("  {}", n.body), w),
+                    truncate_display(&body_prefix, w),
                     app.palette.style_muted(),
                 )),
             ])
@@ -149,6 +158,52 @@ pub(super) fn render_alerts(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoin
         inner,
         &mut st,
     );
+}
+
+fn notification_media_badge(
+    n: &crate::api::dto::NotificationRecord,
+    p: &crate::theme::Palette,
+) -> Option<(&'static str, Style)> {
+    let mt = n.media_type.as_deref().unwrap_or("").to_ascii_lowercase();
+    let et = n.event_type.to_ascii_lowercase();
+    let has_thumb = n
+        .media_thumbnail
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let uni = p.unicode;
+    if mt == "video" || mt == "reel" {
+        Some((
+            if uni { "[▶ Video]" } else { "[VIDEO]" },
+            Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
+        ))
+    } else if et.starts_with("story") || mt == "story" {
+        Some((
+            if uni { "[◉ Story]" } else { "[STORY]" },
+            Style::default().fg(p.warning).add_modifier(Modifier::BOLD),
+        ))
+    } else if et.starts_with("highlight") || mt == "highlight" {
+        Some((
+            if uni { "[★ Highlight]" } else { "[HL]" },
+            Style::default().fg(p.warning),
+        ))
+    } else if et.starts_with("repost") || mt == "repost" {
+        Some((
+            if uni { "[↻ Repost]" } else { "[REPOST]" },
+            Style::default().fg(p.success),
+        ))
+    } else if et == "avatar_change" || mt == "avatar" {
+        Some((
+            if uni { "[◎ Avatar]" } else { "[AVATAR]" },
+            Style::default().fg(p.accent),
+        ))
+    } else if et.starts_with("post") || has_thumb {
+        Some((
+            if uni { "[▣ Post]" } else { "[POST]" },
+            Style::default().fg(p.accent),
+        ))
+    } else {
+        None
+    }
 }
 
 pub(super) fn render_trackers(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoint) {

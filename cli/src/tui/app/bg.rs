@@ -439,6 +439,206 @@ impl App {
                     cached_bytes: bytes,
                 }));
             }
+            BgResult::AccountAboutLoaded { target_id, about } => {
+                match about {
+                    Ok(info) => {
+                        if let Some(t) = self.targets.iter_mut().find(|x| x.id == target_id) {
+                            if info.joined_date.is_some() {
+                                t.account_joined_date = info.joined_date.clone();
+                            }
+                            if info.country.is_some() {
+                                t.account_country = info.country.clone();
+                            }
+                            t.is_verified = info.is_verified || t.is_verified;
+                            if info.checked_at > 0 {
+                                t.account_about_checked_at = info.checked_at;
+                            }
+                        }
+                        if let Some(ref mut dt) = self.detail_target {
+                            if dt.id == target_id {
+                                if info.joined_date.is_some() {
+                                    dt.account_joined_date = info.joined_date.clone();
+                                }
+                                if info.country.is_some() {
+                                    dt.account_country = info.country.clone();
+                                }
+                                dt.is_verified = info.is_verified || dt.is_verified;
+                                if info.checked_at > 0 {
+                                    dt.account_about_checked_at = info.checked_at;
+                                }
+                            }
+                        }
+                        if let Some(Modal::AccountCard(ref mut card)) = self.modal {
+                            if card.target.id == target_id {
+                                card.loading = false;
+                                if info.joined_date.is_some() {
+                                    card.target.account_joined_date = info.joined_date;
+                                }
+                                if info.country.is_some() {
+                                    card.target.account_country = info.country;
+                                }
+                                card.target.is_verified = info.is_verified || card.target.is_verified;
+                                if info.checked_at > 0 {
+                                    card.target.account_about_checked_at = info.checked_at;
+                                }
+                                card.error = info.warning.or_else(|| {
+                                    if info.requires_session
+                                        && card.target.account_joined_date.is_none()
+                                        && card.target.account_country.is_none()
+                                    {
+                                        Some("Link Instagram session to fetch join date & country".into())
+                                    } else {
+                                        None
+                                    }
+                                });
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        if let Some(Modal::AccountCard(ref mut card)) = self.modal {
+                            if card.target.id == target_id {
+                                card.loading = false;
+                                card.error = Some(err);
+                            }
+                        }
+                    }
+                }
+            }
+            BgResult::AlertMediaResolved {
+                notification,
+                target,
+                media,
+                avatars,
+                reposts,
+            } => {
+                let et = notification.event_type.to_ascii_lowercase();
+                let desired_tab = if et == "avatar_change" {
+                    super::ProfileTab::Avatars
+                } else if et.starts_with("repost") {
+                    super::ProfileTab::Reposts
+                } else if et.starts_with("post")
+                    || et.starts_with("story")
+                    || et.starts_with("highlight")
+                    || notification.media_thumbnail.is_some()
+                {
+                    super::ProfileTab::Media
+                } else if et.contains("follower") || et.contains("following") {
+                    super::ProfileTab::Followers
+                } else if et.contains("comment") {
+                    super::ProfileTab::Comments
+                } else {
+                    super::ProfileTab::Overview
+                };
+                self.detail_tab = desired_tab;
+                self.detail_media = media.clone();
+                self.detail_avatars = avatars.clone();
+                self.detail_reposts = reposts.clone();
+                self.load_profile_detail(target.clone());
+
+                if et == "avatar_change" {
+                    let chosen = notification
+                        .media_thumbnail
+                        .as_deref()
+                        .filter(|p| !p.is_empty())
+                        .map(|s| s.to_string())
+                        .or_else(|| avatars.first().cloned())
+                        .or_else(|| target.profile_pic_path.clone());
+                    if let Some(av) = chosen {
+                        self.open_media_viewer_for_avatar(&target, &av);
+                    }
+                } else if et.starts_with("repost") {
+                    let ref_id = notification.ref_id.as_deref().unwrap_or("");
+                    let matched = reposts
+                        .iter()
+                        .find(|r| {
+                            !ref_id.is_empty()
+                                && (r.id == ref_id || r.original_shortcode == ref_id)
+                        })
+                        .or_else(|| reposts.first())
+                        .cloned();
+                    if let Some(rp) = matched {
+                        let (api, tx) = (self.api.clone(), self.bg_tx.clone());
+                        let tid = target.id.clone();
+                        tokio::spawn(async move {
+                            if let Ok(v) = api.open_repost(&tid, &rp.id).await {
+                                let src = v
+                                    .get("source")
+                                    .and_then(|s| s.as_str())
+                                    .unwrap_or("resolved")
+                                    .to_string();
+                                let rel = v
+                                    .get("relative_file_path")
+                                    .or_else(|| v.get("file_path"))
+                                    .or_else(|| v.get("path"))
+                                    .or_else(|| v.get("media_url"))
+                                    .and_then(|s| s.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let mt = v
+                                    .get("media_type")
+                                    .and_then(|s| s.as_str())
+                                    .unwrap_or(&rp.media_type)
+                                    .to_string();
+                                let cap = v
+                                    .get("caption")
+                                    .and_then(|s| s.as_str())
+                                    .unwrap_or(&rp.caption)
+                                    .to_string();
+                                let local_path = media_viewer::find_local_archive_file(&rel);
+                                let bytes = if media_viewer::is_video_hint(&mt, &rel) {
+                                    None
+                                } else if let Some(ref lp) = local_path {
+                                    std::fs::read(lp).ok()
+                                } else if !rel.is_empty() && !rel.starts_with("http") {
+                                    api.download_archive_bytes(&rel).await.ok()
+                                } else {
+                                    None
+                                };
+                                let _ = tx
+                                    .send(BgResult::RepostOpened {
+                                        repost: rp,
+                                        relative_path: rel,
+                                        media_type: mt,
+                                        caption: cap,
+                                        bytes,
+                                        local_path,
+                                        source: src,
+                                    })
+                                    .await;
+                            }
+                        });
+                    }
+                } else if desired_tab == super::ProfileTab::Media {
+                    let ref_id = notification.ref_id.as_deref().unwrap_or("");
+                    let thumb = notification.media_thumbnail.as_deref().unwrap_or("");
+                    let matched = media
+                        .iter()
+                        .find(|m| {
+                            (!ref_id.is_empty() && m.id == ref_id)
+                                || (!thumb.is_empty() && m.relative_file_path == thumb)
+                        })
+                        .or_else(|| {
+                            if et.starts_with("story") {
+                                media.iter().find(|m| m.media_type.eq_ignore_ascii_case("story"))
+                            } else if et.starts_with("highlight") {
+                                media
+                                    .iter()
+                                    .find(|m| m.media_type.eq_ignore_ascii_case("highlight"))
+                            } else {
+                                media.iter().find(|m| {
+                                    matches!(
+                                        m.media_type.to_ascii_lowercase().as_str(),
+                                        "post" | "reel" | "carousel" | "video" | "image"
+                                    )
+                                })
+                            }
+                        })
+                        .or_else(|| media.first());
+                    if let Some(m) = matched {
+                        self.open_media_viewer_for_media(&target, m);
+                    }
+                }
+            }
             BgResult::Toast(k, msg) => self.toast(k, msg),
             BgResult::AuthUnlocked(resp) => {
                 self.auth.locked = false;

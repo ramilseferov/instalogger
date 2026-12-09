@@ -15,12 +15,47 @@ impl Database {
         title: &str,
         body: &str,
     ) -> Result<i64> {
+        self.insert_notification_with_media(
+            target_id,
+            username,
+            event_type,
+            title,
+            body,
+            None,
+            None,
+            None,
+        )
+    }
+
+    pub fn insert_notification_with_media(
+        &self,
+        target_id: &str,
+        username: &str,
+        event_type: &str,
+        title: &str,
+        body: &str,
+        media_thumbnail: Option<&str>,
+        media_type: Option<&str>,
+        ref_id: Option<&str>,
+    ) -> Result<i64> {
         let conn = self.lock_conn();
         let now = Utc::now().to_rfc3339();
         conn.execute(
-            "INSERT INTO notifications (target_id, username, event_type, title, body, is_read, timestamp)
-             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
-            params![target_id, username, event_type, title, body, now],
+            "INSERT INTO notifications (
+                target_id, username, event_type, title, body, is_read, timestamp,
+                media_thumbnail, media_type, ref_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9)",
+            params![
+                target_id,
+                username,
+                event_type,
+                title,
+                body,
+                now,
+                media_thumbnail,
+                media_type,
+                ref_id,
+            ],
         )?;
         let id = conn.last_insert_rowid();
         drop(conn);
@@ -34,7 +69,10 @@ impl Database {
                 "title": title,
                 "body": body,
                 "is_read": false,
-                "timestamp": now
+                "timestamp": now,
+                "media_thumbnail": media_thumbnail,
+                "media_type": media_type,
+                "ref_id": ref_id
             }
         }));
         Ok(id)
@@ -43,7 +81,8 @@ impl Database {
     pub fn list_notifications(&self, limit: i64) -> Result<Vec<NotificationRecord>> {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
-            "SELECT id, target_id, username, event_type, title, body, is_read, timestamp
+            "SELECT id, target_id, username, event_type, title, body, is_read, timestamp,
+                    media_thumbnail, media_type, ref_id
              FROM notifications ORDER BY id DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit.clamp(1, 500)], |row| {
@@ -58,11 +97,121 @@ impl Database {
                 timestamp: DateTime::parse_from_rfc3339(&row.get::<_, String>(7)?)
                     .map(|dt| dt.with_timezone(&Utc))
                     .unwrap_or_else(|_| Utc::now()),
+                media_thumbnail: row.get(8)?,
+                media_type: row.get(9)?,
+                ref_id: row.get(10)?,
             })
         })?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
+        }
+        drop(stmt);
+
+        // Enrich any media notification lacking thumbnail/ref_id from existing archive/repost/avatar rows
+        for item in &mut out {
+            let needs_thumb = item.media_thumbnail.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true);
+            if !needs_thumb {
+                continue;
+            }
+            let ev = item.event_type.as_str();
+            if ev == "avatar_change" {
+                if let Ok(Some(pic)) = conn
+                    .query_row(
+                        "SELECT profile_pic_path FROM targets WHERE id = ?1 OR LOWER(username) = LOWER(?2) LIMIT 1",
+                        params![item.target_id, item.username],
+                        |r| r.get::<_, Option<String>>(0),
+                    )
+                    .optional()
+                {
+                    if let Some(p) = pic.filter(|s| !s.trim().is_empty()) {
+                        item.media_thumbnail = Some(p);
+                        item.media_type.get_or_insert_with(|| "avatar".to_string());
+                    }
+                }
+            } else if ev.starts_with("post_") || ev.starts_with("story_") || ev.starts_with("highlight_") {
+                let desired_types: (&str, &str) = if ev.starts_with("story_") {
+                    ("story", "story")
+                } else if ev.starts_with("highlight_") {
+                    ("highlight", "highlight")
+                } else {
+                    ("post", "reel")
+                };
+                // Try matching shortcode from ref_id or /p/<code> in body first
+                let ref_hint = item.ref_id.clone().or_else(|| extract_shortcode_from_text(&item.body));
+                let found: Option<(String, String, String, String)> = if let Some(ref code) = ref_hint {
+                    conn.query_row(
+                        "SELECT id, media_type, relative_file_path, cdn_url
+                         FROM archived_media
+                         WHERE target_id = ?1 AND (id = ?2 OR id LIKE '%' || ?2)
+                         ORDER BY posted_at DESC LIMIT 1",
+                        params![item.target_id, code],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                } else {
+                    None
+                }
+                .or_else(|| {
+                    conn.query_row(
+                        "SELECT id, media_type, relative_file_path, cdn_url
+                         FROM archived_media
+                         WHERE target_id = ?1 AND (media_type = ?2 OR media_type = ?3)
+                         ORDER BY posted_at DESC LIMIT 1",
+                        params![item.target_id, desired_types.0, desired_types.1],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                });
+                if let Some((mid, mtype, rel_path, cdn_url)) = found {
+                    if item.ref_id.is_none() {
+                        item.ref_id = Some(mid);
+                    }
+                    let is_vid = rel_path.to_ascii_lowercase().ends_with(".mp4") || mtype == "reel";
+                    item.media_type.get_or_insert_with(|| {
+                        if is_vid && mtype == "post" { "video".to_string() } else { mtype }
+                    });
+                    if !rel_path.trim().is_empty() {
+                        item.media_thumbnail = Some(rel_path);
+                    } else if !cdn_url.trim().is_empty() {
+                        item.media_thumbnail = Some(cdn_url);
+                    }
+                }
+            } else if ev.starts_with("repost_") {
+                if let Ok(Some((rid, shortcode, mtype, thumb, cache_path))) = conn
+                    .query_row(
+                        "SELECT id, original_shortcode, media_type, thumbnail_url, cache_relative_path
+                         FROM target_reposts
+                         WHERE target_id = ?1
+                         ORDER BY reposted_at DESC LIMIT 1",
+                        params![item.target_id],
+                        |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                                r.get::<_, String>(3)?,
+                                r.get::<_, Option<String>>(4)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                {
+                    if item.ref_id.is_none() {
+                        item.ref_id = Some(if !shortcode.is_empty() { shortcode } else { rid });
+                    }
+                    item.media_type.get_or_insert(mtype);
+                    if let Some(cp) = cache_path.filter(|s| !s.trim().is_empty()) {
+                        item.media_thumbnail = Some(cp);
+                    } else if !thumb.trim().is_empty() {
+                        item.media_thumbnail = Some(thumb);
+                    }
+                }
+            }
         }
         Ok(out)
     }
@@ -183,4 +332,20 @@ impl Database {
         Ok(())
     }
 
+}
+
+fn extract_shortcode_from_text(text: &str) -> Option<String> {
+    for prefix in ["/p/", "/reel/", "/tv/"] {
+        if let Some(pos) = text.find(prefix) {
+            let rest = &text[pos + prefix.len()..];
+            let code: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .collect();
+            if code.len() >= 5 && code.len() <= 32 {
+                return Some(code);
+            }
+        }
+    }
+    None
 }

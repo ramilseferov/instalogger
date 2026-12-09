@@ -33,6 +33,11 @@ impl App {
                     self.load_profile_detail(t);
                 }
             }
+            KeyCode::Char('v') | KeyCode::Char('C') => {
+                if let Some(t) = self.filtered_targets().get(self.targets_selected).copied().cloned() {
+                    self.open_account_card(t, false);
+                }
+            }
             KeyCode::Char('a') => {
                 self.modal = Some(Modal::Input {
                     title: "Add Profile".into(),
@@ -232,7 +237,12 @@ impl App {
             KeyCode::Char('m') if key.modifiers.contains(KeyModifiers::SHIFT) => {
                 self.mark_all_alerts_read();
             }
-            KeyCode::Char('m') | KeyCode::Enter => {
+            KeyCode::Enter | KeyCode::Char('o') => {
+                if let Some(n) = self.filtered_notifications().get(self.notif_selected).copied().cloned() {
+                    self.open_notification_interactive(n);
+                }
+            }
+            KeyCode::Char('m') => {
                 if let Some(n) = self.filtered_notifications().get(self.notif_selected).copied().cloned() {
                     if let Some(item) = self.notifications.notifications.iter_mut().find(|x| x.id == n.id) {
                         if !item.is_read {

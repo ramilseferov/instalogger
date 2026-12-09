@@ -72,6 +72,7 @@ pub fn create_router_with_shield(
             "/targets/{id}",
             get(targets::get_target).delete(targets::delete_target),
         )
+        .route("/targets/{id}/about", get(targets::get_target_about))
         .route("/targets/{id}/turbo", post(targets::toggle_turbo))
         .route("/targets/{id}/status", post(targets::set_target_status))
         .route("/targets/{id}/interval", post(targets::set_target_interval))
