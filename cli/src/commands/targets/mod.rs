@@ -35,6 +35,13 @@ pub async fn run(ctx: &AppCtx, action: TargetsCmd) -> Result<(), ApiError> {
         } => cmd_pool(ctx, target, mode, threshold, percent, digest, cooldown).await,
         TargetsCmd::PoolFlush { target } => cmd_pool_flush(ctx, target).await,
         TargetsCmd::History { target, range } => cmd_history(ctx, target, range).await,
+        TargetsCmd::Activity {
+            target,
+            range,
+            category,
+            calendar,
+            tz_offset,
+        } => cmd_activity(ctx, target, range, category, calendar, tz_offset).await,
         TargetsCmd::Logs { target, limit } => cmd_logs(ctx, target, limit).await,
         TargetsCmd::Avatars { target, rm } => media::cmd_avatars(ctx, target, rm).await,
         TargetsCmd::Media {
@@ -573,6 +580,167 @@ async fn cmd_history(ctx: &AppCtx, target: String, range: String) -> Result<(), 
             ),
         );
     }
+    Ok(())
+}
+
+fn heatmap_glyph(level: u8, unicode: bool) -> char {
+    if unicode {
+        match level {
+            0 => '·',
+            1 => '░',
+            2 => '▒',
+            3 => '▓',
+            _ => '█',
+        }
+    } else {
+        match level {
+            0 => '.',
+            1 => ':',
+            2 => '+',
+            3 => '#',
+            _ => '@',
+        }
+    }
+}
+
+fn cell_intensity_level(count: u32, max_cell: u32) -> u8 {
+    if count == 0 || max_cell == 0 {
+        return 0;
+    }
+    let ratio = count as f64 / max_cell as f64;
+    if ratio <= 0.25 {
+        1
+    } else if ratio <= 0.50 {
+        2
+    } else if ratio <= 0.75 {
+        3
+    } else {
+        4
+    }
+}
+
+fn weekday_short_label(day_idx: usize) -> &'static str {
+    const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    DAYS.get(day_idx).copied().unwrap_or("Mon")
+}
+
+async fn cmd_activity(
+    ctx: &AppCtx,
+    target: String,
+    range: String,
+    category: String,
+    calendar: bool,
+    tz_offset: Option<i32>,
+) -> Result<(), ApiError> {
+    let t = with_auth(ctx, || ctx.api.resolve_target(&target)).await?;
+    let tz = tz_offset.unwrap_or_else(|| chrono::Local::now().offset().local_minus_utc() / 60);
+    let hm = with_auth(ctx, || {
+        ctx.api
+            .get_target_activity_heatmap(&t.id, &range, &category, tz)
+    })
+    .await?;
+
+    if ctx.out.json {
+        ctx.out.print_json(&json!({
+            "target": t.username,
+            "heatmap": hm
+        }));
+        return Ok(());
+    }
+
+    let unicode = ctx.out.caps.unicode;
+    ctx.out.section(&format!(
+        "Activity Heatmap · @{} ({} · {} · UTC{:+})",
+        t.username,
+        hm.range,
+        hm.category,
+        hm.tz_offset_minutes / 60
+    ));
+
+    let s = &hm.summary;
+    if s.total_events == 0 {
+        ctx.out.warn(tr(ctx.lang, Key::ActivityNoData));
+        return Ok(());
+    }
+
+    ctx.out.kv(
+        tr(ctx.lang, Key::ActivityPeak),
+        &format!(
+            "{} {:02}:00 ({} events)",
+            weekday_short_label(s.peak_day),
+            s.peak_hour,
+            s.peak_count
+        ),
+    );
+    ctx.out.kv(
+        tr(ctx.lang, Key::ActivityStreak),
+        &format!(
+            "{} active days · streak {}d (best {}d)",
+            s.active_days, s.current_streak_days, s.longest_streak_days
+        ),
+    );
+    ctx.out.kv(
+        tr(ctx.lang, Key::ActivityNight),
+        &format!(
+            "{:.1}% · total {} (posts:{} stories:{} reposts:{} changes:{})",
+            s.night_activity_pct,
+            s.total_events,
+            s.by_category.posts,
+            s.by_category.stories,
+            s.by_category.reposts,
+            s.by_category.changes
+        ),
+    );
+    println!();
+
+    if calendar {
+        println!("  {}", tr(ctx.lang, Key::ActivityCalendar));
+        let days = &hm.daily_calendar;
+        let show_days = days.len().min(91);
+        let start = days.len().saturating_sub(show_days);
+        let slice = &days[start..];
+        let mut line = String::from("  ");
+        for (i, d) in slice.iter().enumerate() {
+            if i > 0 && i % 7 == 0 {
+                println!("{}", line);
+                line.clear();
+                line.push_str("  ");
+            }
+            if i % 7 == 0 {
+                line.push_str(&format!("{}  ", d.date));
+            }
+            line.push(heatmap_glyph(d.level, unicode));
+            line.push(' ');
+        }
+        if line.len() > 2 {
+            println!("{}", line);
+        }
+    } else {
+        println!("      00 02 04 06 08 10 12 14 16 18 20 22");
+        for day_idx in 0..7 {
+            let row = hm.matrix_7x24.get(day_idx);
+            let mut cells = String::with_capacity(48);
+            let mut row_total = 0u32;
+            for h in 0..24 {
+                let cnt = row.and_then(|r| r.get(h)).copied().unwrap_or(0);
+                row_total += cnt;
+                let lvl = cell_intensity_level(cnt, hm.max_cell);
+                cells.push(heatmap_glyph(lvl, unicode));
+                cells.push(' ');
+            }
+            println!("  {} {} ({})", weekday_short_label(day_idx), cells, row_total);
+        }
+    }
+
+    println!(
+        "\n  Scale: {} 0   {} low   {} med   {} high   {} peak (max {})",
+        heatmap_glyph(0, unicode),
+        heatmap_glyph(1, unicode),
+        heatmap_glyph(2, unicode),
+        heatmap_glyph(3, unicode),
+        heatmap_glyph(4, unicode),
+        hm.max_cell
+    );
     Ok(())
 }
 

@@ -15,22 +15,25 @@ use super::scope_pill;
 pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
     let l = app.lang;
     let gw = &app.gateway;
+    let max_keys = if gw.max_keys > 0 { gw.max_keys } else { 20 };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(app.palette.style_border(true))
         .title(format!(
-            " {} · {} · {}: {} ",
+            " {} · {} · {}: {} · {}/{} keys ",
             tr(l, Key::NavGateway),
             if gw.is_operational { tr(l, Key::Ready) } else { tr(l, Key::Off) },
             tr(l, Key::ShieldMode),
-            gw.mode
+            gw.mode,
+            gw.keys.len(),
+            max_keys
         ));
     let inner = block.inner(area);
     f.render_widget(block, area);
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(5), Constraint::Min(4)])
+        .constraints([Constraint::Length(6), Constraint::Min(4)])
         .split(inner);
 
     let pct = if gw.monthly_limit > 0 {
@@ -66,6 +69,36 @@ pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
         Span::raw(" "),
         scope_pill(&app.palette, "[A]Audience", gw.features.audience),
     ]);
+
+    let mut cov_spans = vec![Span::styled(
+        format!(" {}: ", tr(l, Key::GatewayCoverage)),
+        app.palette.style_muted(),
+    )];
+    for (cap_key, short_lbl) in [
+        ("profiles", "Prof"),
+        ("posts", "Post"),
+        ("reels", "Reel"),
+        ("stories", "Stor"),
+        ("highlights", "High"),
+        ("comments", "Comm"),
+        ("audience", "Aud"),
+    ] {
+        let covered = gw
+            .capability_coverage
+            .get(cap_key)
+            .is_some_and(|e| e.covered);
+        let mark = if covered { "+" } else { "-" };
+        cov_spans.push(Span::styled(
+            format!("{}:{} ", short_lbl, mark),
+            Style::default().fg(if covered {
+                app.palette.success
+            } else {
+                app.palette.text_muted
+            }),
+        ));
+    }
+    let coverage_line = Line::from(cov_spans);
+
     let endpoint_line = Line::from(vec![
         Span::styled(format!(" {}: ", tr(l, Key::GatewayEndpoint)), app.palette.style_muted()),
         Span::styled(
@@ -74,13 +107,17 @@ pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
         ),
     ]);
     let test_line = if let Some(ref rep) = app.gateway_last_test {
+        let prov = rep.provider.as_deref().unwrap_or("API");
+        let z = if rep.zero_credit { " · 0-cr" } else { "" };
         Line::from(Span::styled(
             format!(
-                " {}: {} (HTTP {} · {} ms)",
+                " {}: {} [{}] (HTTP {} · {} ms{})",
                 tr(l, Key::GatewayLastTest),
                 if rep.ok { "OK" } else { tr(l, Key::Failed) },
+                prov,
                 rep.http_code,
-                rep.latency_ms
+                rep.latency_ms,
+                z
             ),
             Style::default().fg(if rep.ok {
                 app.palette.success
@@ -96,7 +133,13 @@ pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
     };
 
     f.render_widget(
-        Paragraph::new(vec![Line::from(quota_line), scope_line, endpoint_line, test_line]),
+        Paragraph::new(vec![
+            Line::from(quota_line),
+            scope_line,
+            coverage_line,
+            endpoint_line,
+            test_line,
+        ]),
         chunks[0],
     );
 
@@ -118,27 +161,58 @@ pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
                 "paused" => app.palette.warning,
                 _ => app.palette.danger,
             };
+            let prov_lbl = crate::commands::gateway::provider_short_name(&k.provider);
+            let unit = if k.credits_unit.is_empty() {
+                "calls"
+            } else {
+                k.credits_unit.as_str()
+            };
             let k_pct = if k.monthly_limit > 0 {
                 ((k.monthly_used as f64 / k.monthly_limit as f64) * 100.0).min(100.0) as u8
             } else {
                 0
             };
+            let prio_tag = if k.priority > 0 {
+                format!(" P{}", k.priority)
+            } else {
+                String::new()
+            };
+            let rem_tag = k
+                .remote_remaining
+                .map(|r| {
+                    format!(
+                        " · rem {}",
+                        crate::commands::gateway::format_quota_amount(r, unit)
+                    )
+                })
+                .unwrap_or_default();
             let mut l2 = vec![Span::raw("   ")];
             l2.extend(progress_spans(&app.palette, k_pct, 10, false, 0));
             l2.push(Span::styled(
-                format!(" {}/{} · {} · {}ms", k.monthly_used, k.monthly_limit, k.status, k.last_latency_ms),
+                format!(
+                    " {}/{}{} · {} · {}ms",
+                    crate::commands::gateway::format_quota_amount(k.monthly_used, unit),
+                    crate::commands::gateway::format_quota_amount(k.monthly_limit, unit),
+                    rem_tag,
+                    k.status,
+                    k.last_latency_ms
+                ),
                 app.palette.style_muted(),
             ));
             ListItem::new(vec![
                 Line::from(vec![
                     Span::styled("● ", Style::default().fg(col)),
+                    Span::styled(format!("[{}] ", prov_lbl), app.palette.style_accent()),
                     Span::styled(
                         format!("{} ", k.label),
                         Style::default()
                             .fg(app.palette.text_primary)
                             .add_modifier(Modifier::BOLD),
                     ),
-                    Span::styled(format!("{} ({})", k.key_masked, k.plan), app.palette.style_muted()),
+                    Span::styled(
+                        format!("{} ({}){}", k.key_masked, k.plan, prio_tag),
+                        app.palette.style_muted(),
+                    ),
                 ]),
                 Line::from(l2),
             ])

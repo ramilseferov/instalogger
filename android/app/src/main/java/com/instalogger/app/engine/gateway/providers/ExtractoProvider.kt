@@ -1,0 +1,477 @@
+package com.instalogger.app.engine.gateway.providers
+
+import android.os.SystemClock
+import com.google.gson.Gson
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.instalogger.app.engine.InstagramCommentItem
+import com.instalogger.app.engine.InstagramPostItem
+import com.instalogger.app.engine.InstagramProfileSnapshot
+import com.instalogger.app.engine.gateway.GatewayCallStatus
+import com.instalogger.app.engine.gateway.GatewayKeySlot
+import com.instalogger.app.engine.gateway.GatewayProviderId
+import com.instalogger.app.engine.gateway.GatewayStoryMedia
+import com.instalogger.app.engine.gateway.RelayGatewayClient
+import com.instalogger.app.util.TimestampNormalizer
+import com.instalogger.app.util.cleanDisplayText
+import okhttp3.OkHttpClient
+import java.util.Locale
+
+class ExtractoProvider : GatewayProviderAdapter {
+    override val providerId: GatewayProviderId = GatewayProviderId.EXTRACTO
+    private val gson = Gson()
+
+    private fun request(
+        client: OkHttpClient,
+        slot: GatewayKeySlot,
+        apiKey: String,
+        method: String,
+        path: String,
+        params: Map<String, String> = emptyMap(),
+        body: Any? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+        globalBaseUrl: String
+    ): Pair<HttpRawResult, JsonElement?> {
+        val base = resolveBaseUrl(slot, globalBaseUrl)
+        val url = "$base/${path.trimStart('/')}"
+        val raw = ProviderHttpHelper.execute(
+            client = client,
+            method = method,
+            url = url,
+            expectedHost = ProviderHttpHelper.expectedHost(base),
+            authHeaders = mapOf("X-API-KEY" to apiKey),
+            queryParams = params,
+            jsonBody = body?.let { gson.toJson(it) },
+            extraHeaders = extraHeaders
+        )
+        return raw to ProviderHttpHelper.parseJson(raw.body)
+    }
+
+    private fun runParser(
+        client: OkHttpClient,
+        slot: GatewayKeySlot,
+        apiKey: String,
+        tool: String,
+        payload: Map<String, Any>,
+        globalBaseUrl: String,
+        maxWaitMs: Long = 60_000L
+    ): ProviderCallOutcome<JsonArray> {
+        val started = SystemClock.elapsedRealtime()
+        val idemKey = ProviderHttpHelper.deterministicIdempotencyKey("extracto", tool, gson.toJson(payload))
+        val (qRaw, qParsed) = request(
+            client = client,
+            slot = slot,
+            apiKey = apiKey,
+            method = "POST",
+            path = "/parsers/$tool/queue",
+            body = payload,
+            extraHeaders = mapOf("Idempotency-Key" to idemKey),
+            globalBaseUrl = globalBaseUrl
+        )
+        if (qRaw.networkError != null || qRaw.code !in 200..299 || qParsed == null || !qParsed.isJsonObject) {
+            return ProviderHttpHelper.classifyFailure(qRaw, qParsed, JsonArray())
+        }
+        val qObj = qParsed.asJsonObject
+        val meta = qObj.jObj("meta")
+        var creditsUsed = (meta?.jLong("credits_used") ?: qObj.jLong("credits_used") ?: 0L).toInt().coerceAtLeast(0)
+        var creditsRem = (meta?.jLong("credits_remaining") ?: qObj.jLong("credits_remaining"))?.toInt()?.coerceAtLeast(0)
+
+        val directItems = qObj.jArr("results") ?: qObj.jArr("data")
+        if (directItems != null) {
+            return ProviderCallOutcome(
+                status = GatewayCallStatus.SUCCESS,
+                data = directItems,
+                httpCode = qRaw.code,
+                latencyMs = qRaw.latencyMs,
+                creditsUsed = if (directItems.size() > 0) maxOf(1, creditsUsed) else creditsUsed,
+                remoteRemaining = creditsRem
+            )
+        }
+
+        val runObj = qObj.jObj("run") ?: qObj
+        val runId = runObj.jStr("id") ?: runObj.jStr("run_id")
+            ?: return ProviderCallOutcome(
+                status = GatewayCallStatus.API_ERROR,
+                data = JsonArray(),
+                httpCode = qRaw.code,
+                latencyMs = qRaw.latencyMs,
+                errorMessage = "Extracto queue response missing run.id"
+            )
+
+        var backoffMs = 1500L
+        val deadline = started + maxWaitMs
+        var finalStatus = (runObj.jStr("status") ?: "queued").lowercase(Locale.ROOT)
+        while (finalStatus !in setOf("completed", "succeeded", "done", "failed", "error", "cancelled")) {
+            val now = SystemClock.elapsedRealtime()
+            if (now >= deadline) {
+                return ProviderCallOutcome(
+                    status = GatewayCallStatus.NETWORK_ERROR,
+                    data = JsonArray(),
+                    httpCode = 408,
+                    latencyMs = (now - started).coerceAtLeast(1L),
+                    errorMessage = "Extracto run $runId timed out"
+                )
+            }
+            try {
+                Thread.sleep(minOf(backoffMs, (deadline - now).coerceAtLeast(200L)))
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+            }
+            backoffMs = minOf(4000L, (backoffMs * 1.35).toLong())
+            val (pRaw, pParsed) = request(
+                client = client,
+                slot = slot,
+                apiKey = apiKey,
+                method = "GET",
+                path = "/parser-runs/$runId",
+                params = mapOf("include_result" to "0"),
+                globalBaseUrl = globalBaseUrl
+            )
+            if (pRaw.networkError != null || pRaw.code !in 200..299 || pParsed == null || !pParsed.isJsonObject) {
+                return ProviderHttpHelper.classifyFailure(pRaw, pParsed, JsonArray())
+            }
+            val pObj = pParsed.asJsonObject
+            val rObj = pObj.jObj("run") ?: pObj
+            val pMeta = pObj.jObj("meta")
+            finalStatus = (rObj.jStr("status") ?: "").lowercase(Locale.ROOT)
+            (pMeta?.jLong("credits_used") ?: rObj.jLong("credits_used"))?.let { creditsUsed = it.toInt().coerceAtLeast(0) }
+            (pMeta?.jLong("credits_remaining") ?: rObj.jLong("credits_remaining"))?.let { creditsRem = it.toInt().coerceAtLeast(0) }
+        }
+
+        val elapsed = (SystemClock.elapsedRealtime() - started).coerceAtLeast(1L)
+        if (finalStatus in setOf("failed", "error", "cancelled")) {
+            return ProviderCallOutcome(
+                status = GatewayCallStatus.API_ERROR,
+                data = JsonArray(),
+                httpCode = 500,
+                latencyMs = elapsed,
+                errorMessage = "Extracto run $runId ended with '$finalStatus'",
+                creditsUsed = creditsUsed,
+                remoteRemaining = creditsRem
+            )
+        }
+
+        val (resRaw, resParsed) = request(
+            client = client,
+            slot = slot,
+            apiKey = apiKey,
+            method = "GET",
+            path = "/parser-runs/$runId/results",
+            params = mapOf("limit" to "100"),
+            globalBaseUrl = globalBaseUrl
+        )
+        val totalMs = (SystemClock.elapsedRealtime() - started).coerceAtLeast(1L)
+        if (resRaw.networkError != null || resRaw.code !in 200..299 || resParsed == null) {
+            return ProviderHttpHelper.classifyFailure(resRaw, resParsed, JsonArray())
+        }
+        val items = when {
+            resParsed.isJsonArray -> resParsed.asJsonArray
+            resParsed.isJsonObject -> {
+                val o = resParsed.asJsonObject
+                o.jObj("meta")?.let { rm ->
+                    rm.jLong("credits_used")?.let { creditsUsed = it.toInt().coerceAtLeast(0) }
+                    rm.jLong("credits_remaining")?.let { creditsRem = it.toInt().coerceAtLeast(0) }
+                }
+                o.jArr("results") ?: o.jArr("items") ?: o.jArr("data") ?: JsonArray()
+            }
+            else -> JsonArray()
+        }
+        return ProviderCallOutcome(
+            status = GatewayCallStatus.SUCCESS,
+            data = items,
+            httpCode = resRaw.code,
+            latencyMs = totalMs,
+            creditsUsed = if (creditsUsed > 0) creditsUsed else if (items.size() > 0) 1 else 0,
+            remoteRemaining = creditsRem
+        )
+    }
+
+    override fun syncQuota(
+        client: OkHttpClient,
+        slot: GatewayKeySlot,
+        apiKey: String,
+        globalBaseUrl: String
+    ): ProviderCallOutcome<QuotaSyncSnapshot?> {
+        val (raw, parsed) = request(client, slot, apiKey, "GET", "/limits", globalBaseUrl = globalBaseUrl)
+        if (raw.networkError != null || raw.code !in 200..299 || parsed == null || !parsed.isJsonObject) {
+            return ProviderHttpHelper.classifyFailure(raw, parsed, null, zeroCredit = true)
+        }
+        val root = parsed.asJsonObject
+        val data = root.jObj("data") ?: root
+        val creditsObj = data.jObj("credits") ?: data
+        var rem = (creditsObj.jLong("remaining") ?: creditsObj.jLong("credits_remaining"))?.toInt()?.coerceAtLeast(0)
+        var used = (creditsObj.jLong("used") ?: creditsObj.jLong("credits_used"))?.toInt()?.coerceAtLeast(0)
+        val limit = (creditsObj.jLong("limit") ?: creditsObj.jLong("monthly_limit") ?: creditsObj.jLong("total"))?.toInt()?.coerceAtLeast(0)
+        if (rem == null && limit != null && used != null) rem = (limit - used).coerceAtLeast(0)
+        if (used == null && limit != null && rem != null) used = (limit - rem).coerceAtLeast(0)
+        return ProviderCallOutcome(
+            status = GatewayCallStatus.SUCCESS,
+            data = QuotaSyncSnapshot(rem, used, limit),
+            httpCode = raw.code,
+            latencyMs = raw.latencyMs,
+            creditsUsed = 0,
+            remoteRemaining = rem,
+            remoteUsed = used,
+            remoteLimit = limit,
+            zeroCredit = true
+        )
+    }
+
+    override fun fetchStories(
+        client: OkHttpClient,
+        slot: GatewayKeySlot,
+        apiKey: String,
+        username: String,
+        globalBaseUrl: String
+    ): ProviderCallOutcome<List<GatewayStoryMedia>> {
+        val clean = RelayGatewayClient.sanitizeUsername(username)
+        val run = runParser(client, slot, apiKey, "instagram-stories", mapOf("usernames" to listOf(clean)), globalBaseUrl)
+        if (run.status != GatewayCallStatus.SUCCESS) {
+            return ProviderCallOutcome(
+                status = run.status,
+                data = emptyList(),
+                httpCode = run.httpCode,
+                latencyMs = run.latencyMs,
+                errorMessage = run.errorMessage,
+                creditsUsed = run.creditsUsed,
+                remoteRemaining = run.remoteRemaining,
+                markQuotaExceeded = run.markQuotaExceeded,
+                markInvalidKey = run.markInvalidKey
+            )
+        }
+        val out = mutableListOf<GatewayStoryMedia>()
+        val seen = HashSet<String>()
+        for (entryEl in run.data) {
+            if (!entryEl.isJsonObject) continue
+            val entry = entryEl.asJsonObject
+            val sub = entry.jArr("stories") ?: entry.jArr("items")
+            val candidates = if (sub != null) sub.toList() else listOf(entryEl)
+            for (cEl in candidates) {
+                if (!cEl.isJsonObject) continue
+                val obj = cEl.asJsonObject
+                val sid = obj.jStr("id") ?: obj.jStr("storyId") ?: obj.jStr("pk") ?: continue
+                if (!seen.add(sid)) continue
+                val vid = ProviderHttpHelper.sanitizeMediaUrl(obj.jStr("videoUrl") ?: obj.jStr("video_url"))
+                val img = ProviderHttpHelper.sanitizeMediaUrl(
+                    obj.jStr("imageUrl") ?: obj.jStr("image_url") ?: obj.jStr("displayUrl") ?: obj.jStr("thumbnailUrl") ?: obj.jStr("url")
+                )
+                val isVid = vid.isNotBlank() || (obj.jStr("mediaType") ?: obj.jStr("type") ?: "").lowercase(Locale.ROOT).contains("video")
+                val primary = if (isVid && vid.isNotBlank()) vid else img.ifBlank { vid }
+                if (primary.isBlank()) continue
+                val takenMs = TimestampNormalizer.extractTimestampMillis(obj, "takenAt", "taken_at", "timestamp", fallbackMs = 0L)
+                out.add(
+                    GatewayStoryMedia(
+                        id = sid,
+                        mediaType = if (isVid) "video" else "image",
+                        mediaUrl = primary,
+                        thumbnailUrl = img.ifBlank { primary },
+                        audioUrl = ProviderHttpHelper.sanitizeMediaUrl(obj.jStr("audioUrl")).ifBlank { null },
+                        takenAtSec = if (takenMs > 0L) takenMs / 1000L else 0L,
+                        takenAtMs = takenMs
+                    )
+                )
+            }
+        }
+        return ProviderCallOutcome(
+            status = if (out.isEmpty()) GatewayCallStatus.EMPTY else GatewayCallStatus.SUCCESS,
+            data = out,
+            httpCode = run.httpCode,
+            latencyMs = run.latencyMs,
+            creditsUsed = run.creditsUsed,
+            remoteRemaining = run.remoteRemaining
+        )
+    }
+
+    override fun fetchUserInfo(
+        client: OkHttpClient,
+        slot: GatewayKeySlot,
+        apiKey: String,
+        username: String,
+        globalBaseUrl: String
+    ): ProviderCallOutcome<InstagramProfileSnapshot?> {
+        val clean = RelayGatewayClient.sanitizeUsername(username)
+        val run = runParser(client, slot, apiKey, "instagram-profile", mapOf("usernames" to listOf(clean)), globalBaseUrl)
+        if (run.status != GatewayCallStatus.SUCCESS) {
+            return ProviderCallOutcome(
+                status = run.status,
+                data = null,
+                httpCode = run.httpCode,
+                latencyMs = run.latencyMs,
+                errorMessage = run.errorMessage,
+                creditsUsed = run.creditsUsed,
+                remoteRemaining = run.remoteRemaining,
+                markQuotaExceeded = run.markQuotaExceeded,
+                markInvalidKey = run.markInvalidKey
+            )
+        }
+        val first = run.data.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
+            ?: return ProviderCallOutcome(
+                status = GatewayCallStatus.NOT_FOUND,
+                data = null,
+                httpCode = run.httpCode,
+                latencyMs = run.latencyMs,
+                creditsUsed = run.creditsUsed,
+                remoteRemaining = run.remoteRemaining
+            )
+        val avatar = ProviderHttpHelper.sanitizeMediaUrl(
+            first.jStr("profilePicUrlHd") ?: first.jStr("profilePicUrl") ?: first.jStr("avatarUrl")
+        ).ifBlank { null }
+        val snap = InstagramProfileSnapshot(
+            username = first.jStr("username") ?: clean,
+            instagramId = first.jStr("id") ?: first.jStr("userId") ?: first.jStr("pk"),
+            fullName = (first.jStr("fullName") ?: first.jStr("full_name") ?: "").cleanDisplayText(),
+            biography = (first.jStr("biography") ?: first.jStr("bio") ?: "").cleanDisplayText(),
+            isPrivate = first.jBool("private") || first.jBool("isPrivate") || first.jBool("is_private"),
+            followedByViewer = false,
+            followersCount = first.jLong("followersCount") ?: first.jLong("followers") ?: 0L,
+            followingCount = first.jLong("followsCount") ?: first.jLong("followingCount") ?: first.jLong("following") ?: 0L,
+            mediaCount = first.jLong("postsCount") ?: first.jLong("mediaCount") ?: 0L,
+            profilePicUrl = avatar,
+            latestStoryAt = 0L
+        )
+        return ProviderCallOutcome(
+            status = GatewayCallStatus.SUCCESS,
+            data = snap,
+            httpCode = run.httpCode,
+            latencyMs = run.latencyMs,
+            creditsUsed = run.creditsUsed,
+            remoteRemaining = run.remoteRemaining
+        )
+    }
+
+    override fun fetchPosts(
+        client: OkHttpClient,
+        slot: GatewayKeySlot,
+        apiKey: String,
+        username: String,
+        globalBaseUrl: String
+    ): ProviderCallOutcome<List<InstagramPostItem>> {
+        val clean = RelayGatewayClient.sanitizeUsername(username)
+        val run = runParser(
+            client, slot, apiKey, "instagram-posts",
+            mapOf(
+                "directUrls" to listOf("https://www.instagram.com/$clean/"),
+                "resultsType" to "posts",
+                "resultsLimit" to 24
+            ),
+            globalBaseUrl
+        )
+        if (run.status != GatewayCallStatus.SUCCESS) {
+            return ProviderCallOutcome(
+                status = run.status,
+                data = emptyList(),
+                httpCode = run.httpCode,
+                latencyMs = run.latencyMs,
+                errorMessage = run.errorMessage,
+                creditsUsed = run.creditsUsed,
+                remoteRemaining = run.remoteRemaining,
+                markQuotaExceeded = run.markQuotaExceeded,
+                markInvalidKey = run.markInvalidKey
+            )
+        }
+        val out = mutableListOf<InstagramPostItem>()
+        val seen = HashSet<String>()
+        for (el in run.data) {
+            if (!el.isJsonObject) continue
+            val obj = el.asJsonObject
+            val code = obj.jStr("shortCode") ?: obj.jStr("shortcode") ?: obj.jStr("code") ?: continue
+            if (!seen.add(code)) continue
+            val vid = ProviderHttpHelper.sanitizeMediaUrl(obj.jStr("videoUrl") ?: obj.jStr("video_url")).ifBlank { null }
+            val img = ProviderHttpHelper.sanitizeMediaUrl(obj.jStr("displayUrl") ?: obj.jStr("thumbnailUrl") ?: obj.jStr("url") ?: vid)
+            val isVid = vid != null || (obj.jStr("type") ?: "").lowercase(Locale.ROOT).contains("video")
+            out.add(
+                InstagramPostItem(
+                    id = obj.jStr("id") ?: code,
+                    shortcode = code,
+                    mediaType = if (isVid) "video" else "image",
+                    displayUrl = img,
+                    videoUrl = vid,
+                    caption = (obj.jStr("caption") ?: "").cleanDisplayText(),
+                    timestamp = TimestampNormalizer.extractTimestampMillis(obj, "timestamp", "takenAt", fallbackMs = 0L),
+                    likeCount = (obj.jLong("likesCount") ?: 0L).toInt().coerceAtLeast(0),
+                    commentCount = (obj.jLong("commentsCount") ?: 0L).toInt().coerceAtLeast(0)
+                )
+            )
+        }
+        return ProviderCallOutcome(
+            status = if (out.isEmpty()) GatewayCallStatus.EMPTY else GatewayCallStatus.SUCCESS,
+            data = out,
+            httpCode = run.httpCode,
+            latencyMs = run.latencyMs,
+            creditsUsed = run.creditsUsed,
+            remoteRemaining = run.remoteRemaining
+        )
+    }
+
+    override fun fetchComments(
+        client: OkHttpClient,
+        slot: GatewayKeySlot,
+        apiKey: String,
+        shortcode: String,
+        globalBaseUrl: String
+    ): ProviderCallOutcome<List<InstagramCommentItem>> {
+        val clean = shortcode.trim().substringBefore('/').substringBefore('?')
+        val run = runParser(
+            client, slot, apiKey, "instagram-comments-scraper",
+            mapOf("shortcodes" to listOf(clean), "maxCommentsPerPost" to 100),
+            globalBaseUrl
+        )
+        if (run.status != GatewayCallStatus.SUCCESS) {
+            return ProviderCallOutcome(
+                status = run.status,
+                data = emptyList(),
+                httpCode = run.httpCode,
+                latencyMs = run.latencyMs,
+                errorMessage = run.errorMessage,
+                creditsUsed = run.creditsUsed,
+                remoteRemaining = run.remoteRemaining,
+                markQuotaExceeded = run.markQuotaExceeded,
+                markInvalidKey = run.markInvalidKey
+            )
+        }
+        val out = mutableListOf<InstagramCommentItem>()
+        val seen = HashSet<String>()
+        for (el in run.data) {
+            if (!el.isJsonObject) continue
+            val c = el.asJsonObject
+            val cid = c.jStr("id") ?: c.jStr("commentId") ?: c.jStr("pk") ?: continue
+            if (!seen.add(cid)) continue
+            val gifUrl = ProviderHttpHelper.sanitizeMediaUrl(c.jStr("gifUrl") ?: c.jStr("gif_url")).ifBlank { null }
+            val gifId = c.jStr("gifId") ?: c.jStr("gif_id")
+            val mediaKey = if (gifUrl != null) {
+                if (!gifId.isNullOrBlank()) "gif_$gifId" else "gif_${ProviderHttpHelper.sha256Short(gifUrl)}"
+            } else null
+            out.add(
+                InstagramCommentItem(
+                    id = cid,
+                    parentCommentId = null,
+                    authorUsername = c.jStr("ownerUsername") ?: c.jStr("username") ?: "instagram_user",
+                    authorId = c.jStr("ownerId") ?: c.jStr("userId"),
+                    authorFullName = (c.jStr("ownerFullName") ?: c.jStr("fullName") ?: "").cleanDisplayText(),
+                    isAuthorVerified = c.jBool("ownerIsVerified") || c.jBool("isVerified"),
+                    text = (c.jStr("text") ?: "").cleanDisplayText(),
+                    likeCount = (c.jLong("likesCount") ?: c.jLong("likeCount") ?: 0L).toInt().coerceAtLeast(0),
+                    replyCount = (c.jLong("repliesCount") ?: 0L).toInt().coerceAtLeast(0),
+                    createdAt = TimestampNormalizer.extractTimestampMillis(c, "timestamp", "createdAt", fallbackMs = System.currentTimeMillis()),
+                    hasGifOrMedia = gifUrl != null,
+                    mediaAttachmentKey = mediaKey,
+                    mediaAttachmentType = if (gifUrl != null) "gif" else null,
+                    mediaAttachmentUrl = gifUrl,
+                    mediaPreviewUrl = gifUrl,
+                    mediaWidth = (c.jLong("gifWidth") ?: 0L).toInt().coerceAtLeast(0),
+                    mediaHeight = (c.jLong("gifHeight") ?: 0L).toInt().coerceAtLeast(0),
+                    mediaTitle = c.jStr("gifTitle")
+                )
+            )
+        }
+        return ProviderCallOutcome(
+            status = if (out.isEmpty()) GatewayCallStatus.EMPTY else GatewayCallStatus.SUCCESS,
+            data = out,
+            httpCode = run.httpCode,
+            latencyMs = run.latencyMs,
+            creditsUsed = run.creditsUsed,
+            remoteRemaining = run.remoteRemaining
+        )
+    }
+}

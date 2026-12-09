@@ -362,6 +362,20 @@ pub enum TargetsCmd {
         #[arg(long, default_value = "30d")]
         range: String,
     },
+    /// Show 7x24 weekly activity heatmap and daily calendar
+    Activity {
+        target: String,
+        #[arg(long, default_value = "90d")]
+        range: String,
+        #[arg(long, default_value = "all")]
+        category: String,
+        /// Show daily contribution calendar instead of 7x24 matrix
+        #[arg(long)]
+        calendar: bool,
+        /// Override timezone offset in minutes from UTC
+        #[arg(long)]
+        tz_offset: Option<i32>,
+    },
     /// Show chronological change timeline for a profile
     Logs {
         target: String,
@@ -631,17 +645,27 @@ pub enum GatewayCmd {
         #[arg(long)]
         audience: Option<bool>,
     },
-    /// Manage multi-key API pool (up to 10 keys)
+    /// List supported Cloud API providers and capability coverage
+    Providers,
+    /// Sync live remaining balances via 0-credit account endpoints
+    SyncQuotas {
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// Manage multi-key API pool (up to 20 keys)
     Keys {
         #[command(subcommand)]
         action: GatewayKeysCmd,
     },
-    /// Test live Cloud API Gateway connectivity
+    /// Test Cloud API Gateway connectivity (0-credit check by default; --live probes profile)
     Test {
         #[arg(long)]
         probe: Option<String>,
         #[arg(long)]
         key: Option<String>,
+        /// Force a live profile probe instead of 0-credit account check
+        #[arg(long)]
+        live: bool,
     },
 }
 
@@ -654,8 +678,17 @@ pub enum GatewayKeysCmd {
     Add {
         #[arg(long)]
         label: Option<String>,
+        /// Provider adapter (apish, extracto, hasdata, apify, scraperapi, custom; auto-detected if omitted)
+        #[arg(long)]
+        provider: Option<String>,
+        /// Custom HTTPS base URL (optional)
+        #[arg(long)]
+        base_url: Option<String>,
         #[arg(long)]
         plan: Option<String>,
+        /// Routing priority 0..100 (0 = auto)
+        #[arg(long)]
+        priority: Option<i32>,
         #[arg(long)]
         from_file: Option<PathBuf>,
         #[arg(long)]
@@ -673,6 +706,8 @@ pub enum GatewayKeysCmd {
     },
     /// Update plan for a specific key slot
     Plan { key_id: String, plan: String },
+    /// Update routing priority (0..100, 0 = auto) for a specific key slot
+    Priority { key_id: String, priority: i32 },
     /// Remove all API keys from the pool
     Clear {
         #[arg(short, long)]

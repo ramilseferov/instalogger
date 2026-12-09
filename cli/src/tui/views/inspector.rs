@@ -125,17 +125,41 @@ pub(super) fn render_inspector(f: &mut Frame, area: Rect, app: &App) {
         }
         Workspace::Gateway => {
             let g = &app.gateway;
+            let max_keys = if g.max_keys > 0 { g.max_keys } else { 20 };
             let mut v = vec![
                 Line::from(Span::styled(tr(l, Key::NavGateway), app.palette.style_accent())),
                 Line::from(format!("{}: {}", tr(l, Key::ShieldMode), g.mode.to_uppercase())),
                 Line::from(format!("{}: {}", tr(l, Key::Status), if g.is_operational { tr(l, Key::Ready) } else { tr(l, Key::Off) })),
+                Line::from(format!("Pool: {}/{} ({} active)", g.keys.len(), max_keys, g.active_key_count)),
                 Line::from(format!("{}: {} / {}", tr(l, Key::GatewayQuota), g.monthly_used, g.monthly_limit)),
                 Line::from(format!("{}: {} ms", tr(l, Key::ShieldLatency), g.last_latency_ms)),
             ];
             if let Some(k) = g.keys.get(app.gateway_selected) {
+                let prov = crate::commands::gateway::provider_short_name(&k.provider);
+                let unit = if k.credits_unit.is_empty() { "calls" } else { k.credits_unit.as_str() };
                 v.push(Line::from(""));
-                v.push(Line::from(Span::styled(k.label.clone(), app.palette.style_accent())));
-                v.push(Line::from(format!("{} ({}) · {}/{}", k.status, k.plan, k.monthly_used, k.monthly_limit)));
+                v.push(Line::from(Span::styled(format!("[{}] {}", prov, k.label), app.palette.style_accent())));
+                v.push(Line::from(format!(
+                    "{} ({}) · P{}",
+                    k.status, k.plan, k.priority
+                )));
+                v.push(Line::from(format!(
+                    "{}/{}",
+                    crate::commands::gateway::format_quota_amount(k.monthly_used, unit),
+                    crate::commands::gateway::format_quota_amount(k.monthly_limit, unit)
+                )));
+                if let Some(rem) = k.remote_remaining {
+                    v.push(Line::from(format!(
+                        "Live rem: {}",
+                        crate::commands::gateway::format_quota_amount(rem, unit)
+                    )));
+                }
+                if !k.capabilities.is_empty() {
+                    v.push(Line::from(Span::styled(
+                        format!("Caps: {}", k.capabilities.join(", ")),
+                        app.palette.style_muted(),
+                    )));
+                }
             }
             v
         }

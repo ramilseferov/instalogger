@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::default_true;
@@ -17,6 +19,38 @@ pub struct GatewayFeatures {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GatewayProviderCatalogItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub default_base_url: String,
+    #[serde(default)]
+    pub free_limit: i64,
+    #[serde(default)]
+    pub credits_unit: String,
+    #[serde(default)]
+    pub cost_note: String,
+    #[serde(default)]
+    pub supports_zero_credit_sync: bool,
+    #[serde(default)]
+    pub key_prefix_hint: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GatewayCapabilityCoverageEntry {
+    #[serde(default)]
+    pub covered: bool,
+    #[serde(default)]
+    pub active_key_count: usize,
+    #[serde(default)]
+    pub active_providers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GatewayKeyEntry {
     #[serde(default)]
     pub id: String,
@@ -25,7 +59,13 @@ pub struct GatewayKeyEntry {
     #[serde(default)]
     pub key_masked: String,
     #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
     pub plan: String,
+    #[serde(default)]
+    pub credits_unit: String,
     #[serde(default)]
     pub monthly_used: i64,
     #[serde(default)]
@@ -40,6 +80,14 @@ pub struct GatewayKeyEntry {
     pub last_error: Option<String>,
     #[serde(default)]
     pub last_latency_ms: i64,
+    #[serde(default)]
+    pub remote_remaining: Option<i64>,
+    #[serde(default)]
+    pub remote_synced_at: Option<String>,
+    #[serde(default)]
+    pub priority: i32,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -50,6 +98,8 @@ pub struct GatewaySnapshot {
     pub key_masked: String,
     #[serde(default)]
     pub keys: Vec<GatewayKeyEntry>,
+    #[serde(default)]
+    pub max_keys: usize,
     #[serde(default)]
     pub active_key_count: usize,
     #[serde(default)]
@@ -75,6 +125,10 @@ pub struct GatewaySnapshot {
     #[serde(default)]
     pub features: GatewayFeatures,
     #[serde(default)]
+    pub providers_catalog: Vec<GatewayProviderCatalogItem>,
+    #[serde(default)]
+    pub capability_coverage: BTreeMap<String, GatewayCapabilityCoverageEntry>,
+    #[serde(default)]
     pub last_status: String,
     #[serde(default)]
     pub last_error: Option<String>,
@@ -98,7 +152,50 @@ pub struct GatewayTestResult {
     pub message: Option<String>,
     #[serde(default)]
     pub sample_username: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub zero_credit: bool,
+    #[serde(default)]
+    pub remote_remaining: Option<i64>,
 }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GatewayQuotaSyncItem {
+    #[serde(default)]
+    pub key_id: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub skipped: bool,
+    #[serde(default)]
+    pub remaining: Option<i64>,
+    #[serde(default)]
+    pub used: Option<i64>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+    #[serde(default)]
+    pub credits_unit: Option<String>,
+    #[serde(default, alias = "error")]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GatewayQuotaSyncResponse {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub synced: usize,
+    #[serde(default)]
+    pub results: Vec<GatewayQuotaSyncItem>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub gateway: GatewaySnapshot,
+}
+
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoutingScope {

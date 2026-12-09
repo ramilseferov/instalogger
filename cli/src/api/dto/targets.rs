@@ -340,3 +340,76 @@ pub struct RepostCacheStats {
     #[serde(default)]
     pub retention_days: i64,
 }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ActivityCategoryCounts {
+    #[serde(default)]
+    pub posts: u32,
+    #[serde(default)]
+    pub stories: u32,
+    #[serde(default)]
+    pub reposts: u32,
+    #[serde(default)]
+    pub changes: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ActivityDayCell {
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub total: u32,
+    #[serde(default)]
+    pub level: u8,
+    #[serde(default)]
+    pub posts: u32,
+    #[serde(default)]
+    pub stories: u32,
+    #[serde(default)]
+    pub reposts: u32,
+    #[serde(default)]
+    pub changes: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ActivityHeatmapSummary {
+    #[serde(default)]
+    pub total_events: u32,
+    #[serde(default)]
+    pub active_days: u32,
+    #[serde(default)]
+    pub peak_day: usize,
+    #[serde(default)]
+    pub peak_hour: usize,
+    #[serde(default)]
+    pub peak_count: u32,
+    #[serde(default)]
+    pub night_activity_pct: f64,
+    #[serde(default)]
+    pub current_streak_days: u32,
+    #[serde(default)]
+    pub longest_streak_days: u32,
+    #[serde(default)]
+    pub by_category: ActivityCategoryCounts,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ActivityHeatmapData {
+    #[serde(default)]
+    pub target_id: String,
+    #[serde(default)]
+    pub range: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub tz_offset_minutes: i32,
+    #[serde(default)]
+    pub matrix_7x24: Vec<Vec<u32>>,
+    #[serde(default)]
+    pub max_cell: u32,
+    #[serde(default)]
+    pub daily_calendar: Vec<ActivityDayCell>,
+    #[serde(default)]
+    pub summary: ActivityHeatmapSummary,
+}
+

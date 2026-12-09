@@ -29,8 +29,12 @@ import {
   RepostRecord,
   RepostOpenResult,
   RepostCacheStats,
+  ActivityHeatmapRange,
+  ActivityHeatmapCategory,
+  ActivityHeatmapResponse,
   RelayGatewayConfig,
   RelayGatewayTestResult,
+  RelayGatewayQuotaSyncResponse,
   RelayGatewayUpdatePayload,
   NetworkShieldConfig,
   NetworkShieldStatus,
@@ -278,11 +282,13 @@ export const api = {
 
   async testGateway(
     probeUsername?: string,
-    keyId?: string
+    keyId?: string,
+    liveProbe?: boolean
   ): Promise<{ result: RelayGatewayTestResult; gateway: RelayGatewayConfig }> {
-    const payload: Record<string, string> = {};
+    const payload: Record<string, string | boolean> = {};
     if (probeUsername) payload.probe_username = probeUsername;
     if (keyId) payload.key_id = keyId;
+    if (liveProbe) payload.live_probe = true;
     const res = await fetch(`${BASE_URL}/gateway/test`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -290,6 +296,23 @@ export const api = {
     });
     const data = await parseJsonOrThrow(res);
     return { result: data.result, gateway: data.gateway };
+  },
+
+  async syncGatewayQuotas(keyId?: string): Promise<RelayGatewayQuotaSyncResponse> {
+    const payload: Record<string, string> = {};
+    if (keyId) payload.key_id = keyId;
+    const res = await fetch(`${BASE_URL}/gateway/sync-quotas`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await parseJsonOrThrow(res);
+    return {
+      status: data.status || 'ok',
+      synced: Number(data.synced || 0),
+      results: Array.isArray(data.results) ? data.results : [],
+      gateway: data.gateway,
+    };
   },
 
   async getDevLogs(): Promise<DevLogEntry[]> {
@@ -399,6 +422,29 @@ export const api = {
     const res = await fetch(`${BASE_URL}/targets/${encodeURIComponent(id)}/history?range=${range}`);
     const data = await parseJsonOrThrow(res);
     return data.history || [];
+  },
+
+  async getTargetActivityHeatmap(
+    id: string,
+    params?: {
+      range?: ActivityHeatmapRange;
+      category?: ActivityHeatmapCategory;
+      tzOffset?: number;
+    }
+  ): Promise<ActivityHeatmapResponse> {
+    const qs = new URLSearchParams();
+    qs.set('range', params?.range || '90d');
+    qs.set('category', params?.category || 'all');
+    const tz =
+      typeof params?.tzOffset === 'number'
+        ? params.tzOffset
+        : -new Date().getTimezoneOffset();
+    qs.set('tz_offset', String(tz));
+    const res = await fetch(
+      `${BASE_URL}/targets/${encodeURIComponent(id)}/activity-heatmap?${qs.toString()}`
+    );
+    const data = await parseJsonOrThrow(res);
+    return data.heatmap;
   },
 
   async getMediaAssets(targetId: string, mediaId: string): Promise<MediaAsset[]> {

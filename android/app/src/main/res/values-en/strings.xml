@@ -1307,4 +1307,51 @@
     <string name="account_card_link_copied">Profile link copied</string>
     <string name="account_card_share">Share</string>
     <string name="account_card_share_title">Share @%1$s card</string>
+
+    <!-- Activity Heatmap -->
+    <string name="heatmap_title">Activity Heatmap</string>
+    <string name="heatmap_subtitle">Weekly posting &amp; change rhythm (local time)</string>
+    <string name="heatmap_view_matrix">7×24</string>
+    <string name="heatmap_view_calendar">Calendar</string>
+    <string name="heatmap_range_30d">30D</string>
+    <string name="heatmap_range_90d">90D</string>
+    <string name="heatmap_range_1y">1Y</string>
+    <string name="heatmap_range_all">All</string>
+    <string name="heatmap_cat_all">All</string>
+    <string name="heatmap_cat_posts">Posts</string>
+    <string name="heatmap_cat_stories">Stories</string>
+    <string name="heatmap_cat_reposts">Reposts</string>
+    <string name="heatmap_cat_changes">Changes</string>
+    <string name="heatmap_day_mon">Mon</string>
+    <string name="heatmap_day_tue">Tue</string>
+    <string name="heatmap_day_wed">Wed</string>
+    <string name="heatmap_day_thu">Thu</string>
+    <string name="heatmap_day_fri">Fri</string>
+    <string name="heatmap_day_sat">Sat</string>
+    <string name="heatmap_day_sun">Sun</string>
+    <string name="heatmap_kpi_peak">Peak Time</string>
+    <string name="heatmap_kpi_active_days">Active Days</string>
+    <string name="heatmap_kpi_night">Night (00–06)</string>
+    <string name="heatmap_empty">No recorded activity in this range yet. Data builds automatically as posts, stories, and changes are archived.</string>
+    <string name="heatmap_cell_detail_matrix">%1$s at %2$s · %3$d events</string>
+    <string name="heatmap_cell_detail_day">%1$s · %2$d events</string>
+    <string name="heatmap_legend_less">Less</string>
+    <string name="heatmap_legend_more">More</string>
+
+    <!-- Multi-Provider Cloud API Gateway -->
+    <string name="gateway_provider_label">API Provider</string>
+    <string name="gateway_custom_base_url_hint">Custom HTTPS endpoint URL</string>
+    <string name="gateway_sync_quotas_btn">Sync</string>
+    <string name="gateway_sync_quotas_done">Synced live balance for %1$d key(s) (0 credits)</string>
+    <string name="gateway_sync_quotas_failed">Could not sync provider balances</string>
+    <string name="gateway_remote_remaining_short">%1$s left</string>
+    <string name="gateway_coverage_title">Capability Coverage</string>
+    <string name="gateway_cap_profiles">Profiles</string>
+    <string name="gateway_cap_posts">Posts</string>
+    <string name="gateway_cap_reels">Reels</string>
+    <string name="gateway_cap_stories">Stories</string>
+    <string name="gateway_cap_highlights">Highlights</string>
+    <string name="gateway_cap_comments">Comments</string>
+    <string name="gateway_cap_tagged">Tagged</string>
+    <string name="gateway_cap_audience">Audience</string>
 </resources>

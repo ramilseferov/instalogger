@@ -72,6 +72,108 @@ enum class GatewayQuotaPlan(
     }
 }
 
+enum class GatewayProviderId(
+    val key: String,
+    val displayName: String,
+    val defaultBaseUrl: String,
+    val creditsUnit: String,
+    val defaultFreeLimit: Int,
+    val supportsZeroCreditSync: Boolean,
+    val capabilities: Set<String>
+) {
+    APISH(
+        key = "apish",
+        displayName = "API.SH",
+        defaultBaseUrl = "https://api.api.sh",
+        creditsUnit = "credits",
+        defaultFreeLimit = 1_000,
+        supportsZeroCreditSync = true,
+        capabilities = setOf("profiles", "posts", "reels", "highlights", "highlight_items", "comments", "post_details")
+    ),
+    EXTRACTO(
+        key = "extracto",
+        displayName = "Extracto",
+        defaultBaseUrl = "https://extracto.cloud/api/v1",
+        creditsUnit = "credits",
+        defaultFreeLimit = 2_500,
+        supportsZeroCreditSync = true,
+        capabilities = setOf("stories", "profiles", "posts", "comments")
+    ),
+    HASDATA(
+        key = "hasdata",
+        displayName = "HasData",
+        defaultBaseUrl = "https://api.hasdata.com",
+        creditsUnit = "credits",
+        defaultFreeLimit = 1_000,
+        supportsZeroCreditSync = false,
+        capabilities = setOf("comments", "profiles", "posts", "reels")
+    ),
+    APIFY(
+        key = "apify",
+        displayName = "Apify",
+        defaultBaseUrl = "https://api.apify.com/v2",
+        creditsUnit = "usd_cents",
+        defaultFreeLimit = 500,
+        supportsZeroCreditSync = true,
+        capabilities = setOf("profiles", "posts", "reels", "tagged_posts", "comments")
+    ),
+    SCRAPERAPI(
+        key = "scraperapi",
+        displayName = "ScraperAPI",
+        defaultBaseUrl = "https://scraperapi.to/scrape/instagram-scraper",
+        creditsUnit = "calls",
+        defaultFreeLimit = 1_000,
+        supportsZeroCreditSync = false,
+        capabilities = setOf("profiles", "posts", "reels", "stories", "highlights", "highlight_items", "comments", "tagged_posts", "audience", "post_details")
+    ),
+    CUSTOM(
+        key = "custom",
+        displayName = "Custom",
+        defaultBaseUrl = "https://scraperapi.to/scrape/instagram-scraper",
+        creditsUnit = "calls",
+        defaultFreeLimit = 1_000,
+        supportsZeroCreditSync = false,
+        capabilities = setOf("profiles", "posts", "reels", "stories", "highlights", "highlight_items", "comments", "tagged_posts", "audience", "post_details")
+    );
+
+    companion object {
+        val CAPABILITY_ROUTING_ORDER: Map<String, List<GatewayProviderId>> = mapOf(
+            "profiles" to listOf(APISH, SCRAPERAPI, CUSTOM, HASDATA, EXTRACTO, APIFY),
+            "posts" to listOf(APISH, SCRAPERAPI, CUSTOM, HASDATA, EXTRACTO, APIFY),
+            "reels" to listOf(APISH, SCRAPERAPI, CUSTOM, HASDATA, APIFY),
+            "highlights" to listOf(APISH, SCRAPERAPI, CUSTOM),
+            "highlight_items" to listOf(APISH, SCRAPERAPI, CUSTOM),
+            "stories" to listOf(EXTRACTO, SCRAPERAPI, CUSTOM),
+            "comments" to listOf(APISH, EXTRACTO, HASDATA, SCRAPERAPI, CUSTOM, APIFY),
+            "tagged_posts" to listOf(SCRAPERAPI, CUSTOM, APIFY),
+            "audience" to listOf(SCRAPERAPI, CUSTOM),
+            "post_details" to listOf(APISH, SCRAPERAPI, CUSTOM)
+        )
+
+        fun fromKey(raw: String?): GatewayProviderId {
+            val norm = raw?.trim()?.lowercase(Locale.ROOT) ?: return SCRAPERAPI
+            return when (norm) {
+                "apish", "api.sh", "api_sh" -> APISH
+                "extracto", "extracto.cloud" -> EXTRACTO
+                "hasdata", "hasdata.com" -> HASDATA
+                "apify", "apify.com" -> APIFY
+                "custom" -> CUSTOM
+                else -> SCRAPERAPI
+            }
+        }
+
+        fun detectFromApiKey(rawKey: String?): GatewayProviderId? {
+            val clean = rawKey?.trim().orEmpty()
+            return when {
+                clean.startsWith("ash_live_") || clean.startsWith("ash_") -> APISH
+                clean.startsWith("ext_") -> EXTRACTO
+                clean.startsWith("apify_api_") -> APIFY
+                else -> null
+            }
+        }
+    }
+}
+
 enum class GatewayKeyStatus(val key: String) {
     ACTIVE("active"),
     QUOTA_EXCEEDED("quota_exceeded"),
@@ -90,7 +192,11 @@ data class GatewayKeySlot(
     val id: String,
     val label: String,
     val maskedKey: String,
+    val provider: GatewayProviderId = GatewayProviderId.SCRAPERAPI,
+    val baseUrl: String? = null,
     val plan: GatewayQuotaPlan = GatewayQuotaPlan.FREE,
+    val creditsUnit: String = provider.creditsUnit,
+    val monthlyLimitOverride: Int = 0,
     val monthlyUsed: Int = 0,
     val usageMonth: String = "",
     val todayUsed: Int = 0,
@@ -99,13 +205,26 @@ data class GatewayKeySlot(
     val cooldownUntilMs: Long = 0L,
     val lastError: String? = null,
     val lastLatencyMs: Long = 0L,
-    val lastUsedAtMs: Long = 0L
+    val lastUsedAtMs: Long = 0L,
+    val remoteRemaining: Int? = null,
+    val remoteSyncedAtMs: Long = 0L,
+    val priority: Int = 0
 ) {
-    val monthlyLimit: Int get() = plan.monthlyLimit
+    val monthlyLimit: Int
+        get() = when {
+            monthlyLimitOverride > 0 -> monthlyLimitOverride
+            plan == GatewayQuotaPlan.FREE -> provider.defaultFreeLimit
+            else -> plan.monthlyLimit
+        }
+    val capabilities: Set<String> get() = provider.capabilities
+    fun supports(capability: String): Boolean = provider.capabilities.contains(capability)
+
     val usageFraction: Float
         get() = if (monthlyLimit <= 0) 0f else (monthlyUsed.toFloat() / monthlyLimit.toFloat()).coerceIn(0f, 1f)
     val isQuotaReached: Boolean
-        get() = status == GatewayKeyStatus.QUOTA_EXCEEDED || (monthlyLimit > 0 && monthlyUsed >= monthlyLimit)
+        get() = status == GatewayKeyStatus.QUOTA_EXCEEDED ||
+            (remoteRemaining != null && remoteRemaining <= 0) ||
+            (monthlyLimit > 0 && monthlyUsed >= monthlyLimit)
 
     fun isInCooldown(nowMs: Long = System.currentTimeMillis()): Boolean = cooldownUntilMs > nowMs
 
@@ -194,6 +313,17 @@ data class RelayGatewayState(
         get() = isDailyQuotaExceeded || (hasKey && activeKeyCount == 0)
     val isOperational: Boolean
         get() = hasKey && activeKeyCount > 0 && mode != GatewayRoutingMode.OFF && !isDailyQuotaExceeded
+
+    val supportsZeroCreditSyncCount: Int
+        get() = keys.count { it.provider.supportsZeroCreditSync }
+
+    fun capabilityCoverage(): Map<String, List<GatewayProviderId>> {
+        val active = keys.filter { it.status == GatewayKeyStatus.ACTIVE && !it.isQuotaReached }
+        return GatewayProviderId.CAPABILITY_ROUTING_ORDER.mapValues { (cap, order) ->
+            val matched = active.filter { it.supports(cap) }.map { it.provider }.toSet()
+            order.filter { it in matched }
+        }
+    }
 }
 
 /**
@@ -286,11 +416,12 @@ class RelayGatewayManager(context: Context) {
 
     /**
      * Returns ordered candidate (slot, rawKey) pairs ready to execute a request right now.
-     * Excludes QUOTA_EXCEEDED, INVALID_KEY, PAUSED, and keys currently in burst cooldown.
+     * Supports capability-aware routing with manual priority override and least-usage tie breaking.
      */
     fun selectCandidateKeys(
         preferredKeyId: String? = null,
-        includeInactiveFallback: Boolean = false
+        includeInactiveFallback: Boolean = false,
+        capability: String? = null
     ): List<Pair<GatewayKeySlot, String>> {
         val current = ensureCurrentPeriod(_state.value)
         val nowMs = System.currentTimeMillis()
@@ -300,16 +431,32 @@ class RelayGatewayManager(context: Context) {
             if (preferredKeyId != null) {
                 val match = slots.firstOrNull { it.id == preferredKeyId }
                 val raw = match?.let { secrets[it.id] }.orEmpty()
-                return if (match != null && raw.isNotBlank()) listOf(match to raw) else emptyList()
+                val capOk = capability == null || match?.supports(capability) == true
+                return if (match != null && raw.isNotBlank() && capOk) listOf(match to raw) else emptyList()
             }
             val usable = slots.mapNotNull { slot ->
                 val raw = secrets[slot.id]?.trim().orEmpty()
-                if (raw.isNotBlank() && slot.isUsable(nowMs)) slot to raw else null
+                val capOk = capability == null || slot.supports(capability)
+                if (raw.isNotBlank() && slot.isUsable(nowMs) && capOk) slot to raw else null
             }
-            if (usable.isNotEmpty() || !includeInactiveFallback) return usable
+            val order = capability?.let { GatewayProviderId.CAPABILITY_ROUTING_ORDER[it] }.orEmpty()
+            val sortedUsable = usable.sortedWith(
+                compareBy<Pair<GatewayKeySlot, String>>(
+                    { if (it.first.priority > 0) 0 else 1 },
+                    { -it.first.priority },
+                    {
+                        val idx = order.indexOf(it.first.provider)
+                        if (idx >= 0) idx else 99
+                    },
+                    { it.first.usageFraction },
+                    { it.first.monthlyUsed }
+                )
+            )
+            if (sortedUsable.isNotEmpty() || !includeInactiveFallback) return sortedUsable
             return slots.mapNotNull { slot ->
                 val raw = secrets[slot.id]?.trim().orEmpty()
-                if (raw.isNotBlank()) slot to raw else null
+                val capOk = capability == null || slot.supports(capability)
+                if (raw.isNotBlank() && capOk) slot to raw else null
             }
         }
     }
@@ -317,12 +464,21 @@ class RelayGatewayManager(context: Context) {
     fun addApiKey(
         rawKey: String,
         label: String = "",
-        plan: GatewayQuotaPlan = _state.value.plan
+        plan: GatewayQuotaPlan = _state.value.plan,
+        provider: GatewayProviderId? = null,
+        baseUrl: String? = null,
+        priority: Int = 0
     ): Result<GatewayKeySlot> {
         val trimmed = rawKey.trim()
         if (trimmed.length < 8) {
             return Result.failure(IllegalArgumentException("API key is too short"))
         }
+        val cleanBaseUrl = baseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+        if (cleanBaseUrl != null) {
+            val err = validateBaseUrl(cleanBaseUrl)
+            if (err != null) return Result.failure(IllegalArgumentException(err))
+        }
+        val resolvedProvider = provider ?: GatewayProviderId.detectFromApiKey(trimmed) ?: GatewayProviderId.SCRAPERAPI
         synchronized(stateLock) {
             val secrets = loadSecretsLocked()
             if (secrets.values.any { it == trimmed }) {
@@ -333,17 +489,21 @@ class RelayGatewayManager(context: Context) {
                 return Result.failure(IllegalArgumentException("Maximum of $MAX_KEYS API keys supported"))
             }
             val slotId = "k_${UUID.randomUUID().toString().replace("-", "").take(10)}"
-            val cleanLabel = label.trim().ifBlank { "Key #${currentSlots.size + 1}" }.take(32)
+            val cleanLabel = label.trim().ifBlank { "${resolvedProvider.displayName} #${currentSlots.size + 1}" }.take(32)
             val slot = GatewayKeySlot(
                 id = slotId,
                 label = cleanLabel,
                 maskedKey = maskApiKey(trimmed),
+                provider = resolvedProvider,
+                baseUrl = cleanBaseUrl,
                 plan = plan,
+                creditsUnit = resolvedProvider.creditsUnit,
                 monthlyUsed = 0,
                 usageMonth = currentYearMonth(),
                 todayUsed = 0,
                 usageDate = currentYearMonthDay(),
-                status = GatewayKeyStatus.ACTIVE
+                status = GatewayKeyStatus.ACTIVE,
+                priority = priority.coerceIn(0, 100)
             )
             secrets[slotId] = trimmed
             currentSlots.add(slot)
@@ -538,7 +698,10 @@ class RelayGatewayManager(context: Context) {
         countUsage: Boolean = true,
         markQuotaExceeded: Boolean = false,
         markInvalidKey: Boolean = false,
-        cooldownMs: Long = 0L
+        cooldownMs: Long = 0L,
+        creditsUsed: Int = 1,
+        remoteRemaining: Int? = null,
+        remoteLimit: Int? = null
     ) {
         synchronized(stateLock) {
             val month = currentYearMonth()
@@ -550,6 +713,7 @@ class RelayGatewayManager(context: Context) {
             } else {
                 mutableMapOf()
             }
+            val delta = if (countUsage) creditsUsed.coerceAtLeast(0) else 0
             if (countUsage && !endpoint.isNullOrBlank()) {
                 epMap[endpoint] = (epMap[endpoint] ?: 0) + 1
             }
@@ -557,9 +721,17 @@ class RelayGatewayManager(context: Context) {
             val slots = loadSlotsMetaLocked(month, today).map { slot ->
                 if (slot.id != keyId) slot
                 else {
-                    val nextMonthly = if (countUsage) slot.monthlyUsed + 1 else slot.monthlyUsed
-                    val nextToday = if (countUsage) slot.todayUsed + 1 else slot.todayUsed
-                    val limitHit = markQuotaExceeded || (slot.monthlyLimit > 0 && nextMonthly >= slot.monthlyLimit)
+                    val effectiveLimitOverride = if (remoteLimit != null && remoteLimit > 0) remoteLimit else slot.monthlyLimitOverride
+                    val resolvedLimit = if (effectiveLimitOverride > 0) effectiveLimitOverride else slot.monthlyLimit
+                    val nextMonthly = when {
+                        remoteRemaining != null && resolvedLimit > 0 && remoteRemaining <= resolvedLimit ->
+                            (resolvedLimit - remoteRemaining).coerceAtLeast(0)
+                        else -> slot.monthlyUsed + delta
+                    }
+                    val nextToday = slot.todayUsed + delta
+                    val limitHit = markQuotaExceeded ||
+                        (remoteRemaining != null && remoteRemaining <= 0) ||
+                        (resolvedLimit > 0 && nextMonthly >= resolvedLimit)
                     val nextStatus = when {
                         markInvalidKey -> GatewayKeyStatus.INVALID_KEY
                         limitHit -> GatewayKeyStatus.QUOTA_EXCEEDED
@@ -568,7 +740,8 @@ class RelayGatewayManager(context: Context) {
                     }
                     val nextCooldown = if (cooldownMs > 0L) nowMs + cooldownMs else 0L
                     slot.copy(
-                        monthlyUsed = if (markQuotaExceeded && slot.monthlyLimit > 0) maxOf(nextMonthly, slot.monthlyLimit) else nextMonthly,
+                        monthlyLimitOverride = effectiveLimitOverride,
+                        monthlyUsed = if (markQuotaExceeded && resolvedLimit > 0) maxOf(nextMonthly, resolvedLimit) else nextMonthly,
                         usageMonth = month,
                         todayUsed = nextToday,
                         usageDate = today,
@@ -576,7 +749,9 @@ class RelayGatewayManager(context: Context) {
                         cooldownUntilMs = nextCooldown,
                         lastError = errorMessage?.take(200),
                         lastLatencyMs = latencyMs.coerceAtLeast(0L),
-                        lastUsedAtMs = nowMs
+                        lastUsedAtMs = nowMs,
+                        remoteRemaining = remoteRemaining ?: slot.remoteRemaining,
+                        remoteSyncedAtMs = if (remoteRemaining != null) nowMs else slot.remoteSyncedAtMs
                     )
                 }
             }
@@ -600,6 +775,54 @@ class RelayGatewayManager(context: Context) {
                 editor.putString(KEY_LAST_ERROR, errorMessage.take(220))
             }
             editor.apply()
+            _state.value = loadStateLocked()
+        }
+    }
+
+    fun updateKeyQuotaSync(
+        keyId: String,
+        remoteRemaining: Int?,
+        remoteUsed: Int?,
+        remoteLimit: Int?,
+        latencyMs: Long
+    ) {
+        synchronized(stateLock) {
+            val month = currentYearMonth()
+            val today = currentYearMonthDay()
+            val nowMs = System.currentTimeMillis()
+            val slots = loadSlotsMetaLocked(month, today).map { slot ->
+                if (slot.id != keyId) slot
+                else {
+                    val limitOverride = if (remoteLimit != null && remoteLimit > 0) remoteLimit else slot.monthlyLimitOverride
+                    val effectiveLimit = if (limitOverride > 0) limitOverride else slot.monthlyLimit
+                    val syncedUsed = when {
+                        remoteUsed != null -> remoteUsed.coerceAtLeast(0)
+                        remoteRemaining != null && effectiveLimit > 0 && remoteRemaining <= effectiveLimit ->
+                            (effectiveLimit - remoteRemaining).coerceAtLeast(0)
+                        else -> slot.monthlyUsed
+                    }
+                    val exhausted = (remoteRemaining != null && remoteRemaining <= 0) ||
+                        (effectiveLimit > 0 && syncedUsed >= effectiveLimit)
+                    val nextStatus = when {
+                        slot.status == GatewayKeyStatus.PAUSED -> GatewayKeyStatus.PAUSED
+                        exhausted -> GatewayKeyStatus.QUOTA_EXCEEDED
+                        else -> GatewayKeyStatus.ACTIVE
+                    }
+                    slot.copy(
+                        monthlyLimitOverride = limitOverride,
+                        monthlyUsed = syncedUsed,
+                        status = nextStatus,
+                        remoteRemaining = remoteRemaining ?: slot.remoteRemaining,
+                        remoteSyncedAtMs = nowMs,
+                        lastError = null,
+                        lastLatencyMs = latencyMs.coerceAtLeast(0L)
+                    )
+                }
+            }
+            prefs.edit()
+                .putString(KEY_POOL_META_JSON, serializeSlots(slots))
+                .putInt(KEY_USAGE_COUNT, slots.sumOf { it.monthlyUsed })
+                .apply()
             _state.value = loadStateLocked()
         }
     }
@@ -767,7 +990,16 @@ class RelayGatewayManager(context: Context) {
                 val id = o.get("id")?.asString?.takeIf { it.isNotBlank() } ?: continue
                 val label = o.get("label")?.asString?.takeIf { it.isNotBlank() } ?: "Key"
                 val masked = o.get("maskedKey")?.asString ?: "••••"
+                val provider = GatewayProviderId.fromKey(o.get("provider")?.takeIf { !it.isJsonNull }?.asString)
+                val customBase = o.get("baseUrl")?.takeIf { !it.isJsonNull }?.asString?.trim()?.takeIf { it.isNotBlank() }
                 val plan = GatewayQuotaPlan.fromKey(o.get("plan")?.asString)
+                val creditsUnit = o.get("creditsUnit")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() } ?: provider.creditsUnit
+                val limitOverride = (o.get("monthlyLimitOverride")?.takeIf { !it.isJsonNull }?.asInt ?: 0).coerceAtLeast(0)
+                val effectiveLimit = when {
+                    limitOverride > 0 -> limitOverride
+                    plan == GatewayQuotaPlan.FREE -> provider.defaultFreeLimit
+                    else -> plan.monthlyLimit
+                }
                 val slotMonth = o.get("usageMonth")?.asString ?: ""
                 val slotDate = o.get("usageDate")?.asString ?: ""
                 val rawMonthly = if (slotMonth == nowMonth) (o.get("monthlyUsed")?.asInt ?: 0).coerceAtLeast(0) else 0
@@ -777,19 +1009,26 @@ class RelayGatewayManager(context: Context) {
                 if (slotMonth.isNotBlank() && slotMonth != nowMonth && status == GatewayKeyStatus.QUOTA_EXCEEDED) {
                     status = GatewayKeyStatus.ACTIVE
                 }
-                if (status == GatewayKeyStatus.ACTIVE && plan.monthlyLimit > 0 && rawMonthly >= plan.monthlyLimit) {
+                if (status == GatewayKeyStatus.ACTIVE && effectiveLimit > 0 && rawMonthly >= effectiveLimit) {
                     status = GatewayKeyStatus.QUOTA_EXCEEDED
                 }
                 val cooldown = o.get("cooldownUntilMs")?.asLong ?: 0L
                 val lastError = o.get("lastError")?.takeIf { !it.isJsonNull }?.asString
                 val lastLatency = o.get("lastLatencyMs")?.asLong ?: 0L
                 val lastUsed = o.get("lastUsedAtMs")?.asLong ?: 0L
+                val remoteRemaining = o.get("remoteRemaining")?.takeIf { !it.isJsonNull }?.asInt
+                val remoteSyncedAtMs = o.get("remoteSyncedAtMs")?.takeIf { !it.isJsonNull }?.asLong ?: 0L
+                val priority = (o.get("priority")?.takeIf { !it.isJsonNull }?.asInt ?: 0).coerceIn(0, 100)
                 parsed.add(
                     GatewayKeySlot(
                         id = id,
                         label = label,
                         maskedKey = masked,
+                        provider = provider,
+                        baseUrl = customBase,
                         plan = plan,
+                        creditsUnit = creditsUnit,
+                        monthlyLimitOverride = limitOverride,
                         monthlyUsed = rawMonthly,
                         usageMonth = nowMonth,
                         todayUsed = rawToday,
@@ -798,7 +1037,10 @@ class RelayGatewayManager(context: Context) {
                         cooldownUntilMs = cooldown,
                         lastError = lastError,
                         lastLatencyMs = lastLatency,
-                        lastUsedAtMs = lastUsed
+                        lastUsedAtMs = lastUsed,
+                        remoteRemaining = remoteRemaining,
+                        remoteSyncedAtMs = remoteSyncedAtMs,
+                        priority = priority
                     )
                 )
             }
@@ -813,7 +1055,11 @@ class RelayGatewayManager(context: Context) {
                 addProperty("id", slot.id)
                 addProperty("label", slot.label)
                 addProperty("maskedKey", slot.maskedKey)
+                addProperty("provider", slot.provider.key)
+                if (!slot.baseUrl.isNullOrBlank()) addProperty("baseUrl", slot.baseUrl)
                 addProperty("plan", slot.plan.key)
+                addProperty("creditsUnit", slot.creditsUnit)
+                if (slot.monthlyLimitOverride > 0) addProperty("monthlyLimitOverride", slot.monthlyLimitOverride)
                 addProperty("monthlyUsed", slot.monthlyUsed)
                 addProperty("usageMonth", slot.usageMonth)
                 addProperty("todayUsed", slot.todayUsed)
@@ -823,6 +1069,9 @@ class RelayGatewayManager(context: Context) {
                 if (!slot.lastError.isNullOrBlank()) addProperty("lastError", slot.lastError)
                 addProperty("lastLatencyMs", slot.lastLatencyMs)
                 addProperty("lastUsedAtMs", slot.lastUsedAtMs)
+                if (slot.remoteRemaining != null) addProperty("remoteRemaining", slot.remoteRemaining)
+                if (slot.remoteSyncedAtMs > 0L) addProperty("remoteSyncedAtMs", slot.remoteSyncedAtMs)
+                if (slot.priority > 0) addProperty("priority", slot.priority)
             }
             arr.add(o)
         }
@@ -999,7 +1248,7 @@ class RelayGatewayManager(context: Context) {
 
     companion object {
         const val DEFAULT_BASE_URL = "https://scraperapi.to/scrape/instagram-scraper"
-        const val MAX_KEYS = 10
+        const val MAX_KEYS = 20
 
         fun isExplicitlyDisabledForState(
             state: RelayGatewayState,

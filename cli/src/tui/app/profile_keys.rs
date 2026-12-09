@@ -36,7 +36,13 @@ impl App {
                 }
                 return;
             }
-            KeyCode::Char('v') | KeyCode::Char('C') => {
+            KeyCode::Char('C') => {
+                if let Some(t) = self.detail_target.clone() {
+                    self.open_account_card(t, false);
+                }
+                return;
+            }
+            KeyCode::Char('v') if self.detail_tab != ProfileTab::Activity => {
                 if let Some(t) = self.detail_target.clone() {
                     self.open_account_card(t, false);
                 }
@@ -57,6 +63,7 @@ impl App {
             ProfileTab::Comments => self.key_detail_comments(key.code, target),
             ProfileTab::Reposts => self.key_detail_reposts(key.code, target),
             ProfileTab::Timeline => self.key_detail_timeline(key.code, target),
+            ProfileTab::Activity => self.key_detail_activity(key.code),
             ProfileTab::Policies => self.key_detail_policies(key.code, target),
         }
     }
@@ -495,6 +502,27 @@ impl App {
                     scroll: 0,
                 });
             }
+        }
+    }
+
+    fn key_detail_activity(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Char('[') => {
+                self.detail_activity_range_idx = (self.detail_activity_range_idx + 3) % 4;
+                self.refresh_detail_activity();
+            }
+            KeyCode::Char(']') => {
+                self.detail_activity_range_idx = (self.detail_activity_range_idx + 1) % 4;
+                self.refresh_detail_activity();
+            }
+            KeyCode::Char('f') => {
+                self.detail_activity_cat_idx = (self.detail_activity_cat_idx + 1) % 5;
+                self.refresh_detail_activity();
+            }
+            KeyCode::Char('v') | KeyCode::Char('m') => {
+                self.detail_activity_calendar = !self.detail_activity_calendar;
+            }
+            _ => {}
         }
     }
 

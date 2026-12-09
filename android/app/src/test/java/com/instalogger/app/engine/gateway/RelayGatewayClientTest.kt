@@ -434,4 +434,74 @@ class RelayGatewayClientTest {
                 .startsWith("allowed(mode=priority")
         )
     }
+
+    @Test
+    fun gatewayProviderId_autoDetectsPrefixesAndCapabilityCoverage() {
+        assertEquals(GatewayProviderId.APISH, GatewayProviderId.detectFromApiKey("ash_live_abc123456789"))
+        assertEquals(GatewayProviderId.APISH, GatewayProviderId.detectFromApiKey("ash_test_1234567890"))
+        assertEquals(GatewayProviderId.EXTRACTO, GatewayProviderId.detectFromApiKey("ext_998877665544"))
+        assertEquals(GatewayProviderId.APIFY, GatewayProviderId.detectFromApiKey("apify_api_secretToken99"))
+        assertNull(GatewayProviderId.detectFromApiKey("sk_generic_key_123456"))
+
+        val apishSlot = GatewayKeySlot(
+            id = "k_apish",
+            label = "API.SH",
+            maskedKey = "••••1111",
+            provider = GatewayProviderId.APISH,
+            plan = GatewayQuotaPlan.FREE,
+            monthlyUsed = 10,
+            status = GatewayKeyStatus.ACTIVE
+        )
+        val extractoSlot = GatewayKeySlot(
+            id = "k_ext",
+            label = "Extracto",
+            maskedKey = "••••2222",
+            provider = GatewayProviderId.EXTRACTO,
+            plan = GatewayQuotaPlan.FREE,
+            monthlyUsed = 50,
+            status = GatewayKeyStatus.ACTIVE
+        )
+        assertEquals(1_000, apishSlot.monthlyLimit)
+        assertEquals(2_500, extractoSlot.monthlyLimit)
+        assertTrue(apishSlot.supports("highlights"))
+        assertFalse(apishSlot.supports("stories"))
+        assertTrue(extractoSlot.supports("stories"))
+
+        val state = RelayGatewayState(
+            keys = listOf(apishSlot, extractoSlot),
+            hasKey = true,
+            mode = GatewayRoutingMode.FALLBACK
+        )
+        val cov = state.capabilityCoverage()
+        assertEquals(listOf(GatewayProviderId.APISH, GatewayProviderId.EXTRACTO), cov["profiles"])
+        assertEquals(listOf(GatewayProviderId.EXTRACTO), cov["stories"])
+        assertEquals(listOf(GatewayProviderId.APISH), cov["highlights"])
+        assertTrue(cov["audience"].orEmpty().isEmpty())
+        assertEquals(2, state.supportsZeroCreditSyncCount)
+    }
+
+    @Test
+    fun providerHttpHelper_enforcesMediaAndGifAllowlist() {
+        assertTrue(
+            com.instalogger.app.engine.gateway.providers.ProviderHttpHelper.isAllowedMediaUrl(
+                "https://scontent-iad3-1.cdninstagram.com/v/t51.2885-15/sample.jpg"
+            )
+        )
+        assertTrue(
+            com.instalogger.app.engine.gateway.providers.ProviderHttpHelper.isAllowedMediaUrl(
+                "https://media.giphy.com/media/abc123/giphy.gif"
+            )
+        )
+        assertFalse(
+            com.instalogger.app.engine.gateway.providers.ProviderHttpHelper.isAllowedMediaUrl(
+                "http://scontent.cdninstagram.com/insecure.jpg"
+            )
+        )
+        assertFalse(
+            com.instalogger.app.engine.gateway.providers.ProviderHttpHelper.isAllowedMediaUrl(
+                "https://evil.example.com/steal.jpg"
+            )
+        )
+    }
 }
+

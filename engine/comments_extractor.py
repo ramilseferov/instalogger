@@ -1263,10 +1263,18 @@ def extract_comments_with_meta(
                     like_count=int(item.get("like_count") or 0),
                     reply_count=int(item.get("reply_count") or 0),
                     collection_status=col_status,
+                    media_key=item.get("media_key"),
+                    media_type=item.get("media_type"),
+                    media_url=item.get("media_url"),
+                    media_preview_url=item.get("media_preview_url"),
+                    media_width=int(item.get("media_width") or 0),
+                    media_height=int(item.get("media_height") or 0),
+                    media_title=item.get("media_title"),
                 )
             )
-        emit_engine_log("I", "CommentsPy", f"{clean_code} DONE via cloud_gateway: {len(records)} comments ({st})")
-        return {"comments": records, "source": source, "diagnostics": diagnostics, "error_message": None}
+        prov_lbl = gw_meta.get("provider") or "cloud_gateway"
+        emit_engine_log("I", "CommentsPy", f"{clean_code} DONE via {prov_lbl}: {len(records)} comments ({st})")
+        return {"comments": records, "source": f"cloud_gateway:{prov_lbl}", "diagnostics": diagnostics, "error_message": None}
 
     gw = get_relay_gateway()
     if gw.should_try_first("comments", has_session):

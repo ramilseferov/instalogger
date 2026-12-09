@@ -468,15 +468,79 @@ export interface RepostCacheStats {
   retention_days: number;
 }
 
+export type ActivityHeatmapRange = '30d' | '90d' | '1y' | 'all';
+export type ActivityHeatmapCategory = 'all' | 'posts' | 'stories' | 'reposts' | 'changes';
+
+export interface ActivityCategoryCounts {
+  posts: number;
+  stories: number;
+  reposts: number;
+  changes: number;
+}
+
+export interface ActivityDayCell {
+  date: string;
+  total: number;
+  level: number;
+  posts: number;
+  stories: number;
+  reposts: number;
+  changes: number;
+}
+
+export interface ActivityHeatmapSummary {
+  total_events: number;
+  active_days: number;
+  peak_day: number;
+  peak_hour: number;
+  peak_count: number;
+  night_activity_pct: number;
+  current_streak_days: number;
+  longest_streak_days: number;
+  by_category: ActivityCategoryCounts;
+}
+
+export interface ActivityHeatmapResponse {
+  target_id: string;
+  range: string;
+  category: string;
+  tz_offset_minutes: number;
+  matrix_7x24: number[][];
+  max_cell: number;
+  daily_calendar: ActivityDayCell[];
+  summary: ActivityHeatmapSummary;
+}
+
 export type RelayGatewayMode = 'off' | 'fallback' | 'priority';
 export type RelayGatewayPlan = 'free' | 'pro' | 'ultra' | 'mega';
 export type RelayGatewayKeyStatus = 'active' | 'quota_exceeded' | 'invalid_key' | 'paused';
+export type RelayGatewayProviderId = 'apish' | 'extracto' | 'hasdata' | 'apify' | 'scraperapi' | 'custom';
+
+export interface RelayGatewayProviderCatalogItem {
+  id: RelayGatewayProviderId | string;
+  display_name: string;
+  default_base_url: string;
+  credits_unit: string;
+  default_free_limit: number;
+  supports_zero_credit_sync: boolean;
+  capabilities: string[];
+  docs_url?: string;
+}
+
+export interface RelayGatewayCapabilityCoverageItem {
+  covered: boolean;
+  active_key_count: number;
+  active_providers: string[];
+}
 
 export interface RelayGatewayKeySlot {
   id: string;
   label: string;
   key_masked: string;
+  provider?: RelayGatewayProviderId | string;
+  base_url?: string;
   plan: RelayGatewayPlan;
+  credits_unit?: string;
   monthly_used: number;
   monthly_limit: number;
   status: RelayGatewayKeyStatus;
@@ -484,6 +548,10 @@ export interface RelayGatewayKeySlot {
   last_status: string;
   last_error: string | null;
   last_latency_ms: number;
+  remote_remaining?: number | null;
+  remote_synced_at?: string | null;
+  priority?: number;
+  capabilities?: string[];
 }
 
 export interface RelayGatewayFeatures {
@@ -498,6 +566,7 @@ export interface RelayGatewayConfig {
   has_key: boolean;
   key_masked: string;
   keys?: RelayGatewayKeySlot[];
+  max_keys?: number;
   active_key_count?: number;
   exhausted_key_count?: number;
   invalid_key_count?: number;
@@ -510,6 +579,8 @@ export interface RelayGatewayConfig {
   usage_month: string;
   is_operational: boolean;
   features: RelayGatewayFeatures;
+  providers_catalog?: RelayGatewayProviderCatalogItem[];
+  capability_coverage?: Record<string, RelayGatewayCapabilityCoverageItem>;
   last_status: string;
   last_error: string | null;
   last_latency_ms: number;
@@ -523,6 +594,30 @@ export interface RelayGatewayTestResult {
   latency_ms: number;
   message: string;
   sample_username?: string | null;
+  provider?: string | null;
+  zero_credit?: boolean;
+  remote_remaining?: number | null;
+}
+
+export interface RelayGatewayQuotaSyncItem {
+  key_id: string;
+  provider: string;
+  ok: boolean;
+  skipped?: boolean;
+  remaining?: number | null;
+  used?: number | null;
+  limit?: number | null;
+  credits_unit?: string;
+  latency_ms?: number;
+  message?: string | null;
+  error?: string | null;
+}
+
+export interface RelayGatewayQuotaSyncResponse {
+  status: string;
+  synced: number;
+  results: RelayGatewayQuotaSyncItem[];
+  gateway: RelayGatewayConfig;
 }
 
 export interface RelayGatewayUpdatePayload {
@@ -532,6 +627,10 @@ export interface RelayGatewayUpdatePayload {
     label?: string;
     api_key: string;
     plan?: RelayGatewayPlan;
+    provider?: RelayGatewayProviderId | string;
+    base_url?: string;
+    monthly_limit?: number;
+    priority?: number;
   };
   remove_key_id?: string;
   toggle_pause_key_id?: string;
@@ -539,6 +638,11 @@ export interface RelayGatewayUpdatePayload {
   update_key_plan?: {
     id: string;
     plan: RelayGatewayPlan;
+    monthly_limit?: number;
+  };
+  update_key_priority?: {
+    id: string;
+    priority: number;
   };
   mode?: RelayGatewayMode;
   plan?: RelayGatewayPlan;

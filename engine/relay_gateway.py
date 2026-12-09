@@ -1,30 +1,63 @@
 """
-Provider-agnostic Multi-Key Cloud API Gateway client for InstaLogger Python engine.
-Supports up to 10 API keys with automatic quota/auth deactivation and seamless rotation.
-Uses `curl` with stdin header injection (`-H @-`) so the Bearer credential never appears
-in process arguments and TLS/HTTP2 fingerprints pass edge protections reliably on Termux/Linux.
+Multi-Provider Cloud API Gateway router for InstaLogger Python engine.
+Supports up to 20 API keys across API.SH, Extracto, HasData, Apify, and legacy ScraperAPI / Custom endpoints
+with capability-aware provider routing, automatic failover, SQLite TTL caching, and 0-credit balance sync.
 """
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import os
 import secrets
-import shutil
 import sqlite3
-import subprocess
 import sys
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
+
+try:
+    from gateway_providers import (
+        AdapterResponse,
+        CAPABILITY_ROUTING_ORDER,
+        PROVIDER_DEFAULTS,
+        detect_provider_from_key,
+        get_adapter,
+        is_allowed_media_url,
+        normalize_provider,
+        validate_endpoint_url,
+    )
+    from gateway_providers.base import is_quota_error
+except ImportError:
+    from engine.gateway_providers import (  # type: ignore
+        AdapterResponse,
+        CAPABILITY_ROUTING_ORDER,
+        PROVIDER_DEFAULTS,
+        detect_provider_from_key,
+        get_adapter,
+        is_allowed_media_url,
+        normalize_provider,
+        validate_endpoint_url,
+    )
+    from engine.gateway_providers.base import is_quota_error  # type: ignore
 
 DEFAULT_BASE_URL = "https://scraperapi.to/scrape/instagram-scraper"
 DEFAULT_DB_PATH = os.environ.get("INSTALOGGER_DB_PATH", "data/instalogger.db")
-MAX_KEYS = 10
+MAX_KEYS = 20
 BURST_COOLDOWN_SEC = 15
+
+CACHE_TTL_SECONDS: Dict[str, int] = {
+    "profiles": 60,
+    "stories": 60,
+    "posts": 180,
+    "reels": 180,
+    "tagged_posts": 180,
+    "highlights": 300,
+    "highlight_items": 300,
+    "comments": 300,
+    "post_details": 300,
+}
 
 PLANS: Dict[str, Dict[str, Any]] = {
     "free": {"limit": 1_000, "min_interval": 0.65, "max_rps": 2},
@@ -32,22 +65,6 @@ PLANS: Dict[str, Dict[str, Any]] = {
     "ultra": {"limit": 250_000, "min_interval": 0.12, "max_rps": 10},
     "mega": {"limit": 1_000_000, "min_interval": 0.06, "max_rps": 20},
 }
-
-_QUOTA_KEYWORDS = (
-    "quota",
-    "limit exceeded",
-    "limit reached",
-    "monthly limit",
-    "credit",
-    "insufficient",
-    "exhausted",
-    "plan limit",
-    "upgrade your plan",
-    "out of requests",
-    "no requests left",
-    "subscription expired",
-    "payment required",
-)
 
 _PACE_LOCK = threading.Lock()
 _LAST_CALL_MONO = 0.0
@@ -96,44 +113,11 @@ def mask_api_key(raw: str) -> str:
 
 
 def is_quota_exceeded_error(http_code: int, raw_message: str = "") -> bool:
-    """Detect monthly/credit quota exhaustion vs transient burst rate limiting."""
-    if http_code == 402:
-        return True
-    msg = (raw_message or "").strip().lower()
-    if not msg:
-        return False
-    return any(kw in msg for kw in _QUOTA_KEYWORDS)
+    return is_quota_error(http_code, raw_message)
 
 
 def validate_base_url(raw_url: str) -> Tuple[bool, str]:
-    """Validate HTTPS endpoint URL strictly against SSRF and local/private targets."""
-    candidate = (raw_url or "").strip().rstrip("/")
-    if not candidate:
-        return False, "Endpoint URL cannot be empty"
-    try:
-        parsed = urlparse(candidate)
-    except Exception:
-        return False, "Invalid endpoint URL format"
-
-    if parsed.scheme.lower() != "https":
-        return False, "Endpoint URL must use HTTPS"
-    if parsed.username or parsed.password:
-        return False, "Credentials in URL are not allowed"
-
-    host = (parsed.hostname or "").strip().lower().strip("[]")
-    if not host or "." not in host:
-        return False, "Invalid public host"
-    if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
-        return False, "Local/internal hosts are not permitted"
-
-    try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
-            return False, "Private or reserved IP endpoints are not permitted"
-    except ValueError:
-        pass
-
-    return True, candidate
+    return validate_endpoint_url(raw_url)
 
 
 def _bool_setting(raw: Optional[str], default: bool = True) -> bool:
@@ -158,16 +142,34 @@ def _normalize_plan(raw: Optional[str]) -> str:
     return p if p in PLANS else "free"
 
 
+def _provider_default_limit(provider: str, plan: str) -> int:
+    norm_p = normalize_provider(provider)
+    if plan == "free":
+        return int(PROVIDER_DEFAULTS.get(norm_p, {}).get("limit", 1_000))
+    return PLANS[plan]["limit"]
+
+
 def _normalize_key_slot(raw: Dict[str, Any], index: int, month_now: str) -> Optional[Dict[str, Any]]:
     if not isinstance(raw, dict):
         return None
     api_key = str(raw.get("api_key") or "").strip()
     if not api_key:
         return None
+    raw_prov = raw.get("provider")
+    provider = (
+        normalize_provider(raw_prov)
+        if raw_prov and str(raw_prov).strip()
+        else (detect_provider_from_key(api_key) or "scraperapi")
+    )
     plan = _normalize_plan(raw.get("plan"))
-    monthly_limit = int(raw.get("monthly_limit") or PLANS[plan]["limit"])
+    default_limit = _provider_default_limit(provider, plan)
+    try:
+        monthly_limit = int(raw.get("monthly_limit") or default_limit)
+    except Exception:
+        monthly_limit = default_limit
     if monthly_limit <= 0:
-        monthly_limit = PLANS[plan]["limit"]
+        monthly_limit = default_limit
+
     stored_month = str(raw.get("usage_month") or month_now).strip()
     status = str(raw.get("status") or "active").strip().lower()
     if status not in ("active", "quota_exceeded", "invalid_key", "paused"):
@@ -186,13 +188,37 @@ def _normalize_key_slot(raw: Dict[str, Any], index: int, month_now: str) -> Opti
         cooldown_until = int(raw.get("cooldown_until") or 0)
     except Exception:
         cooldown_until = 0
+    try:
+        priority = max(0, min(100, int(raw.get("priority") or 0)))
+    except Exception:
+        priority = 0
+
+    custom_base = str(raw.get("base_url") or "").strip().rstrip("/") or None
+    if custom_base:
+        ok_u, clean_u = validate_base_url(custom_base)
+        custom_base = clean_u if ok_u else None
+
+    rem_raw = raw.get("remote_remaining")
+    try:
+        remote_remaining = max(0, int(rem_raw)) if rem_raw is not None and rem_raw != "" else None
+    except Exception:
+        remote_remaining = None
+    remote_synced_at = str(raw.get("remote_synced_at") or "").strip() or None
+
+    credits_unit = str(raw.get("credits_unit") or "").strip() or str(
+        PROVIDER_DEFAULTS.get(provider, {}).get("unit", "calls")
+    )
     key_id = str(raw.get("id") or "").strip() or f"key_{index + 1}_{secrets.token_hex(3)}"
-    label = str(raw.get("label") or f"Key #{index + 1}").strip()[:40] or f"Key #{index + 1}"
+    label = str(raw.get("label") or f"{provider.upper()} #{index + 1}").strip()[:40] or f"Key #{index + 1}"
+
     return {
         "id": key_id,
         "label": label,
         "api_key": api_key,
+        "provider": provider,
+        "base_url": custom_base,
         "plan": plan,
+        "credits_unit": credits_unit,
         "monthly_limit": monthly_limit,
         "monthly_used": used,
         "usage_month": month_now,
@@ -201,6 +227,9 @@ def _normalize_key_slot(raw: Dict[str, Any], index: int, month_now: str) -> Opti
         "last_status": str(raw.get("last_status") or "idle"),
         "last_error": str(raw.get("last_error") or "")[:240],
         "last_latency_ms": max(0, int(raw.get("last_latency_ms") or 0)),
+        "remote_remaining": remote_remaining,
+        "remote_synced_at": remote_synced_at,
+        "priority": priority,
     }
 
 
@@ -256,8 +285,21 @@ def _persist_pool_slots(
                 if found_idx is not None:
                     cur = dict(merged_slots[found_idx])
                     if usage_delta > 0:
-                        cur["monthly_used"] = max(0, int(cur.get("monthly_used") or 0)) + usage_delta
-                    if updated_slot.get("status") == "quota_exceeded":
+                        cur["monthly_used"] = max(0, int(cur.get("monthly_used") or 0)) + int(usage_delta)
+                    if updated_slot.get("remote_remaining") is not None:
+                        cur["remote_remaining"] = max(0, int(updated_slot["remote_remaining"]))
+                        cur["remote_synced_at"] = updated_slot.get("remote_synced_at") or datetime.now(
+                            timezone.utc
+                        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+                        # If remote limit & remaining are known, keep monthly_used aligned
+                        if updated_slot.get("monthly_limit") and int(updated_slot["monthly_limit"]) > 0:
+                            cur["monthly_limit"] = int(updated_slot["monthly_limit"])
+                        if cur["monthly_limit"] > 0 and cur["remote_remaining"] <= cur["monthly_limit"]:
+                            cur["monthly_used"] = max(0, cur["monthly_limit"] - cur["remote_remaining"])
+
+                    if updated_slot.get("status") == "quota_exceeded" or (
+                        cur.get("remote_remaining") is not None and cur["remote_remaining"] <= 0
+                    ):
                         cur["status"] = "quota_exceeded"
                         cur["monthly_used"] = max(
                             int(cur.get("monthly_used") or 0),
@@ -268,7 +310,10 @@ def _persist_pool_slots(
                     elif cur.get("status") != "paused":
                         cur["status"] = (
                             "quota_exceeded"
-                            if (int(cur.get("monthly_limit") or 0) > 0 and int(cur.get("monthly_used") or 0) >= int(cur.get("monthly_limit") or 0))
+                            if (
+                                int(cur.get("monthly_limit") or 0) > 0
+                                and int(cur.get("monthly_used") or 0) >= int(cur.get("monthly_limit") or 0)
+                            )
                             else "active"
                         )
                     cur["usage_month"] = month_now
@@ -277,7 +322,6 @@ def _persist_pool_slots(
                     cur["last_error"] = str(updated_slot.get("last_error") or "")[:240]
                     cur["last_latency_ms"] = max(0, int(updated_slot.get("last_latency_ms") or last_latency_ms))
                     merged_slots[found_idx] = cur
-                    # Sync caller's local copy
                     updated_slot["monthly_used"] = cur["monthly_used"]
                     updated_slot["status"] = cur["status"]
 
@@ -316,9 +360,7 @@ def load_gateway_config(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
     conn = _open_db(db_path)
     if conn is not None:
         try:
-            cur = conn.execute(
-                "SELECT key, value FROM system_settings WHERE key LIKE 'relay_%'"
-            )
+            cur = conn.execute("SELECT key, value FROM system_settings WHERE key LIKE 'relay_%'")
             for k, v in cur.fetchall():
                 settings[str(k)] = str(v or "")
         except Exception:
@@ -332,7 +374,6 @@ def load_gateway_config(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
         mode = "fallback"
 
     default_plan = _normalize_plan(settings.get("relay_api_plan"))
-
     raw_url = (settings.get("relay_api_base_url") or DEFAULT_BASE_URL).strip().rstrip("/")
     ok_url, clean_url = validate_base_url(raw_url)
     base_url = clean_url if ok_url else DEFAULT_BASE_URL
@@ -350,7 +391,6 @@ def load_gateway_config(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
         except Exception:
             slots = []
 
-    # One-time migration from legacy single key or environment variable
     if not slots:
         legacy_key = (settings.get("relay_api_key") or os.environ.get("INSTALOGGER_RELAY_API_KEY") or "").strip()
         if legacy_key:
@@ -359,13 +399,15 @@ def load_gateway_config(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
                 legacy_used = int(settings.get("relay_api_monthly_used") or "0") if stored_month == month_now else 0
             except ValueError:
                 legacy_used = 0
+            prov = detect_provider_from_key(legacy_key) or "scraperapi"
             norm = _normalize_key_slot(
                 {
                     "id": "key_primary",
                     "label": "Primary Key",
                     "api_key": legacy_key,
+                    "provider": prov,
                     "plan": default_plan,
-                    "monthly_limit": PLANS[default_plan]["limit"],
+                    "monthly_limit": _provider_default_limit(prov, default_plan),
                     "monthly_used": max(0, legacy_used),
                     "usage_month": month_now,
                     "status": "active",
@@ -378,9 +420,9 @@ def load_gateway_config(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
 
     now_sec = int(time.time())
     active_slots = [
-        k for k in slots
-        if k["status"] == "active"
-        and (k["monthly_limit"] <= 0 or k["monthly_used"] < k["monthly_limit"])
+        k
+        for k in slots
+        if k["status"] == "active" and (k["monthly_limit"] <= 0 or k["monthly_used"] < k["monthly_limit"])
     ]
     usable_slots = [k for k in active_slots if k["cooldown_until"] <= now_sec]
     exhausted_count = sum(1 for k in slots if k["status"] == "quota_exceeded")
@@ -390,7 +432,6 @@ def load_gateway_config(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
     total_used = sum(k["monthly_used"] for k in slots)
     total_limit = sum(k["monthly_limit"] for k in slots) if slots else PLANS[default_plan]["limit"]
     min_interval = min((PLANS[k["plan"]]["min_interval"] for k in active_slots), default=PLANS[default_plan]["min_interval"])
-
     primary_key = active_slots[0]["api_key"] if active_slots else (slots[0]["api_key"] if slots else "")
 
     return {
@@ -420,22 +461,48 @@ def load_gateway_config(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
         },
         "last_status": settings.get("relay_last_status") or "idle",
         "last_error": settings.get("relay_last_error") or "",
-        "last_latency_ms": int(settings.get("relay_last_latency_ms") or "0") if str(settings.get("relay_last_latency_ms") or "0").isdigit() else 0,
+        "last_latency_ms": (
+            int(settings.get("relay_last_latency_ms") or "0")
+            if str(settings.get("relay_last_latency_ms") or "0").isdigit()
+            else 0
+        ),
     }
 
 
-def _select_candidate_keys(cfg: Dict[str, Any], preferred_key_id: Optional[str] = None) -> List[Dict[str, Any]]:
+def _select_candidate_keys(
+    cfg: Dict[str, Any],
+    capability: Optional[str] = None,
+    preferred_key_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
     slots = list(cfg.get("keys") or [])
     if preferred_key_id:
-        return [k for k in slots if k["id"] == preferred_key_id]
+        matched = [k for k in slots if k["id"] == preferred_key_id]
+        if capability:
+            matched = [k for k in matched if get_adapter(k["provider"]).supports(capability)]
+        return matched
+
     now_sec = int(time.time())
     candidates = [
-        k for k in slots
+        k
+        for k in slots
         if k["status"] == "active"
         and (k["monthly_limit"] <= 0 or k["monthly_used"] < k["monthly_limit"])
         and k["cooldown_until"] <= now_sec
+        and (capability is None or get_adapter(k["provider"]).supports(capability))
     ]
-    candidates.sort(key=lambda k: (k["monthly_used"] / max(1, k["monthly_limit"]), k["monthly_used"]))
+    order = CAPABILITY_ROUTING_ORDER.get(capability or "", [])
+
+    def _sort_key(k: Dict[str, Any]) -> Tuple[int, int, int, float, int]:
+        prio = int(k.get("priority") or 0)
+        prov = normalize_provider(k.get("provider"))
+        rank = order.index(prov) if prov in order else 99
+        usage_ratio = k["monthly_used"] / max(1, k["monthly_limit"])
+        # Manual priority (>0) precedes auto-ranked keys (prio==0)
+        if prio > 0:
+            return (0, -prio, rank, usage_ratio, k["monthly_used"])
+        return (1, 0, rank, usage_ratio, k["monthly_used"])
+
+    candidates.sort(key=_sort_key)
     return candidates
 
 
@@ -449,35 +516,63 @@ def _pace(min_interval: float) -> None:
         _LAST_CALL_MONO = time.monotonic()
 
 
-def _normalize_epoch_sec(raw: Any) -> int:
-    try:
-        v = int(float(raw))
-        return v // 1000 if v > 10_000_000_000 else v
-    except Exception:
-        return 0
-
-
-def _unwrap_result(root: Any) -> Optional[Dict[str, Any]]:
-    if not isinstance(root, dict):
+def _cache_get(db_path: str, cache_key: str) -> Optional[Dict[str, Any]]:
+    conn = _open_db(db_path)
+    if conn is None:
         return None
-    if isinstance(root.get("result"), dict):
-        return root["result"]
-    if isinstance(root.get("data"), dict):
-        return root["data"]
-    return root
+    try:
+        now_sec = int(time.time())
+        row = conn.execute(
+            "SELECT provider, payload_json, expires_at FROM relay_cache WHERE cache_key = ?1 LIMIT 1",
+            (cache_key,),
+        ).fetchone()
+        if not row:
+            return None
+        provider, payload_json, expires_at = row
+        if int(expires_at or 0) <= now_sec:
+            conn.execute("DELETE FROM relay_cache WHERE cache_key = ?1", (cache_key,))
+            conn.commit()
+            return None
+        parsed = json.loads(payload_json)
+        if isinstance(parsed, dict):
+            parsed.setdefault("meta", {})["cached"] = True
+            parsed["meta"]["provider"] = provider
+            return parsed
+        return None
+    except Exception:
+        return None
+    finally:
+        conn.close()
 
 
-def _has_next_page(container: Optional[Dict[str, Any]]) -> bool:
-    if not isinstance(container, dict):
-        return False
-    pi = container.get("pageInfo") or container.get("page_info")
-    if isinstance(pi, dict):
-        return bool(pi.get("hasNextPage") or pi.get("has_next_page"))
-    return bool(container.get("hasNextPage") or container.get("has_next_page") or container.get("more_available"))
+def _cache_put(db_path: str, cache_key: str, provider: str, entry: Dict[str, Any], ttl_sec: int) -> None:
+    if ttl_sec <= 0:
+        return
+    conn = _open_db(db_path)
+    if conn is None:
+        return
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS relay_cache ("
+            "cache_key TEXT PRIMARY KEY, provider TEXT NOT NULL, payload_json TEXT NOT NULL, expires_at INTEGER NOT NULL)"
+        )
+        now_sec = int(time.time())
+        expires_at = now_sec + int(ttl_sec)
+        conn.execute(
+            "INSERT INTO relay_cache (cache_key, provider, payload_json, expires_at) VALUES (?1, ?2, ?3, ?4) "
+            "ON CONFLICT(cache_key) DO UPDATE SET provider = excluded.provider, payload_json = excluded.payload_json, expires_at = excluded.expires_at",
+            (cache_key, provider, json.dumps(entry, ensure_ascii=False), expires_at),
+        )
+        conn.execute("DELETE FROM relay_cache WHERE expires_at <= ?1", (now_sec,))
+        conn.commit()
+    except Exception:
+        pass
+    finally:
+        conn.close()
 
 
 class RelayGatewayClient:
-    """Thread-safe Multi-Key Cloud API Gateway client shared across Python workers."""
+    """Thread-safe Multi-Provider Cloud API Gateway router shared across Python workers."""
 
     def __init__(self, db_path: str = DEFAULT_DB_PATH):
         self.db_path = db_path
@@ -491,11 +586,22 @@ class RelayGatewayClient:
         feats = cfg.get("features") or {}
         if feature in feats:
             return bool(feats[feature])
-        if feature in ("highlights", "stories_and_highlights"):
+        if feature in ("highlights", "highlight_items", "stories_and_highlights"):
             return bool(feats.get("stories", True))
-        if feature in ("reels", "tagged_posts"):
+        if feature in ("reels", "tagged_posts", "post_details"):
             return bool(feats.get("posts", feats.get("profiles", True)))
         return True
+
+    def _capability_for_feature(self, feature: Optional[str]) -> Optional[str]:
+        if not feature:
+            return None
+        if feature == "stories_and_highlights":
+            return None  # either stories or highlights
+        return feature
+
+    def has_capability(self, capability: str) -> bool:
+        cfg = self.config()
+        return bool(_select_candidate_keys(cfg, capability=capability))
 
     def get_configured_host(self) -> Optional[str]:
         cfg = self.config()
@@ -512,6 +618,9 @@ class RelayGatewayClient:
             return False
         if not self._feature_enabled(cfg, feature):
             return False
+        cap = self._capability_for_feature(feature)
+        if cap and not _select_candidate_keys(cfg, capability=cap):
+            return False
         return True
 
     def should_try_first(self, feature: str, has_session: bool, policy_override: Optional[str] = None) -> bool:
@@ -521,11 +630,13 @@ class RelayGatewayClient:
             return False
         if not self._feature_enabled(cfg, feature):
             return False
+        cap = self._capability_for_feature(feature)
+        if cap and not _select_candidate_keys(cfg, capability=cap):
+            return False
         if effective_mode == "priority":
             return True
         if effective_mode == "fallback" and not has_session:
-            # Sessionless stories, highlights, and comments are login-walled natively -> gateway first
-            return feature in ("stories", "highlights", "stories_and_highlights", "comments")
+            return feature in ("stories", "highlights", "highlight_items", "stories_and_highlights", "comments")
         return False
 
     def should_try_as_fallback(self, feature: str, policy_override: Optional[str] = None) -> bool:
@@ -533,563 +644,373 @@ class RelayGatewayClient:
         effective_mode = _resolve_effective_mode(cfg["mode"], policy_override)
         if not cfg["has_active_key"] or effective_mode != "fallback":
             return False
-        return self._feature_enabled(cfg, feature)
+        if not self._feature_enabled(cfg, feature):
+            return False
+        cap = self._capability_for_feature(feature)
+        if cap and not _select_candidate_keys(cfg, capability=cap):
+            return False
+        return True
 
-    def _single_http_post(self, url: str, api_key: str, body_str: str) -> Tuple[int, str, int, Optional[str]]:
-        started = time.monotonic()
-        try:
-            from net_transport import (
-                NetworkShieldBlockedError,
-                build_requests_session,
-                get_cli_proxy_args,
-                redact_proxy_uri,
-            )
-        except ImportError:
-            from engine.net_transport import (  # type: ignore
-                NetworkShieldBlockedError,
-                build_requests_session,
-                get_cli_proxy_args,
-                redact_proxy_uri,
-            )
-
-        curl_bin = shutil.which("curl")
-        try:
-            if curl_bin:
-                proxy_args = get_cli_proxy_args("curl", category="gateway_and_updates")
-                # Pass Authorization header via stdin (`-H @-`) so the token never shows in process args
-                cmd = [
-                    curl_bin,
-                    "-sS",
-                    "--connect-timeout", "20",
-                    "--max-time", "120",
-                    *proxy_args,
-                    "-X", "POST",
-                    "-H", "@-",
-                    "-H", "Content-Type: application/json",
-                    "-H", "Accept: application/json",
-                    "-H", "User-Agent: InstaLogger-Relay/2.0",
-                    "--data-raw", body_str,
-                    "-w", "\n%{http_code}",
-                    url,
-                ]
-                proc = subprocess.run(
-                    cmd,
-                    input=f"Authorization: Bearer {api_key}\n",
-                    capture_output=True,
-                    text=True,
-                    timeout=130,
-                )
-                latency_ms = max(1, int((time.monotonic() - started) * 1000))
-                if proc.returncode != 0 and not proc.stdout:
-                    err = redact_proxy_uri((proc.stderr or f"curl exit {proc.returncode}").strip())[:180]
-                    return 0, "", latency_ms, err
-                out_lines = proc.stdout.rsplit("\n", 1)
-                if len(out_lines) == 2 and out_lines[1].strip().isdigit():
-                    return int(out_lines[1].strip()), out_lines[0], latency_ms, None
-                return (200 if proc.returncode == 0 else 0), proc.stdout, latency_ms, None
-            else:
-                sess = build_requests_session(category="gateway_and_updates", source_tag="relay_gateway")
-                resp = sess.post(
-                    url,
-                    headers={
-                        "Authorization": f"Bearer {api_key}",
-                        "Content-Type": "application/json",
-                        "Accept": "application/json",
-                        "User-Agent": "InstaLogger-Relay/2.0",
-                    },
-                    data=body_str.encode("utf-8"),
-                    timeout=(20, 120),
-                    allow_redirects=False,
-                )
-                latency_ms = max(1, int((time.monotonic() - started) * 1000))
-                return resp.status_code, resp.text or "", latency_ms, None
-        except NetworkShieldBlockedError as exc:
-            latency_ms = max(1, int((time.monotonic() - started) * 1000))
-            return 0, "", latency_ms, str(exc)[:160]
-        except Exception as exc:
-            latency_ms = max(1, int((time.monotonic() - started) * 1000))
-            return 0, "", latency_ms, redact_proxy_uri(f"{type(exc).__name__}: {str(exc)}")[:160]
-
-    def _post(
+    def _execute_routed(
         self,
-        endpoint: str,
-        payload: Dict[str, Any],
+        capability: str,
+        cache_key: Optional[str],
+        invoke: Callable[[Any, Dict[str, Any], str], AdapterResponse],
+        empty_data: Any,
         preferred_key_id: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        bypass_cache: bool = False,
+    ) -> Tuple[str, Any, Dict[str, Any]]:
+        if cache_key and not bypass_cache and not preferred_key_id:
+            cached = _cache_get(self.db_path, cache_key)
+            if cached is not None:
+                return str(cached.get("status") or "SUCCESS"), cached.get("data", empty_data), cached.get("meta") or {}
+
         cfg = self.config()
         all_slots: List[Dict[str, Any]] = list(cfg.get("keys") or [])
         if not all_slots:
-            return {"status": "AUTH_ERROR", "http_code": 0, "latency_ms": 0, "error": "No API keys configured", "root": None}
+            return "AUTH_ERROR", empty_data, {"status": "AUTH_ERROR", "http_code": 0, "latency_ms": 0, "error": "No API keys configured"}
 
-        ok_url, base_url = validate_base_url(cfg["base_url"])
-        if not ok_url:
-            _persist_pool_slots(all_slots, "error", 0, base_url, db_path=self.db_path)
-            return {"status": "API_ERROR", "http_code": 0, "latency_ms": 0, "error": base_url, "root": None}
-
-        candidates = _select_candidate_keys(cfg, preferred_key_id=preferred_key_id)
+        candidates = _select_candidate_keys(cfg, capability=capability, preferred_key_id=preferred_key_id)
         if not candidates:
-            msg = (
-                f"All API keys exhausted or inactive "
-                f"(exhausted={cfg['exhausted_key_count']}, invalid={cfg['invalid_key_count']}, paused={cfg['paused_key_count']})"
-            )
-            _emit_throttled_log("gateway_pool_exhausted", 600.0, "W", msg)
-            _persist_pool_slots(all_slots, "rate_limited", 0, msg, db_path=self.db_path)
-            return {"status": "RATE_LIMITED", "http_code": 429, "latency_ms": 0, "error": msg, "root": None}
+            msg = f"No active API keys supporting '{capability}'"
+            _emit_throttled_log(f"gateway_no_keys_{capability}", 600.0, "W", msg)
+            return "RATE_LIMITED", empty_data, {"status": "RATE_LIMITED", "http_code": 429, "latency_ms": 0, "error": msg}
 
-        url = f"{base_url}/{endpoint.lstrip('/')}"
-        body_str = json.dumps(payload, ensure_ascii=False)
         slot_by_id = {s["id"]: s for s in all_slots}
-
-        last_failure: Dict[str, Any] = {
-            "status": "RATE_LIMITED",
-            "http_code": 429,
+        global_base_url = cfg.get("base_url") or DEFAULT_BASE_URL
+        last_meta: Dict[str, Any] = {
+            "status": "API_ERROR",
+            "http_code": 0,
             "latency_ms": 0,
-            "error": "No active API keys available",
-            "root": None,
+            "error": "No active keys succeeded",
         }
 
         for cand in candidates:
             slot = slot_by_id.get(cand["id"], cand)
+            adapter = get_adapter(slot["provider"])
             _pace(float(PLANS[slot["plan"]]["min_interval"]))
-            http_code, raw_body, latency_ms, net_err = self._single_http_post(url, slot["api_key"], body_str)
+            resp = invoke(adapter, slot, global_base_url)
 
-            if net_err is not None:
-                slot["last_status"] = "network_error"
-                slot["last_error"] = net_err
-                slot["last_latency_ms"] = latency_ms
-                _persist_pool_slots(all_slots, "network_error", latency_ms, net_err, db_path=self.db_path, updated_slot=slot, usage_delta=0)
-                _emit_log("W", f"Gateway /{endpoint} [{slot['label']}] network error: {net_err}")
-                return {"status": "NETWORK_ERROR", "http_code": 0, "latency_ms": latency_ms, "error": net_err, "root": None}
+            if resp.remote_remaining is not None:
+                slot["remote_remaining"] = resp.remote_remaining
+                slot["remote_synced_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            if resp.remote_limit is not None and resp.remote_limit > 0:
+                slot["monthly_limit"] = resp.remote_limit
 
-            parsed_json: Optional[Dict[str, Any]] = None
-            if raw_body.strip().startswith("{"):
-                try:
-                    parsed_json = json.loads(raw_body)
-                except Exception:
-                    parsed_json = None
+            meta: Dict[str, Any] = {
+                "status": resp.status,
+                "http_code": resp.http_code,
+                "latency_ms": resp.latency_ms,
+                "error": resp.error,
+                "key_id": slot["id"],
+                "provider": slot["provider"],
+                "credits_used": resp.credits_used,
+                "remote_remaining": resp.remote_remaining,
+                "has_next_page": resp.has_next_page,
+                "next_cursor": resp.next_cursor,
+                "zero_credit": resp.zero_credit,
+                "extra": resp.extra,
+            }
 
-            def _err_from_body(default_msg: str) -> str:
-                if isinstance(parsed_json, dict):
-                    for key in ("message", "error", "detail"):
-                        v = parsed_json.get(key)
-                        if isinstance(v, str) and v.strip():
-                            return v.strip()[:200]
-                        if isinstance(v, dict) and isinstance(v.get("message"), str):
-                            return v["message"].strip()[:200]
-                return default_msg
-
-            body_err_text = _err_from_body("")
-
-            # 1) Quota exhaustion -> auto-deactivate this key slot & rotate to next key
-            if http_code == 402 or is_quota_exceeded_error(http_code, body_err_text):
-                msg = body_err_text or f"HTTP {http_code} monthly quota reached"
+            if resp.status == "QUOTA_EXCEEDED":
                 slot["status"] = "quota_exceeded"
                 slot["monthly_used"] = max(slot["monthly_used"], slot["monthly_limit"])
                 slot["last_status"] = "quota_exceeded"
-                slot["last_error"] = msg
-                slot["last_latency_ms"] = latency_ms
-                _persist_pool_slots(all_slots, "quota_exceeded", latency_ms, msg, db_path=self.db_path, updated_slot=slot, usage_delta=0)
-                _emit_log("W", f"Gateway key '{slot['label']}' reached limit — auto-deactivated ({msg})")
-                last_failure = {"status": "RATE_LIMITED", "http_code": http_code, "latency_ms": latency_ms, "error": msg, "root": None}
+                slot["last_error"] = resp.error or "Monthly quota reached"
+                slot["last_latency_ms"] = resp.latency_ms
+                _persist_pool_slots(
+                    all_slots, "quota_exceeded", resp.latency_ms, slot["last_error"],
+                    db_path=self.db_path, updated_slot=slot, usage_delta=0,
+                )
+                _emit_log("W", f"Gateway [{slot['provider']}:{slot['label']}] quota exceeded — failing over")
+                last_meta = {**meta, "status": "RATE_LIMITED"}
                 continue
 
-            # 2) Auth error -> auto-deactivate invalid key & rotate to next key
-            if http_code in (401, 403):
-                msg = body_err_text or f"HTTP {http_code} authentication rejected"
+            if resp.status == "AUTH_ERROR":
                 slot["status"] = "invalid_key"
                 slot["last_status"] = "auth_error"
-                slot["last_error"] = msg
-                slot["last_latency_ms"] = latency_ms
-                _persist_pool_slots(all_slots, "auth_error", latency_ms, msg, db_path=self.db_path, updated_slot=slot, usage_delta=0)
-                _emit_log("W", f"Gateway key '{slot['label']}' rejected (HTTP {http_code}) — auto-deactivated")
-                last_failure = {"status": "AUTH_ERROR", "http_code": http_code, "latency_ms": latency_ms, "error": msg, "root": None}
+                slot["last_error"] = resp.error or f"HTTP {resp.http_code} auth rejected"
+                slot["last_latency_ms"] = resp.latency_ms
+                _persist_pool_slots(
+                    all_slots, "auth_error", resp.latency_ms, slot["last_error"],
+                    db_path=self.db_path, updated_slot=slot, usage_delta=0,
+                )
+                _emit_log("W", f"Gateway [{slot['provider']}:{slot['label']}] auth rejected — failing over")
+                last_meta = meta
                 continue
 
-            # 3) Transient burst HTTP 429 -> 60s cooldown on this key & rotate to next key
-            if http_code == 429:
-                msg = body_err_text or "HTTP 429 burst rate limit"
+            if resp.status == "RATE_LIMITED":
                 slot["cooldown_until"] = int(time.time()) + BURST_COOLDOWN_SEC
                 slot["last_status"] = "rate_limited"
-                slot["last_error"] = msg
-                slot["last_latency_ms"] = latency_ms
-                _persist_pool_slots(all_slots, "rate_limited", latency_ms, msg, db_path=self.db_path, updated_slot=slot, usage_delta=0)
-                _emit_log("W", f"Gateway key '{slot['label']}' burst-limited (60s cooldown), rotating")
-                last_failure = {"status": "RATE_LIMITED", "http_code": http_code, "latency_ms": latency_ms, "error": msg, "root": None}
+                slot["last_error"] = resp.error or "HTTP 429 rate limited"
+                slot["last_latency_ms"] = resp.latency_ms
+                _persist_pool_slots(
+                    all_slots, "rate_limited", resp.latency_ms, slot["last_error"],
+                    db_path=self.db_path, updated_slot=slot, usage_delta=0,
+                )
+                _emit_log("W", f"Gateway [{slot['provider']}:{slot['label']}] burst limited — failing over")
+                last_meta = meta
                 continue
 
-            # 4) Other HTTP / payload errors
-            if not (200 <= http_code <= 299):
-                msg = body_err_text or f"HTTP {http_code} from gateway"
-                slot["monthly_used"] += 1
-                slot["last_status"] = "error"
-                slot["last_error"] = msg
-                slot["last_latency_ms"] = latency_ms
-                if slot["monthly_limit"] > 0 and slot["monthly_used"] >= slot["monthly_limit"]:
-                    slot["status"] = "quota_exceeded"
-                _persist_pool_slots(all_slots, "error", latency_ms, msg, db_path=self.db_path, updated_slot=slot, usage_delta=1)
-                _emit_log("W", f"Gateway /{endpoint} [{slot['label']}] HTTP {http_code} ({latency_ms}ms)")
-                return {"status": "API_ERROR", "http_code": http_code, "latency_ms": latency_ms, "error": msg, "root": None}
-
-            if parsed_json is None:
-                msg = "Invalid JSON response from gateway"
-                slot["monthly_used"] += 1
-                slot["last_status"] = "error"
-                slot["last_error"] = msg
-                slot["last_latency_ms"] = latency_ms
-                _persist_pool_slots(all_slots, "error", latency_ms, msg, db_path=self.db_path, updated_slot=slot, usage_delta=1)
-                return {"status": "API_ERROR", "http_code": http_code, "latency_ms": latency_ms, "error": msg, "root": None}
-
-            if parsed_json.get("error"):
-                msg = body_err_text or "Gateway returned error payload"
-                if is_quota_exceeded_error(http_code, msg):
-                    slot["status"] = "quota_exceeded"
-                    slot["monthly_used"] = max(slot["monthly_used"], slot["monthly_limit"])
-                    slot["last_status"] = "quota_exceeded"
-                    slot["last_error"] = msg
-                    slot["last_latency_ms"] = latency_ms
-                    _persist_pool_slots(all_slots, "quota_exceeded", latency_ms, msg, db_path=self.db_path, updated_slot=slot, usage_delta=0)
-                    _emit_log("W", f"Gateway key '{slot['label']}' quota error in payload — auto-deactivated")
-                    last_failure = {"status": "RATE_LIMITED", "http_code": http_code, "latency_ms": latency_ms, "error": msg, "root": None}
+            if resp.status in ("NETWORK_ERROR", "API_ERROR", "UNSUPPORTED"):
+                slot["last_status"] = "network_error" if resp.status == "NETWORK_ERROR" else "error"
+                slot["last_error"] = resp.error or resp.status
+                slot["last_latency_ms"] = resp.latency_ms
+                _persist_pool_slots(
+                    all_slots, slot["last_status"], resp.latency_ms, slot["last_error"],
+                    db_path=self.db_path, updated_slot=slot, usage_delta=resp.credits_used,
+                )
+                _emit_log("W", f"Gateway {capability} [{slot['provider']}:{slot['label']}] {resp.status}: {resp.error}")
+                last_meta = meta
+                if resp.status in ("API_ERROR", "NETWORK_ERROR") and len(candidates) > 1:
                     continue
-                slot["monthly_used"] += 1
-                slot["last_status"] = "error"
-                slot["last_error"] = msg
-                slot["last_latency_ms"] = latency_ms
-                _persist_pool_slots(all_slots, "error", latency_ms, msg, db_path=self.db_path, updated_slot=slot, usage_delta=1)
-                return {"status": "API_ERROR", "http_code": http_code, "latency_ms": latency_ms, "error": msg, "root": None}
+                return resp.status, empty_data, meta
 
-            # 5) Success!
-            slot["monthly_used"] += 1
+            # SUCCESS / EMPTY / PARTIAL / NOT_FOUND
             slot["cooldown_until"] = 0
             slot["last_status"] = "ok"
             slot["last_error"] = ""
-            slot["last_latency_ms"] = latency_ms
-            if slot["status"] != "paused":
-                slot["status"] = "quota_exceeded" if (slot["monthly_limit"] > 0 and slot["monthly_used"] >= slot["monthly_limit"]) else "active"
-            _clear_throttle("gateway_pool_exhausted")
-            _persist_pool_slots(all_slots, "ok", latency_ms, "", db_path=self.db_path, updated_slot=slot, usage_delta=1)
-            _emit_log("D", f"Gateway /{endpoint} [{slot['label']}] OK ({latency_ms}ms)")
-            return {"status": "SUCCESS", "http_code": http_code, "latency_ms": latency_ms, "error": None, "root": parsed_json, "key_id": slot["id"]}
+            slot["last_latency_ms"] = resp.latency_ms
+            _clear_throttle(f"gateway_no_keys_{capability}")
+            _persist_pool_slots(
+                all_slots, "ok", resp.latency_ms, "",
+                db_path=self.db_path, updated_slot=slot, usage_delta=resp.credits_used,
+            )
+            _emit_log("D", f"Gateway {capability} [{slot['provider']}:{slot['label']}] {resp.status} ({resp.latency_ms}ms, {resp.credits_used} cr)")
 
-        return last_failure
+            data_out = resp.data if resp.data is not None else empty_data
+            if cache_key and not preferred_key_id and resp.status in ("SUCCESS", "EMPTY", "PARTIAL"):
+                ttl = CACHE_TTL_SECONDS.get(capability, 60)
+                _cache_put(
+                    self.db_path,
+                    cache_key,
+                    slot["provider"],
+                    {"status": resp.status, "data": data_out, "meta": meta},
+                    ttl,
+                )
+            return resp.status, data_out, meta
 
-    # --- 11 Normalized Endpoint Methods ---
+        return str(last_meta.get("status") or "RATE_LIMITED"), empty_data, last_meta
+
+    # --- Normalized Public Operations (100% Backward Compatible) ---
 
     def fetch_user_info(
         self,
         username: str,
         preferred_key_id: Optional[str] = None,
+        bypass_cache: bool = False,
     ) -> Tuple[str, Optional[Dict[str, Any]], Dict[str, Any]]:
         clean = username.strip().lstrip("@").lower()
-        res = self._post("userInfo", {"username": clean}, preferred_key_id=preferred_key_id)
-        if res["status"] != "SUCCESS":
-            return res["status"], None, res
-        container = _unwrap_result(res["root"])
-        u = (container or {}).get("user") or (container or {}).get("owner") or (container or {}).get("profile") or container
-        if not isinstance(u, dict):
-            return "API_ERROR", None, res
-
-        uid = str(u.get("userId") or u.get("id") or u.get("pk") or "")
-        uname = str(u.get("username") or clean)
-        full_name = str(u.get("fullName") or u.get("full_name") or "")
-        bio = str(u.get("biography") or u.get("bio") or "")
-        avatar = str(
-            u.get("avatarUrl")
-            or u.get("profilePicUrlHd")
-            or u.get("profile_pic_url_hd")
-            or u.get("profilePicUrl")
-            or u.get("profile_pic_url")
-            or ""
+        return self._execute_routed(
+            capability="profiles",
+            cache_key=f"profiles:{clean}",
+            invoke=lambda ad, sl, gurl: ad.fetch_user_info(sl, clean, global_base_url=gurl),
+            empty_data=None,
+            preferred_key_id=preferred_key_id,
+            bypass_cache=bypass_cache,
         )
-        followers = int(u.get("followersCount") or u.get("followerCount") or u.get("follower_count") or (u.get("edge_followed_by") or {}).get("count") or 0)
-        following = int(u.get("followingsCount") or u.get("followingCount") or u.get("following_count") or (u.get("edge_follow") or {}).get("count") or 0)
-        posts_cnt = int(u.get("postsCount") or u.get("mediaCount") or u.get("media_count") or (u.get("edge_owner_to_timeline_media") or {}).get("count") or 0)
-        is_private = bool(u.get("isPrivate") if "isPrivate" in u else u.get("is_private", False))
 
-        if not uid and not avatar and followers == 0 and posts_cnt == 0 and not full_name and not bio:
-            return "API_ERROR", None, res
-
-        user_obj = {
-            "id": uid,
-            "pk": uid,
-            "username": uname,
-            "full_name": full_name,
-            "biography": bio,
-            "is_private": is_private,
-            "followed_by_viewer": False,
-            "edge_followed_by": {"count": followers},
-            "edge_follow": {"count": following},
-            "edge_owner_to_timeline_media": {"count": posts_cnt, "edges": []},
-            "profile_pic_url": avatar,
-            "profile_pic_url_hd": avatar,
-        }
-        return "SUCCESS", {"status": "ok", "data": {"user": user_obj}}, res
-
-    def _parse_stories(self, res: Dict[str, Any]) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
-        if res["status"] != "SUCCESS":
-            return res["status"], [], res
-        container = _unwrap_result(res["root"])
-        if not isinstance(container, dict):
-            return "API_ERROR", [], res
-        arr = container.get("items")
-        if arr is None:
-            arr = container.get("stories")
-        if arr is None:
-            arr = container.get("reels")
-        if not isinstance(arr, list):
-            return "API_ERROR", [], res
-
-        items: List[Dict[str, Any]] = []
-        seen = set()
-        for obj in arr:
-            if not isinstance(obj, dict):
-                continue
-            sid = str(obj.get("id") or obj.get("pk") or "").strip()
-            if not sid or sid in seen:
-                continue
-            seen.add(sid)
-            raw_type = str(obj.get("type") or obj.get("mediaType") or "").lower()
-            is_video = "video" in raw_type or obj.get("media_type") == 2 or bool(obj.get("hasAudio")) or bool(obj.get("videoUrl"))
-            versions = obj.get("versions") if isinstance(obj.get("versions"), list) else []
-            first_ver = next((v.get("url") for v in versions if isinstance(v, dict) and v.get("url")), None)
-            primary_url = str(
-                obj.get("url")
-                or (obj.get("videoUrl") or obj.get("video_url") if is_video else None)
-                or first_ver
-                or obj.get("thumbnailUrl")
-                or obj.get("displayUrl")
-                or ""
-            )
-            if not primary_url:
-                continue
-            thumb_url = str(obj.get("thumbnailUrl") or obj.get("thumbnail_url") or obj.get("displayUrl") or primary_url)
-            audio_obj = obj.get("audio") if isinstance(obj.get("audio"), dict) else {}
-            audio_url = str(audio_obj.get("url") or obj.get("audioUrl") or "")
-            taken_at = _normalize_epoch_sec(obj.get("takenAt") or obj.get("taken_at") or obj.get("timestamp") or 0)
-            items.append({
-                "id": sid,
-                "media_type": "video" if is_video else "image",
-                "cdn_url": primary_url,
-                "thumb_url": thumb_url,
-                "audio_url": audio_url or None,
-                "taken_at": taken_at,
-                "dimensions": {
-                    "width": int(obj.get("width") or 0),
-                    "height": int(obj.get("height") or 0),
-                },
-            })
-
-        more = _has_next_page(container)
-        status = "EMPTY" if not items else ("PARTIAL" if more else "SUCCESS")
-        return status, items, {**res, "has_next_page": more}
-
-    def fetch_stories(self, username: str) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
+    def fetch_stories(self, username: str, bypass_cache: bool = False) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
         clean = username.strip().lstrip("@").lower()
-        return self._parse_stories(self._post("stories", {"username": clean}))
+        return self._execute_routed(
+            capability="stories",
+            cache_key=f"stories:{clean}",
+            invoke=lambda ad, sl, gurl: ad.fetch_stories(sl, clean, global_base_url=gurl),
+            empty_data=[],
+            bypass_cache=bypass_cache,
+        )
 
-    def fetch_highlights(self, username: str) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
+    def fetch_highlights(self, username: str, bypass_cache: bool = False) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
         clean = username.strip().lstrip("@").lower()
-        res = self._post("highlights", {"username": clean})
-        if res["status"] != "SUCCESS":
-            return res["status"], [], res
-        container = _unwrap_result(res["root"])
-        if not isinstance(container, dict):
-            return "API_ERROR", [], res
-        arr = container.get("items")
-        if arr is None:
-            arr = container.get("highlights")
-        if arr is None:
-            arr = container.get("tray")
-        if not isinstance(arr, list):
-            return "API_ERROR", [], res
+        return self._execute_routed(
+            capability="highlights",
+            cache_key=f"highlights:{clean}",
+            invoke=lambda ad, sl, gurl: ad.fetch_highlights(sl, clean, global_base_url=gurl),
+            empty_data=[],
+            bypass_cache=bypass_cache,
+        )
 
-        results: List[Dict[str, Any]] = []
-        seen = set()
-        for obj in arr:
-            if not isinstance(obj, dict):
-                continue
-            raw_id = str(obj.get("highlightId") or obj.get("id") or obj.get("pk") or "").strip()
-            if not raw_id:
-                continue
-            full_id = raw_id if raw_id.startswith("highlight:") else f"highlight:{raw_id}"
-            if full_id in seen:
-                continue
-            seen.add(full_id)
-            title = str(obj.get("title") or "Highlight").strip() or "Highlight"
-            cover = str(obj.get("coverUrl") or obj.get("cover_url") or obj.get("thumbnailUrl") or obj.get("url") or "")
-            count = int(obj.get("mediaCount") or obj.get("media_count") or obj.get("itemsCount") or 0)
-            results.append({
-                "id": full_id,
-                "title": title,
-                "cover_url": cover,
-                "media_count": count,
-            })
-
-        more = _has_next_page(container)
-        status = "EMPTY" if not results else ("PARTIAL" if more else "SUCCESS")
-        return status, results, {**res, "has_next_page": more}
-
-    def fetch_highlight_stories(self, highlight_id: str) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
+    def fetch_highlight_stories(self, highlight_id: str, bypass_cache: bool = False) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
         raw = str(highlight_id or "").strip()
         full_id = raw if raw.startswith("highlight:") else f"highlight:{raw}"
-        return self._parse_stories(self._post("highlightStories", {"highlightId": full_id}))
+        return self._execute_routed(
+            capability="highlight_items",
+            cache_key=f"highlight_items:{full_id}",
+            invoke=lambda ad, sl, gurl: ad.fetch_highlight_stories(sl, full_id, global_base_url=gurl),
+            empty_data=[],
+            bypass_cache=bypass_cache,
+        )
 
-    def _fetch_media_edges(self, endpoint: str, username: str) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
+    def fetch_posts(
+        self,
+        username: str,
+        cursor: Optional[str] = None,
+        limit: int = 24,
+        bypass_cache: bool = False,
+        newer_than: Optional[str] = None,
+    ) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
         clean = username.strip().lstrip("@").lower()
-        res = self._post(endpoint, {"username": clean})
-        if res["status"] != "SUCCESS":
-            return res["status"], [], res
-        container = _unwrap_result(res["root"])
-        if not isinstance(container, dict):
-            return "API_ERROR", [], res
-        arr = container.get("items")
-        if arr is None:
-            arr = container.get("posts")
-        if arr is None:
-            arr = container.get("reels")
-        if not isinstance(arr, list):
-            return "API_ERROR", [], res
+        ck = None if (cursor or newer_than) else f"posts:{clean}:{limit}"
+        return self._execute_routed(
+            capability="posts",
+            cache_key=ck,
+            invoke=lambda ad, sl, gurl: ad.fetch_posts(
+                sl, clean, cursor=cursor, limit=limit, global_base_url=gurl, newer_than=newer_than
+            ),
+            empty_data=[],
+            bypass_cache=bypass_cache,
+        )
 
-        edges: List[Dict[str, Any]] = []
-        seen = set()
-        for obj in arr:
-            if not isinstance(obj, dict):
-                continue
-            code = str(obj.get("shortcode") or obj.get("code") or "").strip()
-            if not code or code in seen:
-                continue
-            seen.add(code)
-            raw_type = str(obj.get("type") or obj.get("mediaType") or "").lower()
-            is_video = "video" in raw_type or "reel" in raw_type or bool(obj.get("videoUrl"))
-            video_url = str(obj.get("videoUrl") or obj.get("video_url") or (obj.get("url") if is_video else "") or "")
-            display_url = str(obj.get("thumbnailUrl") or obj.get("displayUrl") or obj.get("display_url") or obj.get("url") or video_url or "")
-            cap_val = obj.get("caption")
-            caption_text = cap_val.get("text", "") if isinstance(cap_val, dict) else str(cap_val or "")
-            taken_at = _normalize_epoch_sec(obj.get("takenAt") or obj.get("taken_at") or obj.get("timestamp") or 0)
-            likes = int(obj.get("likesCount") or obj.get("likeCount") or obj.get("like_count") or 0)
-            comments = int(obj.get("commentsCount") or obj.get("commentCount") or obj.get("comment_count") or 0)
-            node = {
-                "id": str(obj.get("id") or obj.get("pk") or code),
-                "shortcode": code,
-                "code": code,
-                "display_url": display_url,
-                "is_video": is_video,
-                "video_url": video_url if is_video and video_url else None,
-                "edge_media_to_caption": {"edges": [{"node": {"text": caption_text}}]},
-                "edge_media_preview_like": {"count": likes},
-                "edge_media_to_comment": {"count": comments},
-                "taken_at_timestamp": taken_at,
-                "owner": {"username": clean},
-            }
-            edges.append({"node": node})
+    def fetch_reels(
+        self,
+        username: str,
+        cursor: Optional[str] = None,
+        limit: int = 24,
+        bypass_cache: bool = False,
+    ) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
+        clean = username.strip().lstrip("@").lower()
+        ck = None if cursor else f"reels:{clean}:{limit}"
+        return self._execute_routed(
+            capability="reels",
+            cache_key=ck,
+            invoke=lambda ad, sl, gurl: ad.fetch_reels(sl, clean, cursor=cursor, limit=limit, global_base_url=gurl),
+            empty_data=[],
+            bypass_cache=bypass_cache,
+        )
 
-        more = _has_next_page(container)
-        status = "EMPTY" if not edges else ("PARTIAL" if more else "SUCCESS")
-        return status, edges, {**res, "has_next_page": more}
-
-    def fetch_posts(self, username: str) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
-        return self._fetch_media_edges("posts", username)
-
-    def fetch_reels(self, username: str) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
-        return self._fetch_media_edges("reels", username)
-
-    def fetch_tagged_posts(self, username: str) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
-        return self._fetch_media_edges("taggedPosts", username)
-
-    def _fetch_users(self, endpoint: str, payload: Dict[str, Any]) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
-        res = self._post(endpoint, payload)
-        if res["status"] != "SUCCESS":
-            return res["status"], [], res
-        container = _unwrap_result(res["root"])
-        if not isinstance(container, dict):
-            return "API_ERROR", [], res
-        arr = container.get("items")
-        if arr is None:
-            arr = container.get("users") or container.get("followers") or container.get("followings")
-        if not isinstance(arr, list):
-            return "API_ERROR", [], res
-
-        users: List[Dict[str, Any]] = []
-        seen = set()
-        for u in arr:
-            if not isinstance(u, dict):
-                continue
-            uname = str(u.get("username") or "").strip()
-            if not uname or uname.lower() in seen:
-                continue
-            seen.add(uname.lower())
-            users.append({
-                "id": str(u.get("userId") or u.get("id") or u.get("pk") or uname),
-                "username": uname,
-                "full_name": str(u.get("fullName") or u.get("full_name") or ""),
-                "profile_pic_url": str(u.get("avatarUrl") or u.get("profilePicUrl") or u.get("profile_pic_url") or ""),
-                "is_private": bool(u.get("isPrivate") if "isPrivate" in u else u.get("is_private", False)),
-            })
-        more = _has_next_page(container)
-        status = "EMPTY" if not users else ("PARTIAL" if more else "SUCCESS")
-        return status, users, {**res, "has_next_page": more}
+    def fetch_tagged_posts(self, username: str, limit: int = 24) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
+        clean = username.strip().lstrip("@").lower()
+        return self._execute_routed(
+            capability="tagged_posts",
+            cache_key=f"tagged:{clean}:{limit}",
+            invoke=lambda ad, sl, gurl: ad.fetch_tagged_posts(sl, clean, limit=limit, global_base_url=gurl),
+            empty_data=[],
+        )
 
     def fetch_followers(self, username: str) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
-        return self._fetch_users("followers", {"username": username.strip().lstrip("@").lower()})
+        clean = username.strip().lstrip("@").lower()
+        return self._execute_routed(
+            capability="audience",
+            cache_key=None,
+            invoke=lambda ad, sl, gurl: ad.fetch_followers(sl, clean, global_base_url=gurl),
+            empty_data=[],
+        )
 
     def fetch_followings(self, username: str) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
-        return self._fetch_users("followings", {"username": username.strip().lstrip("@").lower()})
+        clean = username.strip().lstrip("@").lower()
+        return self._execute_routed(
+            capability="audience",
+            cache_key=None,
+            invoke=lambda ad, sl, gurl: ad.fetch_followings(sl, clean, global_base_url=gurl),
+            empty_data=[],
+        )
 
     def fetch_likers(self, shortcode: str) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
-        return self._fetch_users("likers", {"shortcode": shortcode.strip()})
+        clean = shortcode.strip()
+        return self._execute_routed(
+            capability="audience",
+            cache_key=None,
+            invoke=lambda ad, sl, gurl: ad.fetch_likers(sl, clean, global_base_url=gurl),
+            empty_data=[],
+        )
 
-    def fetch_comments(self, shortcode: str) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
+    def fetch_comments(
+        self,
+        shortcode: str,
+        cursor: Optional[str] = None,
+        limit: int = 100,
+        bypass_cache: bool = False,
+    ) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
         clean = shortcode.strip().split("/")[0].split("?")[0]
-        res = self._post("comments", {"shortcode": clean})
-        if res["status"] != "SUCCESS":
-            return res["status"], [], res
-        container = _unwrap_result(res["root"])
-        if not isinstance(container, dict):
-            return "API_ERROR", [], res
-        arr = container.get("items")
-        if arr is None:
-            arr = container.get("comments")
-        if not isinstance(arr, list):
-            return "API_ERROR", [], res
+        ck = None if cursor else f"comments:{clean}:{limit}"
+        return self._execute_routed(
+            capability="comments",
+            cache_key=ck,
+            invoke=lambda ad, sl, gurl: ad.fetch_comments(sl, clean, cursor=cursor, limit=limit, global_base_url=gurl),
+            empty_data=[],
+            bypass_cache=bypass_cache,
+        )
 
-        items: List[Dict[str, Any]] = []
-        seen = set()
-        for c in arr:
-            if not isinstance(c, dict):
-                continue
-            cid = str(c.get("id") or c.get("pk") or "").strip()
-            if not cid or cid in seen:
-                continue
-            seen.add(cid)
-            author = c.get("owner") or c.get("user") or c.get("author") or {}
-            if not isinstance(author, dict):
-                author = {}
-            uname = str(author.get("username") or c.get("username") or c.get("authorUsername") or "instagram_user")
-            created_sec = _normalize_epoch_sec(c.get("createdAt") or c.get("created_at") or c.get("takenAt") or 0)
-            items.append({
-                "comment_id": cid,
-                "parent_comment_id": str(c.get("parentCommentId") or c.get("parent_comment_id") or "") or None,
-                "author_username": uname,
-                "author_id": str(author.get("userId") or author.get("id") or author.get("pk") or ""),
-                "author_full_name": str(author.get("fullName") or author.get("full_name") or ""),
-                "is_verified": bool(author.get("isVerified") or author.get("is_verified", False)),
-                "text": str(c.get("text") or c.get("comment") or ""),
-                "created_at_sec": created_sec,
-                "like_count": int(c.get("likesCount") or c.get("likeCount") or c.get("comment_like_count") or 0),
-                "reply_count": int(c.get("repliesCount") or c.get("replyCount") or c.get("child_comment_count") or 0),
-            })
+    def sync_quotas(self, key_id: Optional[str] = None) -> Dict[str, Any]:
+        """0-credit live quota sync across API.SH, Extracto, and Apify keys."""
+        cfg = self.config()
+        all_slots: List[Dict[str, Any]] = list(cfg.get("keys") or [])
+        global_base_url = cfg.get("base_url") or DEFAULT_BASE_URL
+        targets = [s for s in all_slots if key_id is None or s["id"] == key_id]
+        results: List[Dict[str, Any]] = []
+        synced = 0
 
-        more = _has_next_page(container)
-        status = "EMPTY" if not items else ("PARTIAL" if more else "SUCCESS")
-        return status, items, {**res, "has_next_page": more}
+        for slot in targets:
+            adapter = get_adapter(slot["provider"])
+            if not adapter.supports_zero_credit_sync:
+                results.append({
+                    "key_id": slot["id"],
+                    "provider": slot["provider"],
+                    "ok": False,
+                    "skipped": True,
+                    "remaining": slot.get("remote_remaining"),
+                    "used": slot.get("monthly_used"),
+                    "limit": slot.get("monthly_limit"),
+                    "message": "Local counter only (no 0-credit balance endpoint)",
+                })
+                continue
+
+            resp = adapter.sync_quota(slot, global_base_url=global_base_url)
+            if resp.status == "SUCCESS":
+                synced += 1
+                if resp.remote_remaining is not None:
+                    slot["remote_remaining"] = resp.remote_remaining
+                    slot["remote_synced_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                if resp.remote_limit is not None and resp.remote_limit > 0:
+                    slot["monthly_limit"] = resp.remote_limit
+                if resp.remote_used is not None:
+                    slot["monthly_used"] = resp.remote_used
+                slot["last_status"] = "ok"
+                slot["last_error"] = ""
+                slot["last_latency_ms"] = resp.latency_ms
+                _persist_pool_slots(all_slots, "ok", resp.latency_ms, "", db_path=self.db_path, updated_slot=slot, usage_delta=0)
+                results.append({
+                    "key_id": slot["id"],
+                    "provider": slot["provider"],
+                    "ok": True,
+                    "skipped": False,
+                    "remaining": resp.remote_remaining,
+                    "used": resp.remote_used,
+                    "limit": resp.remote_limit,
+                    "message": "Synced (0 credits)",
+                })
+            else:
+                if resp.status == "AUTH_ERROR":
+                    slot["status"] = "invalid_key"
+                slot["last_status"] = "auth_error" if resp.status == "AUTH_ERROR" else "error"
+                slot["last_error"] = resp.error or resp.status
+                slot["last_latency_ms"] = resp.latency_ms
+                _persist_pool_slots(
+                    all_slots, slot["last_status"], resp.latency_ms, slot["last_error"],
+                    db_path=self.db_path, updated_slot=slot, usage_delta=0,
+                )
+                results.append({
+                    "key_id": slot["id"],
+                    "provider": slot["provider"],
+                    "ok": False,
+                    "skipped": False,
+                    "remaining": None,
+                    "used": None,
+                    "limit": None,
+                    "message": resp.error or resp.status,
+                })
+
+        return {"ok": True, "synced": synced, "results": results}
 
     def test_connection(
         self,
         probe_username: str = "instagram",
         key_id: Optional[str] = None,
+        live_probe: bool = False,
     ) -> Dict[str, Any]:
         cfg = self.config()
-        if not cfg["has_key"]:
+        all_slots: List[Dict[str, Any]] = list(cfg.get("keys") or [])
+        if not all_slots:
             return {
                 "ok": False,
                 "status": "AUTH_ERROR",
@@ -1097,13 +1018,71 @@ class RelayGatewayClient:
                 "latency_ms": 0,
                 "message": "No API keys configured",
                 "sample_username": None,
+                "provider": None,
+                "zero_credit": False,
+                "remote_remaining": None,
             }
-        status, data, meta = self.fetch_user_info(probe_username or "instagram", preferred_key_id=key_id)
+
+        target_slot = next((s for s in all_slots if s["id"] == key_id), None) if key_id else None
+        if target_slot is None:
+            cands = _select_candidate_keys(cfg)
+            target_slot = cands[0] if cands else all_slots[0]
+
+        adapter = get_adapter(target_slot["provider"])
+        global_base_url = cfg.get("base_url") or DEFAULT_BASE_URL
+
+        if not live_probe and adapter.supports_zero_credit_sync:
+            resp = adapter.sync_quota(target_slot, global_base_url=global_base_url)
+            ok = resp.status == "SUCCESS"
+            if ok:
+                if resp.remote_remaining is not None:
+                    target_slot["remote_remaining"] = resp.remote_remaining
+                    target_slot["remote_synced_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                if resp.remote_limit is not None and resp.remote_limit > 0:
+                    target_slot["monthly_limit"] = resp.remote_limit
+                target_slot["last_status"] = "ok"
+                target_slot["last_error"] = ""
+                target_slot["last_latency_ms"] = resp.latency_ms
+                _persist_pool_slots(
+                    all_slots, "ok", resp.latency_ms, "", db_path=self.db_path, updated_slot=target_slot, usage_delta=0
+                )
+            else:
+                if resp.status == "AUTH_ERROR":
+                    target_slot["status"] = "invalid_key"
+                target_slot["last_status"] = "error"
+                target_slot["last_error"] = resp.error or resp.status
+                target_slot["last_latency_ms"] = resp.latency_ms
+                _persist_pool_slots(
+                    all_slots, "error", resp.latency_ms, target_slot["last_error"],
+                    db_path=self.db_path, updated_slot=target_slot, usage_delta=0,
+                )
+            rem_txt = f" · {resp.remote_remaining} remaining" if resp.remote_remaining is not None else ""
+            return {
+                "ok": ok,
+                "status": resp.status,
+                "http_code": int(resp.http_code or 0),
+                "latency_ms": int(resp.latency_ms or 0),
+                "message": (
+                    f"{target_slot['provider'].upper()} verified (0 credits{rem_txt})"
+                    if ok
+                    else (resp.error or f"Verification failed ({resp.status})")
+                ),
+                "sample_username": None,
+                "provider": target_slot["provider"],
+                "zero_credit": True,
+                "remote_remaining": resp.remote_remaining,
+            }
+
+        status, data, meta = self.fetch_user_info(
+            probe_username or "instagram",
+            preferred_key_id=target_slot["id"],
+            bypass_cache=True,
+        )
         ok = status == "SUCCESS" and bool(data)
         user = ((data or {}).get("data") or {}).get("user") if ok else None
         uname = user.get("username") if isinstance(user, dict) else None
         msg = (
-            f"Connected (@{uname})"
+            f"Connected via {target_slot['provider'].upper()} (@{uname})"
             if ok
             else (meta.get("error") or f"Connection check failed ({status})")
         )
@@ -1114,6 +1093,9 @@ class RelayGatewayClient:
             "latency_ms": int(meta.get("latency_ms") or 0),
             "message": msg,
             "sample_username": uname,
+            "provider": target_slot["provider"],
+            "zero_credit": False,
+            "remote_remaining": meta.get("remote_remaining"),
         }
 
 

@@ -64,4 +64,21 @@ fn test_db_init_and_target_lifecycle() {
     let fetched_media = db.get_media("post_abc123").expect("get media failed").unwrap();
     assert_eq!(fetched_media.is_vanished, true);
     assert!(fetched_media.vanished_at.is_some());
+
+    // Activity heatmap should aggregate both media and change log with timezone shift
+    let heatmap = db
+        .get_target_activity_heatmap("12345678", "90d", "all", 240)
+        .expect("activity heatmap failed");
+    assert_eq!(heatmap.summary.by_category.posts, 1);
+    assert_eq!(heatmap.summary.by_category.changes, 1);
+    assert_eq!(heatmap.summary.total_events, 2);
+    assert!(heatmap.max_cell >= 1);
+    assert_eq!(heatmap.daily_calendar.len(), 90);
+
+    let posts_only = db
+        .get_target_activity_heatmap("12345678", "90d", "posts", 240)
+        .expect("posts-only heatmap failed");
+    assert_eq!(posts_only.summary.total_events, 1);
+    assert_eq!(posts_only.summary.by_category.changes, 1);
 }
+

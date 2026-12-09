@@ -1,3 +1,7 @@
+pub mod activity;
+pub use activity::{
+    ActivityCategoryCounts, ActivityDayCell, ActivityHeatmapResponse, ActivityHeatmapSummary,
+};
 mod comments;
 mod media;
 mod notifications;
@@ -271,6 +275,13 @@ impl Database {
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS relay_cache (
+                cache_key TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                expires_at INTEGER NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_change_logs_target ON change_logs(target_id, timestamp DESC);
             CREATE INDEX IF NOT EXISTS idx_archived_media_target ON archived_media(target_id, posted_at DESC);
             CREATE INDEX IF NOT EXISTS idx_archived_media_type ON archived_media(target_id, media_type);
@@ -285,7 +296,8 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_target_reposts_shortcode ON target_reposts(original_shortcode);
             CREATE INDEX IF NOT EXISTS idx_target_reposts_cache_lru ON target_reposts(last_accessed_at ASC);
             CREATE INDEX IF NOT EXISTS idx_comment_media_lru ON comment_media_assets(last_accessed_at ASC);
-            CREATE INDEX IF NOT EXISTS idx_comment_trackers_user ON comment_trackers(tracked_username);",
+            CREATE INDEX IF NOT EXISTS idx_comment_trackers_user ON comment_trackers(tracked_username);
+            CREATE INDEX IF NOT EXISTS idx_relay_cache_expires ON relay_cache(expires_at ASC);",
         )?;
         let _ = conn.execute("ALTER TABLE targets ADD COLUMN avatar_hash TEXT", []);
         let _ = conn.execute("ALTER TABLE targets ADD COLUMN profile_hash TEXT", []);

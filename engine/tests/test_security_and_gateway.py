@@ -111,5 +111,362 @@ class SecurityAndGatewayTests(unittest.TestCase):
         self.assertTrue(client.has_session)
 
 
+class MultiProviderGatewayTests(unittest.TestCase):
+    def _make_temp_db(self, slots, mode="priority"):
+        import json
+        import sqlite3
+        import tempfile
+
+        tf = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        tf.close()
+        conn = sqlite3.connect(tf.name)
+        conn.execute("CREATE TABLE system_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute(
+            "CREATE TABLE relay_cache (cache_key TEXT PRIMARY KEY, provider TEXT NOT NULL, payload_json TEXT NOT NULL, expires_at INTEGER NOT NULL)"
+        )
+        conn.execute("INSERT INTO system_settings VALUES ('relay_api_mode', ?)", (mode,))
+        conn.execute("INSERT INTO system_settings VALUES ('relay_api_keys_json', ?)", (json.dumps(slots),))
+        conn.commit()
+        conn.close()
+        self.addCleanup(lambda: os.path.exists(tf.name) and os.unlink(tf.name))
+        return tf.name
+
+    def test_provider_prefix_detection_and_media_allowlist(self):
+        from engine.gateway_providers import detect_provider_from_key, normalize_provider
+        from engine.gateway_providers.base import is_allowed_media_url as gw_allowed_media
+
+        self.assertEqual(detect_provider_from_key("ash_live_abc123"), "apish")
+        self.assertEqual(detect_provider_from_key("ext_987654321"), "extracto")
+        self.assertEqual(detect_provider_from_key("apify_api_xyz123"), "apify")
+        self.assertIsNone(detect_provider_from_key("random_key_123"))
+        self.assertEqual(normalize_provider("api.sh"), "apish")
+        self.assertEqual(normalize_provider("Extracto.Cloud"), "extracto")
+
+        self.assertTrue(gw_allowed_media("https://media.giphy.com/media/abc/giphy.gif"))
+        self.assertTrue(gw_allowed_media("https://scontent.cdninstagram.com/v/p.jpg"))
+        self.assertFalse(gw_allowed_media("http://media.giphy.com/media/abc/giphy.gif"))
+        self.assertFalse(gw_allowed_media("https://evil.example/gif.gif"))
+
+    def test_host_pinning_refuses_mismatched_host(self):
+        from engine.gateway_providers.base import host_pinned_http_request
+
+        code, body, hdrs, _lat, err = host_pinned_http_request(
+            "GET",
+            "https://attacker.example/v1/account",
+            auth_headers={"x-api-key": "ash_live_secret"},
+            expected_host="api.api.sh",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(body, "")
+        self.assertIn("Host pin mismatch", err or "")
+
+    def test_apish_adapter_user_posts_sync_and_5xx_zero_credit(self):
+        import json
+        from engine.gateway_providers.apish import ApiShAdapter
+
+        adapter = ApiShAdapter()
+        slot = {"id": "k1", "api_key": "ash_live_test", "provider": "apish", "plan": "free"}
+
+        with mock.patch("engine.gateway_providers.apish.host_pinned_http_request") as m_req:
+            # 0-credit /v1/account
+            m_req.return_value = (
+                200,
+                json.dumps({"credits": {"remaining": 842, "used": 158, "limit": 1000}}),
+                {},
+                45,
+                None,
+            )
+            sync_res = adapter.sync_quota(slot)
+            self.assertEqual(sync_res.status, "SUCCESS")
+            self.assertTrue(sync_res.zero_credit)
+            self.assertEqual(sync_res.credits_used, 0)
+            self.assertEqual(sync_res.remote_remaining, 842)
+            self.assertEqual(sync_res.remote_limit, 1000)
+
+            # User info with credit headers
+            m_req.return_value = (
+                200,
+                json.dumps({
+                    "user": {
+                        "id": "42",
+                        "username": "nasa",
+                        "full_name": "NASA",
+                        "biography": "Space",
+                        "follower_count": 9000,
+                        "following_count": 10,
+                        "media_count": 500,
+                        "profile_pic_url_hd": "https://scontent.cdninstagram.com/nasa.jpg",
+                    }
+                }),
+                {"x-credits-used": "1", "x-credits-remaining": "841"},
+                70,
+                None,
+            )
+            u_res = adapter.fetch_user_info(slot, "nasa")
+            self.assertEqual(u_res.status, "SUCCESS")
+            self.assertEqual(u_res.credits_used, 1)
+            self.assertEqual(u_res.remote_remaining, 841)
+            self.assertEqual(u_res.data["data"]["user"]["edge_followed_by"]["count"], 9000)
+
+            # Posts with carousel slides + untrusted URL filtered
+            m_req.return_value = (
+                200,
+                json.dumps({
+                    "items": [{
+                        "shortcode": "ABC123",
+                        "display_url": "https://scontent.cdninstagram.com/cover.jpg",
+                        "caption": "Hello",
+                        "like_count": 120,
+                        "taken_at": 1700000000,
+                        "children": [
+                            {"display_url": "https://scontent.cdninstagram.com/s1.jpg"},
+                            {"display_url": "https://evil.example/bad.jpg"},
+                        ],
+                    }],
+                    "next_cursor": "cur_2",
+                    "has_more": True,
+                }),
+                {"x-credits-used": "1", "x-credits-remaining": "840"},
+                80,
+                None,
+            )
+            p_res = adapter.fetch_posts(slot, "nasa")
+            self.assertEqual(p_res.status, "PARTIAL")
+            self.assertTrue(p_res.has_next_page)
+            self.assertEqual(p_res.next_cursor, "cur_2")
+            self.assertEqual(len(p_res.data[0]["node"]["slides"]), 1)
+
+            # 5xx charges 0 credits
+            m_req.return_value = (503, json.dumps({"error": "upstream down"}), {}, 50, None)
+            err_res = adapter.fetch_user_info(slot, "nasa")
+            self.assertEqual(err_res.status, "API_ERROR")
+            self.assertEqual(err_res.credits_used, 0)
+
+    def test_extracto_adapter_async_stories_gif_comments_and_limits(self):
+        import json
+        from engine.gateway_providers.extracto import ExtractoAdapter
+
+        adapter = ExtractoAdapter()
+        slot = {"id": "k_ext", "api_key": "ext_test123", "provider": "extracto", "plan": "free"}
+
+        with mock.patch("engine.gateway_providers.extracto.host_pinned_http_request") as m_req, \
+             mock.patch("engine.gateway_providers.extracto.time.sleep", return_value=None):
+            # 0-credit /limits
+            m_req.return_value = (
+                200,
+                json.dumps({"data": {"credits": {"remaining": 2400, "used": 100, "limit": 2500}}}),
+                {},
+                30,
+                None,
+            )
+            lim = adapter.sync_quota(slot)
+            self.assertEqual(lim.status, "SUCCESS")
+            self.assertEqual(lim.remote_remaining, 2400)
+            self.assertTrue(lim.zero_credit)
+
+            # Queue -> Poll -> Results for active 24h stories
+            m_req.side_effect = [
+                (200, json.dumps({"run": {"id": "run_1", "status": "queued"}}), {}, 40, None),
+                (200, json.dumps({"run": {"id": "run_1", "status": "completed"}}), {}, 35, None),
+                (
+                    200,
+                    json.dumps({
+                        "meta": {"credits_used": 2, "credits_remaining": 2398},
+                        "results": [{
+                            "id": "st_99",
+                            "videoUrl": "https://video.xx.fbcdn.net/story.mp4",
+                            "imageUrl": "https://scontent.cdninstagram.com/story.jpg",
+                            "takenAt": "2026-03-10T12:00:00Z",
+                        }],
+                    }),
+                    {},
+                    45,
+                    None,
+                ),
+            ]
+            st_res = adapter.fetch_stories(slot, "nasa")
+            self.assertEqual(st_res.status, "SUCCESS")
+            self.assertEqual(st_res.credits_used, 2)
+            self.assertEqual(st_res.remote_remaining, 2398)
+            self.assertEqual(len(st_res.data), 1)
+            self.assertEqual(st_res.data[0]["media_type"], "video")
+
+            # Direct results GIF comment normalization
+            m_req.side_effect = None
+            m_req.return_value = (
+                200,
+                json.dumps({
+                    "results": [{
+                        "id": "c_1",
+                        "ownerUsername": "alice",
+                        "text": "nice!",
+                        "gifUrl": "https://media.giphy.com/media/123/giphy.gif",
+                        "gifId": "123",
+                        "likesCount": 4,
+                    }]
+                }),
+                {},
+                50,
+                None,
+            )
+            c_res = adapter.fetch_comments(slot, "ABC123")
+            self.assertEqual(c_res.status, "SUCCESS")
+            self.assertEqual(c_res.data[0]["media_type"], "gif")
+            self.assertEqual(c_res.data[0]["media_key"], "gif_123")
+
+    def test_hasdata_adapter_credits_gif_and_carousel_slides(self):
+        import json
+        from engine.gateway_providers.hasdata import HasDataAdapter
+
+        adapter = HasDataAdapter()
+        slot = {"id": "k_hd", "api_key": "hd_secret", "provider": "hasdata", "plan": "free"}
+
+        with mock.patch("engine.gateway_providers.hasdata.host_pinned_http_request") as m_req:
+            m_req.return_value = (
+                200,
+                json.dumps({
+                    "post": {
+                        "childPosts": [
+                            {"displayUrl": "https://scontent.cdninstagram.com/slide1.jpg"},
+                            {"videoUrl": "https://video.xx.fbcdn.net/slide2.mp4"},
+                        ]
+                    },
+                    "comments": [{
+                        "id": "hc_1",
+                        "ownerUsername": "bob",
+                        "text": "",
+                        "giphyUrl": "https://i.giphy.com/media/xyz/200.gif",
+                        "likesCount": 7,
+                    }],
+                    "nextPageToken": "tok_next",
+                }),
+                {},
+                90,
+                None,
+            )
+            res = adapter.fetch_comments(slot, "POST99")
+            self.assertEqual(res.status, "PARTIAL")
+            self.assertEqual(res.credits_used, 10)
+            self.assertEqual(res.next_cursor, "tok_next")
+            self.assertEqual(res.data[0]["media_type"], "gif")
+            self.assertEqual(len(res.extra.get("post_slides") or []), 2)
+
+            # Error charges 0 credits
+            m_req.return_value = (500, json.dumps({"error": "fail"}), {}, 40, None)
+            err = adapter.fetch_user_info(slot, "nasa")
+            self.assertEqual(err.credits_used, 0)
+
+    def test_apify_adapter_limits_hidden_likes_and_partial_comments(self):
+        import json
+        from engine.gateway_providers.apify import ApifyAdapter
+
+        adapter = ApifyAdapter()
+        slot = {"id": "k_ap", "api_key": "apify_api_secret", "provider": "apify", "plan": "free"}
+
+        with mock.patch("engine.gateway_providers.apify.host_pinned_http_request") as m_req:
+            m_req.return_value = (
+                200,
+                json.dumps({"data": {"limits": {"maxMonthlyUsageUsd": 5.0}, "current": {"monthlyUsageUsd": 1.25}}}),
+                {},
+                60,
+                None,
+            )
+            lim = adapter.sync_quota(slot)
+            self.assertEqual(lim.status, "SUCCESS")
+            self.assertEqual(lim.remote_limit, 500)
+            self.assertEqual(lim.remote_used, 125)
+            self.assertEqual(lim.remote_remaining, 375)
+
+            # -1 hidden likes clamped to 0
+            m_req.return_value = (
+                200,
+                json.dumps([{
+                    "shortCode": "TAG1",
+                    "displayUrl": "https://scontent.cdninstagram.com/tag1.jpg",
+                    "likesCount": -1,
+                    "commentsCount": 2,
+                    "timestamp": "2026-03-01T00:00:00Z",
+                }]),
+                {},
+                120,
+                None,
+            )
+            t_res = adapter.fetch_tagged_posts(slot, "nasa")
+            self.assertEqual(t_res.status, "SUCCESS")
+            self.assertEqual(t_res.data[0]["node"]["edge_media_preview_like"]["count"], 0)
+
+            # 15 comments returned when limit=50 marks PARTIAL
+            m_req.return_value = (
+                200,
+                json.dumps([{"id": f"cm_{i}", "ownerUsername": "u", "text": "hi"} for i in range(15)]),
+                {},
+                110,
+                None,
+            )
+            c_res = adapter.fetch_comments(slot, "TAG1", limit=50)
+            self.assertEqual(c_res.status, "PARTIAL")
+            self.assertTrue(c_res.has_next_page)
+
+    def test_smart_router_capability_order_priority_failover_and_cache(self):
+        import json
+        from engine.relay_gateway import RelayGatewayClient, _select_candidate_keys, load_gateway_config
+
+        db_path = self._make_temp_db([
+            {"id": "k_scr", "label": "Scraper", "api_key": "scr_1111", "provider": "scraperapi", "plan": "free"},
+            {"id": "k_ext", "label": "Extracto", "api_key": "ext_2222", "provider": "extracto", "plan": "free"},
+            {"id": "k_ash", "label": "ApiSH", "api_key": "ash_live_3333", "provider": "apish", "plan": "free"},
+        ])
+        cfg = load_gateway_config(db_path)
+
+        # Profiles should prefer apish before scraperapi and extracto
+        prof_cands = [k["id"] for k in _select_candidate_keys(cfg, capability="profiles")]
+        self.assertEqual(prof_cands[0], "k_ash")
+
+        # Stories should prefer extracto before scraperapi (apish excluded because it lacks active stories)
+        story_cands = [k["id"] for k in _select_candidate_keys(cfg, capability="stories")]
+        self.assertEqual(story_cands, ["k_ext", "k_scr"])
+
+        # Manual priority override should push scraperapi ahead of apish
+        cfg["keys"][0]["priority"] = 50
+        prof_override = [k["id"] for k in _select_candidate_keys(cfg, capability="profiles")]
+        self.assertEqual(prof_override[0], "k_scr")
+
+        # Cross-provider failover: apish returns 402 -> automatically falls back to scraperapi, then caches result
+        client = RelayGatewayClient(db_path=db_path)
+        with mock.patch("engine.gateway_providers.apish.host_pinned_http_request") as m_ash, \
+             mock.patch("engine.gateway_providers.scraperapi.host_pinned_http_request") as m_scr, \
+             mock.patch("engine.relay_gateway._pace", return_value=None):
+            m_ash.return_value = (402, json.dumps({"error": "Payment required / quota exceeded"}), {}, 30, None)
+            m_scr.return_value = (
+                200,
+                json.dumps({
+                    "data": {
+                        "id": "77",
+                        "username": "nasa",
+                        "full_name": "NASA",
+                        "follower_count": 500,
+                        "following_count": 5,
+                        "media_count": 20,
+                        "profile_pic_url": "https://scontent.cdninstagram.com/nasa.jpg",
+                    }
+                }),
+                {},
+                55,
+                None,
+            )
+            st, data, meta = client.fetch_user_info("nasa")
+            self.assertEqual(st, "SUCCESS")
+            self.assertEqual(meta["provider"], "scraperapi")
+            self.assertEqual(data["data"]["user"]["username"], "nasa")
+
+            # Second call hits SQLite relay_cache without invoking HTTP again
+            m_scr.reset_mock()
+            st2, data2, meta2 = client.fetch_user_info("nasa")
+            self.assertEqual(st2, "SUCCESS")
+            self.assertTrue(meta2.get("cached"))
+            self.assertEqual(m_scr.call_count, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
+

@@ -90,11 +90,12 @@ pub enum ProfileTab {
     Comments = 4,
     Reposts = 5,
     Timeline = 6,
-    Policies = 7,
+    Activity = 7,
+    Policies = 8,
 }
 
 impl ProfileTab {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Overview,
         Self::Media,
         Self::Avatars,
@@ -102,6 +103,7 @@ impl ProfileTab {
         Self::Comments,
         Self::Reposts,
         Self::Timeline,
+        Self::Activity,
         Self::Policies,
     ];
 
@@ -114,6 +116,7 @@ impl ProfileTab {
             Self::Comments => tr(lang, Key::TabComments),
             Self::Reposts => tr(lang, Key::TabReposts),
             Self::Timeline => tr(lang, Key::TabTimeline),
+            Self::Activity => tr(lang, Key::TabActivity),
             Self::Policies => tr(lang, Key::TabPolicies),
         }
     }
@@ -346,6 +349,7 @@ pub enum BgResult {
     Trackers(Vec<CommentTracker>),
     Gateway(GatewaySnapshot),
     GatewayTested(GatewayTestResult, GatewaySnapshot),
+    GatewayQuotasSynced(GatewayQuotaSyncResponse),
     Shield(NetworkShieldStatus),
     ShieldProbed(RouteProbeResult, NetworkShieldStatus),
     Storage(StorageOverview),
@@ -364,6 +368,11 @@ pub enum BgResult {
         logs: Vec<ChangeLog>,
         pool: TargetPoolConfig,
         batch_comments: BatchArchiveStatus,
+        activity_heatmap: Option<ActivityHeatmapData>,
+    },
+    ActivityHeatmapLoaded {
+        target_id: String,
+        heatmap: ActivityHeatmapData,
     },
     CommentsLoaded(String, Vec<PostComment>),
     MediaPreviewReady {
@@ -505,6 +514,10 @@ pub struct App {
     pub detail_logs_sel: usize,
     pub detail_pool: TargetPoolConfig,
     pub detail_policy_sel: usize,
+    pub detail_activity: Option<ActivityHeatmapData>,
+    pub detail_activity_range_idx: usize,
+    pub detail_activity_cat_idx: usize,
+    pub detail_activity_calendar: bool,
 
     pub modal: Option<Modal>,
     pub toast: Option<Toast>,
@@ -607,6 +620,10 @@ impl App {
             detail_logs_sel: 0,
             detail_pool: TargetPoolConfig::default(),
             detail_policy_sel: 0,
+            detail_activity: None,
+            detail_activity_range_idx: 1,
+            detail_activity_cat_idx: 0,
+            detail_activity_calendar: false,
             modal: None,
             toast: None,
             needs_full_clear: false,
@@ -667,7 +684,11 @@ impl App {
             self.detail_comments_post_filter = None;
             self.detail_reposts_sel = 0;
             self.detail_logs_sel = 0;
+            self.detail_activity = None;
         }
+        let act_range = ["30d", "90d", "1y", "all"][self.detail_activity_range_idx.min(3)].to_string();
+        let act_cat = ["all", "posts", "stories", "reposts", "changes"][self.detail_activity_cat_idx.min(4)].to_string();
+        let tz_offset = chrono::Local::now().offset().local_minus_utc() / 60;
         self.detail_target = Some(target.clone());
         self.screen = Screen::ProfileDetail;
         let api = self.api.clone();
@@ -689,6 +710,10 @@ impl App {
                 .comment_archive_status(&fresh.id)
                 .await
                 .unwrap_or_default();
+            let activity_heatmap = api
+                .get_target_activity_heatmap(&fresh.id, &act_range, &act_cat, tz_offset)
+                .await
+                .ok();
             let _ = tx
                 .send(BgResult::ProfileDetailLoaded {
                     target: fresh,
@@ -701,8 +726,34 @@ impl App {
                     logs,
                     pool,
                     batch_comments,
+                    activity_heatmap,
                 })
                 .await;
+        });
+    }
+
+    pub(in crate::tui::app) fn refresh_detail_activity(&self) {
+        let Some(ref target) = self.detail_target else {
+            return;
+        };
+        let tid = target.id.clone();
+        let act_range = ["30d", "90d", "1y", "all"][self.detail_activity_range_idx.min(3)].to_string();
+        let act_cat = ["all", "posts", "stories", "reposts", "changes"][self.detail_activity_cat_idx.min(4)].to_string();
+        let tz_offset = chrono::Local::now().offset().local_minus_utc() / 60;
+        let api = self.api.clone();
+        let tx = self.bg_tx.clone();
+        tokio::spawn(async move {
+            if let Ok(heatmap) = api
+                .get_target_activity_heatmap(&tid, &act_range, &act_cat, tz_offset)
+                .await
+            {
+                let _ = tx
+                    .send(BgResult::ActivityHeatmapLoaded {
+                        target_id: tid,
+                        heatmap,
+                    })
+                    .await;
+            }
         });
     }
 

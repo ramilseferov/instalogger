@@ -6,6 +6,7 @@ import {
   RelayGatewayKeySlot,
   RelayGatewayMode,
   RelayGatewayPlan,
+  RelayGatewayProviderId,
   RelayGatewayTestResult,
 } from '../../types';
 import { Card } from '../common/Card';
@@ -32,26 +33,410 @@ import {
 } from 'lucide-react';
 
 const PLANS: { id: RelayGatewayPlan; label: string; short: string }[] = [
-  { id: 'free', label: 'Free (1K)', short: '1K' },
+  { id: 'free', label: 'Free', short: 'Free' },
   { id: 'pro', label: 'Pro (50K)', short: '50K' },
   { id: 'ultra', label: 'Ultra (250K)', short: '250K' },
   { id: 'mega', label: 'Mega (1M)', short: '1M' },
 ];
 
+const PROVIDERS: { id: RelayGatewayProviderId; label: string; hint: string; zeroCredit: boolean }[] = [
+  { id: 'apish', label: 'API.SH', hint: '1K free · Profiles/Posts/Highlights', zeroCredit: true },
+  { id: 'extracto', label: 'Extracto', hint: '2.5K free · Active 24h Stories', zeroCredit: true },
+  { id: 'hasdata', label: 'HasData', hint: '1K free · Comments + GIFs', zeroCredit: false },
+  { id: 'apify', label: 'Apify', hint: '$5 free · Tagged/Posts/Profiles', zeroCredit: true },
+  { id: 'scraperapi', label: 'ScraperAPI', hint: 'All 11 endpoints + Audience', zeroCredit: false },
+  { id: 'custom', label: 'Custom', hint: 'Custom HTTPS Relay', zeroCredit: false },
+];
+
+const PROVIDER_LABELS: Record<string, string> = {
+  apish: 'API.SH',
+  extracto: 'Extracto',
+  hasdata: 'HasData',
+  apify: 'Apify',
+  scraperapi: 'ScraperAPI',
+  custom: 'Custom',
+};
+
+const ZERO_CREDIT_PROVIDERS = new Set(['apish', 'extracto', 'apify']);
+
+function detectProviderFromKey(rawKey: string): RelayGatewayProviderId | null {
+  const k = rawKey.trim();
+  if (k.startsWith('ash_live_') || k.startsWith('ash_')) return 'apish';
+  if (k.startsWith('ext_')) return 'extracto';
+  if (k.startsWith('apify_api_')) return 'apify';
+  return null;
+}
+
+function formatCredits(value: number, unit?: string): string {
+  if (unit === 'usd_cents') {
+    return `$${(value / 100).toFixed(2)}`;
+  }
+  return value.toLocaleString();
+}
+
+interface GatewayCopy {
+  sectionTitle: string;
+  headerTitle: string;
+  headerSub: string;
+  notConfigured: string;
+  off: string;
+  allExhausted: string;
+  activeRatio: (a: number, t: number) => string;
+  combinedBudget: string;
+  exhaustedBanner: (n: number) => string;
+  poolTitle: (n: number, max: number) => string;
+  syncBalances: string;
+  syncing: string;
+  syncOk: (n: number) => string;
+  syncFail: string;
+  addKey: string;
+  providerLabel: string;
+  labelPlaceholder: string;
+  keyPlaceholder: string;
+  customUrlPlaceholder: string;
+  priorityPlaceholder: string;
+  addConfirm: string;
+  keyAdded: string;
+  keyRemoved: string;
+  keyPaused: string;
+  keyResumed: string;
+  keyReset: string;
+  updateFailed: string;
+  testFailed: string;
+  testing: string;
+  test: string;
+  pause: string;
+  resume: string;
+  reset: string;
+  remove: string;
+  leftShort: string;
+  coverageTitle: string;
+  caps: Record<string, string>;
+  statusActive: string;
+  statusQuota: string;
+  statusInvalid: string;
+  statusPaused: string;
+  routingMode: string;
+  modeLabels: Record<RelayGatewayMode, string>;
+  modeDesc: Record<RelayGatewayMode, string>;
+  advanced: string;
+  features: Record<keyof RelayGatewayFeatures, string>;
+  endpointTitle: string;
+  applyUrl: string;
+  urlSaved: string;
+  resetAll: string;
+  resetAllOk: string;
+}
+
+const GATEWAY_COPY: Record<'az' | 'en' | 'tr' | 'ru', GatewayCopy> = {
+  az: {
+    sectionTitle: 'Çox-Provayderli Bulud API Hovuzu',
+    headerTitle: 'Bulud API Bağlantısı',
+    headerSub: 'API.SH, Extracto, HasData, Apify və ScraperAPI — avtomatik yönləndirmə və keçid',
+    notConfigured: 'Qurulmayıb',
+    off: 'Deaktiv',
+    allExhausted: 'Bütün açarlar dolub',
+    activeRatio: (a, t) => `${a}/${t} Aktiv`,
+    combinedBudget: 'Ümumi aylıq hovuz balansı',
+    exhaustedBanner: (n) => `${n} açar limiti dolduğu üçün avtomatik deaktiv edilib.`,
+    poolTitle: (n, max) => `API Açarları (${n}/${max})`,
+    syncBalances: 'Balansları sinxron et (0 cr)',
+    syncing: 'Sinxron…',
+    syncOk: (n) => `${n} açarın canlı balansı yeniləndi (0 kredit)`,
+    syncFail: 'Balans sinxronizasiyası alınmadı',
+    addKey: 'Açar əlavə et',
+    providerLabel: 'API Provayderi',
+    labelPlaceholder: 'Etiket (məs. API.SH #1)',
+    keyPlaceholder: 'API açarını yapışdırın (avtomatik tanınır)…',
+    customUrlPlaceholder: 'https://custom-relay.example.com/v1',
+    priorityPlaceholder: 'Prioritet (0–100)',
+    addConfirm: 'Hovuza əlavə et',
+    keyAdded: 'Yeni API açarı hovuza əlavə edildi',
+    keyRemoved: 'Açar silindi',
+    keyPaused: 'Açar dayandırıldı',
+    keyResumed: 'Açar aktivləşdirildi',
+    keyReset: 'Açar sayğacı sıfırlandı',
+    updateFailed: 'Yeniləmə alınmadı',
+    testFailed: 'Bağlantı testi alınmadı',
+    testing: 'Yoxlanır…',
+    test: 'Yoxla',
+    pause: 'Dayandır',
+    resume: 'Aktiv et',
+    reset: 'Sıfırla',
+    remove: 'Sil',
+    leftShort: 'qalıq',
+    coverageTitle: 'Funksional Əhatə',
+    caps: {
+      profiles: 'Profillər',
+      posts: 'Postlar',
+      reels: 'Reels',
+      stories: 'Hekayələr',
+      highlights: 'Highlights',
+      comments: 'Rəylər',
+      tagged_posts: 'İşarələnən',
+      audience: 'Auditoriya',
+    },
+    statusActive: 'Aktiv',
+    statusQuota: 'Limit doldu · Deaktiv',
+    statusInvalid: 'Yanlış açar · Deaktiv',
+    statusPaused: 'Dayandırılıb',
+    routingMode: 'İşləmə Rejimi',
+    modeLabels: { off: 'Bağlı', fallback: 'Ehtiyat', priority: 'Öncəlikli' },
+    modeDesc: {
+      off: 'Yalnız birbaşa sorğular işləyir. Bulud API çağırılmır.',
+      fallback: 'Sessiyasız hekayə, highlight və rəylərdə avtomatik qoşulur; bir açar dolduqda digərinə keçir.',
+      priority: 'Hər əməliyyatı ən uyğun provayder üzərindən Bulud API hovuzu ilə icra edir.',
+    },
+    advanced: 'Əlavə Tənzimləmələr',
+    features: {
+      stories: 'Hekayələr və Highlight',
+      comments: 'Rəylər və İzləyicilər',
+      profiles: 'Profillər və Metadata',
+      posts: 'Postlar və Reels',
+      audience: 'İzləyicilər / İzlənilənlər',
+    },
+    endpointTitle: 'Standart Relay Ünvanı (HTTPS)',
+    applyUrl: 'Tətbiq et',
+    urlSaved: 'API ünvanı yeniləndi',
+    resetAll: 'Bütün Sayğacları Sıfırla',
+    resetAllOk: 'Bütün sayğaclar sıfırlandı',
+  },
+  en: {
+    sectionTitle: 'Multi-Provider Cloud API Pool',
+    headerTitle: 'Cloud API Gateway',
+    headerSub: 'API.SH, Extracto, HasData, Apify & ScraperAPI — smart routing and failover',
+    notConfigured: 'Not configured',
+    off: 'Off',
+    allExhausted: 'All keys exhausted',
+    activeRatio: (a, t) => `${a}/${t} Active`,
+    combinedBudget: 'Combined monthly budget',
+    exhaustedBanner: (n) => `${n} key(s) auto-deactivated due to monthly quota limit.`,
+    poolTitle: (n, max) => `API Keys Pool (${n}/${max})`,
+    syncBalances: 'Sync Balances (0 cr)',
+    syncing: 'Syncing…',
+    syncOk: (n) => `Synced live balance for ${n} key(s) (0 credits)`,
+    syncFail: 'Could not sync provider balances',
+    addKey: 'Add Key',
+    providerLabel: 'API Provider',
+    labelPlaceholder: 'Label (e.g. API.SH #1)',
+    keyPlaceholder: 'Paste your API key (auto-detects provider)…',
+    customUrlPlaceholder: 'https://custom-relay.example.com/v1',
+    priorityPlaceholder: 'Priority (0–100)',
+    addConfirm: 'Add to Pool',
+    keyAdded: 'API key added to pool',
+    keyRemoved: 'Key removed',
+    keyPaused: 'Key paused',
+    keyResumed: 'Key resumed',
+    keyReset: 'Key counter reset',
+    updateFailed: 'Update failed',
+    testFailed: 'Connection test failed',
+    testing: 'Testing…',
+    test: 'Test',
+    pause: 'Pause',
+    resume: 'Resume',
+    reset: 'Reset',
+    remove: 'Remove',
+    leftShort: 'left',
+    coverageTitle: 'Capability Coverage',
+    caps: {
+      profiles: 'Profiles',
+      posts: 'Posts',
+      reels: 'Reels',
+      stories: 'Stories',
+      highlights: 'Highlights',
+      comments: 'Comments',
+      tagged_posts: 'Tagged',
+      audience: 'Audience',
+    },
+    statusActive: 'Active',
+    statusQuota: 'Quota full · Deactivated',
+    statusInvalid: 'Invalid · Deactivated',
+    statusPaused: 'Paused',
+    routingMode: 'Routing Mode',
+    modeLabels: { off: 'Off', fallback: 'Fallback', priority: 'Priority' },
+    modeDesc: {
+      off: 'Direct requests only. Cloud API Gateway will not be called.',
+      fallback: 'Auto-handles sessionless stories, highlights & comments; seamlessly rotates keys and providers.',
+      priority: 'Routes each operation through the best-matched active provider in your key pool.',
+    },
+    advanced: 'Advanced Controls',
+    features: {
+      stories: 'Stories & Highlights',
+      comments: 'Comments & Trackers',
+      profiles: 'Profiles & Metadata',
+      posts: 'Posts & Reels',
+      audience: 'Followers & Following',
+    },
+    endpointTitle: 'Default Relay Endpoint (HTTPS)',
+    applyUrl: 'Apply URL',
+    urlSaved: 'Endpoint URL updated',
+    resetAll: 'Reset All Counters',
+    resetAllOk: 'All monthly counters reset',
+  },
+  tr: {
+    sectionTitle: 'Çok Sağlayıcılı Bulut API Havuzu',
+    headerTitle: 'Bulut API Ağ Geçidi',
+    headerSub: 'API.SH, Extracto, HasData, Apify ve ScraperAPI — akıllı yönlendirme ve yedekleme',
+    notConfigured: 'Yapılandırılmadı',
+    off: 'Kapalı',
+    allExhausted: 'Tüm anahtarlar doldu',
+    activeRatio: (a, t) => `${a}/${t} Aktif`,
+    combinedBudget: 'Toplam aylık havuz kotası',
+    exhaustedBanner: (n) => `${n} anahtar aylık limit nedeniyle otomatik devre dışı bırakıldı.`,
+    poolTitle: (n, max) => `API Anahtarları (${n}/${max})`,
+    syncBalances: 'Bakiyeleri Eşitle (0 kr)',
+    syncing: 'Eşitleniyor…',
+    syncOk: (n) => `${n} anahtarın canlı bakiyesi güncellendi (0 kredi)`,
+    syncFail: 'Sağlayıcı bakiyeleri eşitlenemedi',
+    addKey: 'Anahtar Ekle',
+    providerLabel: 'API Sağlayıcı',
+    labelPlaceholder: 'Etiket (örn. API.SH #1)',
+    keyPlaceholder: 'API anahtarını yapıştırın (otomatik algılanır)…',
+    customUrlPlaceholder: 'https://custom-relay.example.com/v1',
+    priorityPlaceholder: 'Öncelik (0–100)',
+    addConfirm: 'Havuza Ekle',
+    keyAdded: 'API anahtarı havuza eklendi',
+    keyRemoved: 'Anahtar silindi',
+    keyPaused: 'Anahtar duraklatıldı',
+    keyResumed: 'Anahtar etkinleştirildi',
+    keyReset: 'Anahtar sayacı sıfırlandı',
+    updateFailed: 'Güncelleme başarısız',
+    testFailed: 'Bağlantı testi başarısız',
+    testing: 'Test ediliyor…',
+    test: 'Test Et',
+    pause: 'Duraklat',
+    resume: 'Devam Et',
+    reset: 'Sıfırla',
+    remove: 'Sil',
+    leftShort: 'kaldı',
+    coverageTitle: 'Kapsam Durumu',
+    caps: {
+      profiles: 'Profiller',
+      posts: 'Gönderiler',
+      reels: 'Reels',
+      stories: 'Hikayeler',
+      highlights: 'Öne Çıkanlar',
+      comments: 'Yorumlar',
+      tagged_posts: 'Etiketlenen',
+      audience: 'Kitle',
+    },
+    statusActive: 'Aktif',
+    statusQuota: 'Kota doldu · Devre dışı',
+    statusInvalid: 'Geçersiz · Devre dışı',
+    statusPaused: 'Duraklatıldı',
+    routingMode: 'Çalışma Modu',
+    modeLabels: { off: 'Kapalı', fallback: 'Yedek', priority: 'Öncelikli' },
+    modeDesc: {
+      off: 'Yalnızca doğrudan istekler kullanılır. Bulut API çağrılmaz.',
+      fallback: 'Oturumsuz hikaye, öne çıkanlar ve yorumlarda otomatik devreye girer; anahtarlar arası geçiş yapar.',
+      priority: 'Her işlemi havuzdaki en uygun sağlayıcı üzerinden öncelikli olarak çalıştırır.',
+    },
+    advanced: 'Gelişmiş Ayarlar',
+    features: {
+      stories: 'Hikayeler ve Öne Çıkanlar',
+      comments: 'Yorumlar ve Takipçiler',
+      profiles: 'Profiller ve Metadata',
+      posts: 'Gönderiler ve Reels',
+      audience: 'Takipçiler / Takip Edilenler',
+    },
+    endpointTitle: 'Varsayılan Relay Adresi (HTTPS)',
+    applyUrl: 'URL Uygula',
+    urlSaved: 'Uç nokta güncellendi',
+    resetAll: 'Tüm Sayaçları Sıfırla',
+    resetAllOk: 'Tüm aylık sayaçlar sıfırlandı',
+  },
+  ru: {
+    sectionTitle: 'Мультипровайдерный пул Облачного API',
+    headerTitle: 'Облачный API Шлюз',
+    headerSub: 'API.SH, Extracto, HasData, Apify и ScraperAPI — умная маршрутизация и резерв',
+    notConfigured: 'Не настроен',
+    off: 'Выкл',
+    allExhausted: 'Все ключи исчерпаны',
+    activeRatio: (a, t) => `${a}/${t} Актив.`,
+    combinedBudget: 'Общий месячный баланс пула',
+    exhaustedBanner: (n) => `${n} ключ(ей) автоматически отключены из-за исчерпания квоты.`,
+    poolTitle: (n, max) => `Пул API-ключей (${n}/${max})`,
+    syncBalances: 'Синхр. балансы (0 кр)',
+    syncing: 'Синхр…',
+    syncOk: (n) => `Баланс обновлён для ${n} ключ(ей) (0 кредитов)`,
+    syncFail: 'Не удалось обновить балансы провайдеров',
+    addKey: 'Добавить ключ',
+    providerLabel: 'API провайдер',
+    labelPlaceholder: 'Метка (напр. API.SH #1)',
+    keyPlaceholder: 'Вставьте API-ключ (автоопределение)…',
+    customUrlPlaceholder: 'https://custom-relay.example.com/v1',
+    priorityPlaceholder: 'Приоритет (0–100)',
+    addConfirm: 'Добавить в пул',
+    keyAdded: 'API-ключ добавлен в пул',
+    keyRemoved: 'Ключ удалён',
+    keyPaused: 'Ключ на паузе',
+    keyResumed: 'Ключ возобновлён',
+    keyReset: 'Счётчик ключа сброшен',
+    updateFailed: 'Ошибка обновления',
+    testFailed: 'Ошибка проверки соединения',
+    testing: 'Проверка…',
+    test: 'Тест',
+    pause: 'Пауза',
+    resume: 'Возобновить',
+    reset: 'Сброс',
+    remove: 'Удалить',
+    leftShort: 'ост.',
+    coverageTitle: 'Покрытие функций',
+    caps: {
+      profiles: 'Профили',
+      posts: 'Посты',
+      reels: 'Reels',
+      stories: 'Истории',
+      highlights: 'Актуальное',
+      comments: 'Комментарии',
+      tagged_posts: 'Отметки',
+      audience: 'Аудитория',
+    },
+    statusActive: 'Активен',
+    statusQuota: 'Квота исчерпана · Откл.',
+    statusInvalid: 'Неверный ключ · Откл.',
+    statusPaused: 'На паузе',
+    routingMode: 'Режим маршрутизации',
+    modeLabels: { off: 'Выкл', fallback: 'Резерв', priority: 'Приоритет' },
+    modeDesc: {
+      off: 'Только прямые запросы. Облачный API не используется.',
+      fallback: 'Автоматически обрабатывает истории, актуальное и комментарии без сессии с переключением ключей.',
+      priority: 'Направляет каждую операцию через наиболее подходящий активный провайдер из пула.',
+    },
+    advanced: 'Расширенные настройки',
+    features: {
+      stories: 'Истории и Актуальное',
+      comments: 'Комментарии и Трекеры',
+      profiles: 'Профили и Метаданные',
+      posts: 'Посты и Reels',
+      audience: 'Подписчики и Подписки',
+    },
+    endpointTitle: 'Адрес Relay по умолчанию (HTTPS)',
+    applyUrl: 'Применить URL',
+    urlSaved: 'URL шлюза обновлён',
+    resetAll: 'Сбросить все счётчики',
+    resetAllOk: 'Все месячные счётчики сброшены',
+  },
+};
+
 export const RelayGatewayCard: React.FC = () => {
   const { language } = useI18n();
-  const isAz = language === 'az';
+  const copy = GATEWAY_COPY[(language in GATEWAY_COPY ? language : 'en') as keyof typeof GATEWAY_COPY];
 
   const [config, setConfig] = useState<RelayGatewayConfig | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [providerInput, setProviderInput] = useState<RelayGatewayProviderId>('apish');
   const [labelInput, setLabelInput] = useState('');
   const [keyInput, setKeyInput] = useState('');
+  const [customBaseUrlInput, setCustomBaseUrlInput] = useState('');
+  const [priorityInput, setPriorityInput] = useState('');
   const [planInput, setPlanInput] = useState<RelayGatewayPlan>('free');
   const [showKey, setShowKey] = useState(false);
   const [endpointDraft, setEndpointDraft] = useState('');
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [saving, setSaving] = useState(false);
+  const [syncingQuotas, setSyncingQuotas] = useState(false);
   const [testingKeyId, setTestingKeyId] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<RelayGatewayTestResult | null>(null);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -89,7 +474,7 @@ export const RelayGatewayCard: React.FC = () => {
       setEndpointDraft(next.base_url);
       if (okMessage) flashNotice('ok', okMessage);
     } catch (err: any) {
-      flashNotice('err', err?.message || (isAz ? 'Yeniləmə alınmadı' : 'Update failed'));
+      flashNotice('err', err?.message || copy.updateFailed);
     } finally {
       setSaving(false);
     }
@@ -98,21 +483,50 @@ export const RelayGatewayCard: React.FC = () => {
   const handleAddKey = async () => {
     const trimmed = keyInput.trim();
     if (!trimmed) return;
+    const parsedPriority = Number.parseInt(priorityInput.trim(), 10);
     await applyUpdate(
       {
         add_key: {
           label: labelInput.trim() || undefined,
           api_key: trimmed,
           plan: planInput,
+          provider: providerInput,
+          base_url:
+            providerInput === 'custom' && customBaseUrlInput.trim()
+              ? customBaseUrlInput.trim()
+              : undefined,
+          priority: Number.isFinite(parsedPriority)
+            ? Math.max(0, Math.min(100, parsedPriority))
+            : undefined,
         },
       },
-      isAz ? 'Yeni API açarı hovuza əlavə edildi' : 'API key added to pool'
+      copy.keyAdded
     );
     setKeyInput('');
     setLabelInput('');
+    setCustomBaseUrlInput('');
+    setPriorityInput('');
     setShowKey(false);
     setAddOpen(false);
     setTestResult(null);
+  };
+
+  const handleSyncQuotas = async () => {
+    if (syncingQuotas) return;
+    setSyncingQuotas(true);
+    try {
+      const res = await api.syncGatewayQuotas();
+      if (res.gateway) setConfig(res.gateway);
+      if (res.synced > 0) {
+        flashNotice('ok', copy.syncOk(res.synced));
+      } else {
+        flashNotice('err', copy.syncFail);
+      }
+    } catch (err: any) {
+      flashNotice('err', err?.message || copy.syncFail);
+    } finally {
+      setSyncingQuotas(false);
+    }
   };
 
   const handleTest = async (keyId?: string) => {
@@ -128,7 +542,7 @@ export const RelayGatewayCard: React.FC = () => {
         status: 'NETWORK_ERROR',
         http_code: 0,
         latency_ms: 0,
-        message: err?.message || (isAz ? 'Bağlantı testi alınmadı' : 'Connection test failed'),
+        message: err?.message || copy.testFailed,
       });
     } finally {
       setTestingKeyId(null);
@@ -141,8 +555,11 @@ export const RelayGatewayCard: React.FC = () => {
   };
 
   const keys: RelayGatewayKeySlot[] = config?.keys || [];
+  const maxKeys = config?.max_keys ?? 20;
   const activeCount = config?.active_key_count ?? keys.filter((k) => k.status === 'active').length;
-  const exhaustedCount = config?.exhausted_key_count ?? keys.filter((k) => k.status === 'quota_exceeded').length;
+  const exhaustedCount =
+    config?.exhausted_key_count ?? keys.filter((k) => k.status === 'quota_exceeded').length;
+  const hasZeroCreditSyncKey = keys.some((k) => ZERO_CREDIT_PROVIDERS.has(k.provider || 'scraperapi'));
 
   const usagePct =
     config && config.monthly_limit > 0
@@ -152,24 +569,24 @@ export const RelayGatewayCard: React.FC = () => {
   const statusBadge = (() => {
     if (!config || keys.length === 0) {
       return {
-        label: isAz ? 'Qurulmayıb' : 'Not configured',
+        label: copy.notConfigured,
         cls: 'bg-[var(--bg-subtle)] text-[var(--text-muted)] border-[var(--border-subtle)]',
       };
     }
     if (config.mode === 'off') {
       return {
-        label: isAz ? 'Deaktiv' : 'Off',
+        label: copy.off,
         cls: 'bg-[var(--bg-subtle)] text-[var(--text-muted)] border-[var(--border-subtle)]',
       };
     }
     if (activeCount === 0) {
       return {
-        label: isAz ? 'Bütün açarlar dolub' : 'All keys exhausted',
+        label: copy.allExhausted,
         cls: 'bg-amber-500/12 text-amber-700 dark:text-amber-400 border-amber-500/25',
       };
     }
     return {
-      label: isAz ? `${activeCount}/${keys.length} Aktiv` : `${activeCount}/${keys.length} Active`,
+      label: copy.activeRatio(activeCount, keys.length),
       cls: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/25',
     };
   })();
@@ -177,47 +594,35 @@ export const RelayGatewayCard: React.FC = () => {
   const keyStatusMeta = (slot: RelayGatewayKeySlot) => {
     if (slot.status === 'quota_exceeded') {
       return {
-        label: isAz ? 'Limit doldu · Deaktiv' : 'Quota full · Deactivated',
+        label: copy.statusQuota,
         cls: 'bg-amber-500/12 text-amber-700 dark:text-amber-400 border-amber-500/25',
       };
     }
     if (slot.status === 'invalid_key') {
       return {
-        label: isAz ? 'Yanlış açar · Deaktiv' : 'Invalid · Deactivated',
+        label: copy.statusInvalid,
         cls: 'bg-red-500/12 text-red-700 dark:text-red-400 border-red-500/25',
       };
     }
     if (slot.status === 'paused') {
       return {
-        label: isAz ? 'Dayandırılıb' : 'Paused',
+        label: copy.statusPaused,
         cls: 'bg-[var(--bg-subtle)] text-[var(--text-muted)] border-[var(--border-subtle)]',
       };
     }
     return {
-      label: isAz ? 'Aktiv' : 'Active',
+      label: copy.statusActive,
       cls: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/25',
     };
   };
 
-  const modeDescriptions: Record<RelayGatewayMode, string> = isAz
-    ? {
-        off: 'Yalnız birbaşa sorğular işləyir. Bulud API çağırılmır.',
-        fallback: 'Sessiyasız hekayə və rəylərdə avtomatik qoşulur; bir açarın limiti dolduqda digər aktiv açara keçir.',
-        priority: 'Açıq profillər, postlar, hekayələr və rəylər üçün öncəliklə Bulud API hovuzu istifadə olunur.',
-      }
-    : {
-        off: 'Direct requests only. Cloud API Gateway will not be called.',
-        fallback: 'Auto-handles sessionless stories & comments; automatically rotates to the next key when a quota fills.',
-        priority: 'Uses the Cloud API key pool first for public profiles, posts, stories, and comments.',
-      };
-
   const currentMode: RelayGatewayMode = config?.mode || 'fallback';
+  const coverage = config?.capability_coverage || null;
+  const selectedProviderMeta = PROVIDERS.find((p) => p.id === providerInput);
 
   return (
     <section className="space-y-2.5">
-      <h2 className="text-xs font-medium text-[var(--text-muted)] px-1">
-        {isAz ? 'Bulud API Hovuzu' : 'Cloud API Gateway Pool'}
-      </h2>
+      <h2 className="text-xs font-medium text-[var(--text-muted)] px-1">{copy.sectionTitle}</h2>
 
       <Card className="space-y-4">
         {/* Header & Status Pill */}
@@ -230,21 +635,23 @@ export const RelayGatewayCard: React.FC = () => {
                   : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
               }`}
             >
-              {config?.is_operational ? <Cloud size={18} strokeWidth={1.8} /> : <CloudOff size={18} strokeWidth={1.8} />}
+              {config?.is_operational ? (
+                <Cloud size={18} strokeWidth={1.8} />
+              ) : (
+                <CloudOff size={18} strokeWidth={1.8} />
+              )}
             </div>
             <div className="min-w-0">
               <div className="text-sm font-semibold text-[var(--text-primary)]">
-                {isAz ? 'Bulud API Bağlantısı' : 'Cloud API Gateway'}
+                {copy.headerTitle}
               </div>
-              <div className="text-xs text-[var(--text-muted)]">
-                {isAz
-                  ? 'Çoxlu açar dəstəyi — limit dolduqda açar avtomatik deaktiv olur və növbəti açara keçir'
-                  : 'Multi-key rotation — keys auto-deactivate on quota limit and seamlessly switch'}
-              </div>
+              <div className="text-xs text-[var(--text-muted)]">{copy.headerSub}</div>
             </div>
           </div>
 
-          <span className={`shrink-0 text-xs font-medium px-2.5 py-1 rounded-lg border transition-colors ${statusBadge.cls}`}>
+          <span
+            className={`shrink-0 text-xs font-medium px-2.5 py-1 rounded-lg border transition-colors ${statusBadge.cls}`}
+          >
             {statusBadge.label}
           </span>
         </div>
@@ -254,7 +661,7 @@ export const RelayGatewayCard: React.FC = () => {
           <div className="space-y-1.5 rounded-xl bg-[var(--bg-subtle)]/65 px-3.5 py-2.5 border border-[var(--border-subtle)]">
             <div className="flex items-center justify-between text-xs">
               <span className="text-[var(--text-muted)]">
-                {isAz ? 'Ümumi aylıq hovuz balansı' : 'Combined monthly budget'} ({config.usage_month})
+                {copy.combinedBudget} ({config.usage_month})
               </span>
               <span className="font-mono font-medium text-[var(--text-primary)]">
                 {config.monthly_used.toLocaleString()} / {config.monthly_limit.toLocaleString()}
@@ -270,33 +677,77 @@ export const RelayGatewayCard: React.FC = () => {
             </div>
             {exhaustedCount > 0 && (
               <div className="text-[11px] text-amber-600 dark:text-amber-400">
-                {isAz
-                  ? `${exhaustedCount} açar limiti dolduğu üçün avtomatik deaktiv edilib.`
-                  : `${exhaustedCount} key(s) auto-deactivated due to monthly quota limit.`}
+                {copy.exhaustedBanner(exhaustedCount)}
               </div>
             )}
           </div>
         )}
 
+        {/* Capability Coverage Strip */}
+        {coverage && keys.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium text-[var(--text-muted)]">
+              {copy.coverageTitle}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {Object.keys(copy.caps).map((capKey) => {
+                const entry = coverage[capKey];
+                const covered = Boolean(entry?.covered);
+                const provNames = (entry?.active_providers || [])
+                  .map((p) => PROVIDER_LABELS[p] || p)
+                  .join(', ');
+                return (
+                  <span
+                    key={capKey}
+                    title={provNames || undefined}
+                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] border ${
+                      covered
+                        ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25 font-medium'
+                        : 'bg-[var(--bg-subtle)]/60 text-[var(--text-muted)] border-[var(--border-subtle)]'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        covered ? 'bg-emerald-500' : 'bg-[var(--text-muted)]/45'
+                      }`}
+                    />
+                    {copy.caps[capKey]}
+                    {covered && entry?.active_key_count ? (
+                      <span className="opacity-75">({entry.active_key_count})</span>
+                    ) : null}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Multi-Key Pool List */}
         <div className="space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
               <Lock size={12} className="text-emerald-600 dark:text-emerald-400" />
-              <span>
-                {isAz ? `API Açarları (${keys.length}/10)` : `API Keys Pool (${keys.length}/10)`}
-              </span>
+              <span>{copy.poolTitle(keys.length, maxKeys)}</span>
             </div>
-            {keys.length < 10 && (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => setAddOpen((v) => !v)}
-              >
-                <Plus size={13} className="mr-1" />
-                {isAz ? 'Açar əlavə et' : 'Add Key'}
-              </Button>
-            )}
+            <div className="flex items-center gap-1.5">
+              {hasZeroCreditSyncKey && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={syncingQuotas}
+                  onClick={handleSyncQuotas}
+                >
+                  <RefreshCw size={12} className={`mr-1 ${syncingQuotas ? 'animate-spin' : ''}`} />
+                  {syncingQuotas ? copy.syncing : copy.syncBalances}
+                </Button>
+              )}
+              {keys.length < maxKeys && (
+                <Button variant="secondary" size="sm" onClick={() => setAddOpen((v) => !v)}>
+                  <Plus size={13} className="mr-1" />
+                  {copy.addKey}
+                </Button>
+              )}
+            </div>
           </div>
 
           {keys.length > 0 && (
@@ -308,6 +759,8 @@ export const RelayGatewayCard: React.FC = () => {
                     ? Math.min(100, Math.round((slot.monthly_used / slot.monthly_limit) * 100))
                     : 0;
                 const isTestingThis = testingKeyId === slot.id;
+                const provId = slot.provider || 'scraperapi';
+                const provLabel = PROVIDER_LABELS[provId] || provId;
                 return (
                   <div
                     key={slot.id}
@@ -315,7 +768,10 @@ export const RelayGatewayCard: React.FC = () => {
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#0C7FF2]/12 text-[#0C7FF2] dark:text-[#58A6FF] border border-[#0C7FF2]/25">
+                            {provLabel}
+                          </span>
                           <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
                             {slot.label}
                           </span>
@@ -325,6 +781,11 @@ export const RelayGatewayCard: React.FC = () => {
                           <span className="text-[10px] uppercase font-medium px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
                             {slot.plan}
                           </span>
+                          {slot.priority && slot.priority > 0 ? (
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/12 text-amber-700 dark:text-amber-400">
+                              P{slot.priority}
+                            </span>
+                          ) : null}
                         </div>
                         {slot.last_error && (
                           <div className="text-[11px] text-amber-600 dark:text-amber-400 truncate mt-0.5">
@@ -332,7 +793,9 @@ export const RelayGatewayCard: React.FC = () => {
                           </div>
                         )}
                       </div>
-                      <span className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${badge.cls}`}>
+                      <span
+                        className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${badge.cls}`}
+                      >
                         {badge.label}
                       </span>
                     </div>
@@ -351,7 +814,11 @@ export const RelayGatewayCard: React.FC = () => {
                         />
                       </div>
                       <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">
-                        {slot.monthly_used.toLocaleString()} / {slot.monthly_limit.toLocaleString()}
+                        {formatCredits(slot.monthly_used, slot.credits_unit)} /{' '}
+                        {formatCredits(slot.monthly_limit, slot.credits_unit)}
+                        {slot.remote_remaining !== undefined && slot.remote_remaining !== null
+                          ? ` · ${formatCredits(slot.remote_remaining, slot.credits_unit)} ${copy.leftShort}`
+                          : ''}
                       </span>
                     </div>
 
@@ -363,7 +830,7 @@ export const RelayGatewayCard: React.FC = () => {
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
                       >
                         <Zap size={11} />
-                        {isTestingThis ? (isAz ? 'Yoxlanır…' : 'Testing…') : isAz ? 'Yoxla' : 'Test'}
+                        {isTestingThis ? copy.testing : copy.test}
                       </button>
                       <button
                         type="button"
@@ -371,42 +838,28 @@ export const RelayGatewayCard: React.FC = () => {
                         onClick={() =>
                           applyUpdate(
                             { toggle_pause_key_id: slot.id },
-                            slot.status === 'paused'
-                              ? isAz ? 'Açar aktivləşdirildi' : 'Key resumed'
-                              : isAz ? 'Açar dayandırıldı' : 'Key paused'
+                            slot.status === 'paused' ? copy.keyResumed : copy.keyPaused
                           )
                         }
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
                       >
                         {slot.status === 'paused' ? <Play size={11} /> : <Pause size={11} />}
-                        {slot.status === 'paused'
-                          ? isAz ? 'Aktiv et' : 'Resume'
-                          : isAz ? 'Dayandır' : 'Pause'}
+                        {slot.status === 'paused' ? copy.resume : copy.pause}
                       </button>
                       <button
                         type="button"
                         disabled={saving}
-                        onClick={() =>
-                          applyUpdate(
-                            { reset_key_id: slot.id },
-                            isAz ? 'Açar sayğacı sıfırlandı' : 'Key counter reset'
-                          )
-                        }
+                        onClick={() => applyUpdate({ reset_key_id: slot.id }, copy.keyReset)}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
                       >
                         <RotateCcw size={11} />
-                        {isAz ? 'Sıfırla' : 'Reset'}
+                        {copy.reset}
                       </button>
                       <button
                         type="button"
                         disabled={saving}
-                        onClick={() =>
-                          applyUpdate(
-                            { remove_key_id: slot.id },
-                            isAz ? 'Açar silindi' : 'Key removed'
-                          )
-                        }
-                        title={isAz ? 'Sil' : 'Remove'}
+                        onClick={() => applyUpdate({ remove_key_id: slot.id }, copy.keyRemoved)}
+                        title={copy.remove}
                         className="p-1.5 rounded-lg border border-[var(--border-subtle)] text-red-500 hover:bg-red-500/10 transition-colors"
                       >
                         <Trash2 size={12} />
@@ -421,12 +874,47 @@ export const RelayGatewayCard: React.FC = () => {
           {/* Expandable Add Key Form */}
           {addOpen && (
             <div className="rounded-xl border border-[#0C7FF2]/30 bg-[var(--bg-subtle)]/50 p-3 space-y-2.5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {/* Provider Selector */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                  <span className="font-medium">{copy.providerLabel}</span>
+                  {selectedProviderMeta && (
+                    <span className="truncate opacity-85">{selectedProviderMeta.hint}</span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {PROVIDERS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setProviderInput(p.id)}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                        providerInput === p.id
+                          ? 'border-[#0C7FF2] bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <input
                   type="text"
                   value={labelInput}
                   onChange={(e) => setLabelInput(e.target.value)}
-                  placeholder={isAz ? 'Etiket (məs. Açar #2)' : 'Label (e.g. Key #2)'}
+                  placeholder={copy.labelPlaceholder}
+                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#0C7FF2]"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={priorityInput}
+                  onChange={(e) => setPriorityInput(e.target.value)}
+                  placeholder={copy.priorityPlaceholder}
                   className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#0C7FF2]"
                 />
                 <div className="grid grid-cols-4 gap-1">
@@ -447,13 +935,28 @@ export const RelayGatewayCard: React.FC = () => {
                 </div>
               </div>
 
+              {providerInput === 'custom' && (
+                <input
+                  type="url"
+                  value={customBaseUrlInput}
+                  onChange={(e) => setCustomBaseUrlInput(e.target.value)}
+                  placeholder={copy.customUrlPlaceholder}
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#0C7FF2]"
+                />
+              )}
+
               <div className="flex flex-col sm:flex-row gap-2">
                 <div className="relative flex-1">
                   <input
                     type={showKey ? 'text' : 'password'}
                     value={keyInput}
-                    onChange={(e) => setKeyInput(e.target.value)}
-                    placeholder={isAz ? 'API açarını yapışdırın…' : 'Paste your API key…'}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setKeyInput(nextVal);
+                      const detected = detectProviderFromKey(nextVal);
+                      if (detected) setProviderInput(detected);
+                    }}
+                    placeholder={copy.keyPlaceholder}
                     autoComplete="off"
                     spellCheck={false}
                     className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 pr-9 text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#0C7FF2]"
@@ -473,7 +976,7 @@ export const RelayGatewayCard: React.FC = () => {
                   onClick={handleAddKey}
                   disabled={saving || !keyInput.trim()}
                 >
-                  {isAz ? 'Hovuza əlavə et' : 'Add to Pool'}
+                  {copy.addConfirm}
                 </Button>
               </div>
             </div>
@@ -488,11 +991,17 @@ export const RelayGatewayCard: React.FC = () => {
               }`}
             >
               <div className="flex items-center gap-2 min-w-0">
-                {testResult.ok ? <CheckCircle2 size={14} className="shrink-0" /> : <AlertCircle size={14} className="shrink-0" />}
+                {testResult.ok ? (
+                  <CheckCircle2 size={14} className="shrink-0" />
+                ) : (
+                  <AlertCircle size={14} className="shrink-0" />
+                )}
                 <span className="truncate">{testResult.message}</span>
               </div>
               {testResult.latency_ms > 0 && (
-                <span className="font-mono text-[11px] shrink-0 opacity-85">{testResult.latency_ms} ms</span>
+                <span className="font-mono text-[11px] shrink-0 opacity-85">
+                  {testResult.latency_ms} ms
+                </span>
               )}
             </div>
           )}
@@ -512,17 +1021,9 @@ export const RelayGatewayCard: React.FC = () => {
 
         {/* 3-Pill Routing Mode Switch */}
         <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
-          <div className="text-xs font-medium text-[var(--text-secondary)]">
-            {isAz ? 'İşləmə Rejimi' : 'Routing Mode'}
-          </div>
+          <div className="text-xs font-medium text-[var(--text-secondary)]">{copy.routingMode}</div>
           <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[var(--bg-subtle)]">
-            {(
-              [
-                ['off', isAz ? 'Bağlı' : 'Off'],
-                ['fallback', isAz ? 'Ehtiyat' : 'Fallback'],
-                ['priority', isAz ? 'Öncəlikli' : 'Priority'],
-              ] as [RelayGatewayMode, string][]
-            ).map(([mode, label]) => {
+            {(['off', 'fallback', 'priority'] as RelayGatewayMode[]).map((mode) => {
               const active = currentMode === mode;
               return (
                 <button
@@ -536,12 +1037,12 @@ export const RelayGatewayCard: React.FC = () => {
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  {label}
+                  {copy.modeLabels[mode]}
                 </button>
               );
             })}
           </div>
-          <p className="text-[11px] text-[var(--text-muted)]">{modeDescriptions[currentMode]}</p>
+          <p className="text-[11px] text-[var(--text-muted)]">{copy.modeDesc[currentMode]}</p>
         </div>
 
         {/* Collapsed-by-default Advanced Controls */}
@@ -553,7 +1054,7 @@ export const RelayGatewayCard: React.FC = () => {
           >
             <span className="inline-flex items-center gap-2">
               <SlidersHorizontal size={14} />
-              {isAz ? 'Əlavə Tənzimləmələr' : 'Advanced Controls'}
+              {copy.advanced}
             </span>
             {advancedOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
           </button>
@@ -561,20 +1062,14 @@ export const RelayGatewayCard: React.FC = () => {
           {advancedOpen && config && (
             <div className="mt-3 space-y-3.5 pt-2 border-t border-[var(--border-subtle)]/70">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {(
-                  [
-                    ['stories', isAz ? 'Hekayələr və Highlight' : 'Stories & Highlights'],
-                    ['comments', isAz ? 'Rəylər və İzləyicilər' : 'Comments & Trackers'],
-                    ['profiles', isAz ? 'Profillər və Metadata' : 'Profiles & Metadata'],
-                    ['posts', isAz ? 'Postlar və Reels' : 'Posts & Reels'],
-                    ['audience', isAz ? 'İzləyicilər / İzlənilənlər' : 'Followers & Following'],
-                  ] as [keyof RelayGatewayFeatures, string][]
-                ).map(([featKey, label]) => (
+                {(Object.keys(copy.features) as (keyof RelayGatewayFeatures)[]).map((featKey) => (
                   <label
                     key={featKey}
                     className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--bg-subtle)]/55 border border-[var(--border-subtle)] cursor-pointer"
                   >
-                    <span className="text-xs text-[var(--text-primary)]">{label}</span>
+                    <span className="text-xs text-[var(--text-primary)]">
+                      {copy.features[featKey]}
+                    </span>
                     <input
                       type="checkbox"
                       checked={Boolean(config.features[featKey] ?? true)}
@@ -587,7 +1082,7 @@ export const RelayGatewayCard: React.FC = () => {
 
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-[var(--text-secondary)]">
-                  {isAz ? 'API Ünvanı (HTTPS)' : 'Gateway Endpoint (HTTPS)'}
+                  {copy.endpointTitle}
                 </label>
                 <div className="flex flex-col sm:flex-row gap-2">
                   <input
@@ -600,14 +1095,9 @@ export const RelayGatewayCard: React.FC = () => {
                     variant="secondary"
                     size="sm"
                     disabled={saving}
-                    onClick={() =>
-                      applyUpdate(
-                        { base_url: endpointDraft },
-                        isAz ? 'API ünvanı yeniləndi' : 'Endpoint URL updated'
-                      )
-                    }
+                    onClick={() => applyUpdate({ base_url: endpointDraft }, copy.urlSaved)}
                   >
-                    {isAz ? 'Tətbiq et' : 'Apply URL'}
+                    {copy.applyUrl}
                   </Button>
                 </div>
               </div>
@@ -617,15 +1107,10 @@ export const RelayGatewayCard: React.FC = () => {
                   variant="secondary"
                   size="sm"
                   disabled={saving}
-                  onClick={() =>
-                    applyUpdate(
-                      { reset_usage: true },
-                      isAz ? 'Bütün sayğaclar sıfırlandı' : 'All monthly counters reset'
-                    )
-                  }
+                  onClick={() => applyUpdate({ reset_usage: true }, copy.resetAllOk)}
                 >
                   <RefreshCw size={13} className="mr-1.5" />
-                  {isAz ? 'Bütün Sayğacları Sıfırla' : 'Reset All Counters'}
+                  {copy.resetAll}
                 </Button>
               </div>
             </div>

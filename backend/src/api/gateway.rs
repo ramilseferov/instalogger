@@ -7,6 +7,7 @@ use axum::{
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -14,15 +15,21 @@ use crate::api::AppState;
 use crate::db::Database;
 
 pub const DEFAULT_BASE_URL: &str = "https://scraperapi.to/scrape/instagram-scraper";
-pub const MAX_KEYS: usize = 10;
+pub const MAX_KEYS: usize = 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredGatewayKey {
     pub id: String,
     pub label: String,
     pub api_key: String,
+    #[serde(default = "default_provider")]
+    pub provider: String, // apish | extracto | hasdata | apify | scraperapi | custom
+    #[serde(default)]
+    pub base_url: Option<String>,
     #[serde(default = "default_plan")]
     pub plan: String,
+    #[serde(default = "default_credits_unit")]
+    pub credits_unit: String, // calls | credits | usd_cents
     #[serde(default = "default_monthly_limit")]
     pub monthly_limit: i64,
     #[serde(default)]
@@ -39,6 +46,20 @@ pub struct StoredGatewayKey {
     pub last_error: String,
     #[serde(default)]
     pub last_latency_ms: i64,
+    #[serde(default)]
+    pub remote_remaining: Option<i64>,
+    #[serde(default)]
+    pub remote_synced_at: Option<String>,
+    #[serde(default)]
+    pub priority: i32, // 0 = automatic provider rank, 1..100 = user priority
+}
+
+fn default_provider() -> String {
+    "scraperapi".to_string()
+}
+
+fn default_credits_unit() -> String {
+    "calls".to_string()
 }
 
 fn default_plan() -> String {
@@ -71,12 +92,23 @@ pub struct AddKeyPayload {
     pub label: Option<String>,
     pub api_key: String,
     pub plan: Option<String>,
+    pub provider: Option<String>,
+    pub base_url: Option<String>,
+    pub monthly_limit: Option<i64>,
+    pub priority: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateKeyPlanPayload {
     pub id: String,
     pub plan: String,
+    pub monthly_limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateKeyPriorityPayload {
+    pub id: String,
+    pub priority: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +120,7 @@ pub struct UpdateGatewayPayload {
     pub toggle_pause_key_id: Option<String>,
     pub reset_key_id: Option<String>,
     pub update_key_plan: Option<UpdateKeyPlanPayload>,
+    pub update_key_priority: Option<UpdateKeyPriorityPayload>,
     pub mode: Option<String>,
     pub plan: Option<String>,
     pub base_url: Option<String>,
@@ -99,6 +132,168 @@ pub struct UpdateGatewayPayload {
 pub struct TestGatewayPayload {
     pub probe_username: Option<String>,
     pub key_id: Option<String>,
+    pub live_probe: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct SyncQuotasPayload {
+    pub key_id: Option<String>,
+}
+
+pub fn normalize_provider(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "apish" | "api.sh" | "api_sh" => "apish",
+        "extracto" | "extracto.cloud" => "extracto",
+        "hasdata" | "hasdata.com" => "hasdata",
+        "apify" | "apify.com" => "apify",
+        "custom" => "custom",
+        _ => "scraperapi",
+    }
+}
+
+pub fn detect_provider_from_key(raw_key: &str) -> Option<&'static str> {
+    let trimmed = raw_key.trim();
+    if trimmed.starts_with("ash_live_") || trimmed.starts_with("ash_") {
+        Some("apish")
+    } else if trimmed.starts_with("ext_") {
+        Some("extracto")
+    } else if trimmed.starts_with("apify_api_") {
+        Some("apify")
+    } else {
+        None
+    }
+}
+
+pub fn provider_default_base_url(provider: &str) -> &'static str {
+    match normalize_provider(provider) {
+        "apish" => "https://api.api.sh",
+        "extracto" => "https://extracto.cloud/api/v1",
+        "hasdata" => "https://api.hasdata.com",
+        "apify" => "https://api.apify.com/v2",
+        _ => DEFAULT_BASE_URL,
+    }
+}
+
+pub fn provider_credits_unit(provider: &str) -> &'static str {
+    match normalize_provider(provider) {
+        "apish" | "extracto" | "hasdata" => "credits",
+        "apify" => "usd_cents",
+        _ => "calls",
+    }
+}
+
+pub fn provider_default_limit(provider: &str, plan: &str) -> i64 {
+    let norm_plan = normalize_plan(plan);
+    match normalize_provider(provider) {
+        "apish" => {
+            if norm_plan == "free" {
+                1_000
+            } else {
+                plan_monthly_limit(norm_plan)
+            }
+        }
+        "extracto" => {
+            if norm_plan == "free" {
+                2_500
+            } else {
+                plan_monthly_limit(norm_plan)
+            }
+        }
+        "hasdata" => {
+            if norm_plan == "free" {
+                1_000
+            } else {
+                plan_monthly_limit(norm_plan)
+            }
+        }
+        "apify" => {
+            if norm_plan == "free" {
+                500
+            } else {
+                plan_monthly_limit(norm_plan)
+            }
+        }
+        _ => plan_monthly_limit(norm_plan),
+    }
+}
+
+pub fn provider_capabilities(provider: &str) -> &'static [&'static str] {
+    match normalize_provider(provider) {
+        "apish" => &["profiles", "posts", "reels", "highlights", "comments"],
+        "extracto" => &["stories", "profiles", "posts", "comments"],
+        "hasdata" => &["comments", "profiles", "posts", "reels"],
+        "apify" => &["profiles", "posts", "reels", "tagged_posts", "comments"],
+        _ => &[
+            "profiles",
+            "posts",
+            "reels",
+            "stories",
+            "highlights",
+            "comments",
+            "tagged_posts",
+            "audience",
+        ],
+    }
+}
+
+pub fn providers_catalog_json() -> serde_json::Value {
+    json!([
+        {
+            "id": "apish",
+            "name": "API.SH",
+            "default_base_url": "https://api.api.sh",
+            "free_limit": 1_000,
+            "credits_unit": "credits",
+            "cost_note": "1 cr / call",
+            "supports_zero_credit_sync": true,
+            "key_prefix_hint": "ash_live_",
+            "capabilities": provider_capabilities("apish"),
+        },
+        {
+            "id": "extracto",
+            "name": "Extracto",
+            "default_base_url": "https://extracto.cloud/api/v1",
+            "free_limit": 2_500,
+            "credits_unit": "credits",
+            "cost_note": "Dynamic · Active 24h Stories + GIFs",
+            "supports_zero_credit_sync": true,
+            "key_prefix_hint": "ext_",
+            "capabilities": provider_capabilities("extracto"),
+        },
+        {
+            "id": "hasdata",
+            "name": "HasData",
+            "default_base_url": "https://api.hasdata.com",
+            "free_limit": 1_000,
+            "credits_unit": "credits",
+            "cost_note": "10 cr / call · Carousels + GIFs",
+            "supports_zero_credit_sync": false,
+            "key_prefix_hint": "",
+            "capabilities": provider_capabilities("hasdata"),
+        },
+        {
+            "id": "apify",
+            "name": "Apify",
+            "default_base_url": "https://api.apify.com/v2",
+            "free_limit": 500,
+            "credits_unit": "usd_cents",
+            "cost_note": "$5/mo · Mentions + Stats",
+            "supports_zero_credit_sync": true,
+            "key_prefix_hint": "apify_api_",
+            "capabilities": provider_capabilities("apify"),
+        },
+        {
+            "id": "scraperapi",
+            "name": "ScraperAPI / Custom",
+            "default_base_url": DEFAULT_BASE_URL,
+            "free_limit": 1_000,
+            "credits_unit": "calls",
+            "cost_note": "Legacy POST JSON · Full Suite",
+            "supports_zero_credit_sync": false,
+            "key_prefix_hint": "",
+            "capabilities": provider_capabilities("scraperapi"),
+        }
+    ])
 }
 
 pub fn plan_monthly_limit(plan: &str) -> i64 {
@@ -234,15 +429,20 @@ fn load_key_pool(db: &Database, month_now: &str, default_plan: &str) -> Vec<Stor
                 0
             };
             let plan = normalize_plan(default_plan);
+            let provider = detect_provider_from_key(legacy.trim()).unwrap_or("scraperapi");
+            let limit = provider_default_limit(provider, plan);
             keys.push(StoredGatewayKey {
                 id: "key_primary".to_string(),
                 label: "Primary Key".to_string(),
                 api_key: legacy.trim().to_string(),
+                provider: provider.to_string(),
+                base_url: None,
                 plan: plan.to_string(),
-                monthly_limit: plan_monthly_limit(plan),
+                credits_unit: provider_credits_unit(provider).to_string(),
+                monthly_limit: limit,
                 monthly_used: used,
                 usage_month: month_now.to_string(),
-                status: if used >= plan_monthly_limit(plan) {
+                status: if used >= limit {
                     "quota_exceeded".to_string()
                 } else {
                     "active".to_string()
@@ -251,14 +451,27 @@ fn load_key_pool(db: &Database, month_now: &str, default_plan: &str) -> Vec<Stor
                 last_status: "idle".to_string(),
                 last_error: String::new(),
                 last_latency_ms: 0,
+                remote_remaining: None,
+                remote_synced_at: None,
+                priority: 0,
             });
         }
     }
 
     for (idx, k) in keys.iter_mut().enumerate() {
+        let norm_prov = normalize_provider(&k.provider);
+        k.provider = norm_prov.to_string();
         k.plan = normalize_plan(&k.plan).to_string();
+        if k.credits_unit.trim().is_empty() {
+            k.credits_unit = provider_credits_unit(norm_prov).to_string();
+        }
+        if let Some(ref custom_url) = k.base_url {
+            if custom_url.trim().is_empty() || validate_base_url(custom_url).is_err() {
+                k.base_url = None;
+            }
+        }
         if k.monthly_limit <= 0 {
-            k.monthly_limit = plan_monthly_limit(&k.plan);
+            k.monthly_limit = provider_default_limit(norm_prov, &k.plan);
         }
         if k.id.trim().is_empty() {
             k.id = format!("key_{}", idx + 1);
@@ -266,6 +479,7 @@ fn load_key_pool(db: &Database, month_now: &str, default_plan: &str) -> Vec<Stor
         if k.label.trim().is_empty() {
             k.label = format!("Key #{}", idx + 1);
         }
+        k.priority = k.priority.clamp(0, 100);
         if k.usage_month != month_now {
             k.usage_month = month_now.to_string();
             k.monthly_used = 0;
@@ -297,6 +511,42 @@ fn save_key_pool(db: &Database, keys: &[StoredGatewayKey], month_now: &str) {
     let _ = db.set_setting("relay_api_key", primary_secret);
     let _ = db.set_setting("relay_api_usage_month", month_now);
     let _ = db.set_setting("relay_api_monthly_used", &total_used.to_string());
+}
+
+fn build_capability_coverage(pool: &[StoredGatewayKey]) -> serde_json::Value {
+    const ALL_CAPS: &[&str] = &[
+        "profiles",
+        "posts",
+        "reels",
+        "stories",
+        "highlights",
+        "comments",
+        "tagged_posts",
+        "audience",
+    ];
+    let mut map = serde_json::Map::new();
+    for cap in ALL_CAPS {
+        let mut active_providers: BTreeSet<String> = BTreeSet::new();
+        let mut active_keys: usize = 0;
+        for k in pool {
+            let usable = k.status == "active"
+                && (k.monthly_limit <= 0 || k.monthly_used < k.monthly_limit);
+            if usable && provider_capabilities(&k.provider).contains(cap) {
+                active_keys += 1;
+                active_providers.insert(k.provider.clone());
+            }
+        }
+        let prov_vec: Vec<String> = active_providers.into_iter().collect();
+        map.insert(
+            (*cap).to_string(),
+            json!({
+                "covered": active_keys > 0,
+                "active_key_count": active_keys,
+                "active_providers": prov_vec,
+            }),
+        );
+    }
+    serde_json::Value::Object(map)
 }
 
 pub fn build_gateway_snapshot(db: &Database) -> serde_json::Value {
@@ -348,11 +598,25 @@ pub fn build_gateway_snapshot(db: &Database) -> serde_json::Value {
     let masked_keys: Vec<serde_json::Value> = pool
         .iter()
         .map(|k| {
+            let effective_url = k
+                .base_url
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    if k.provider == "scraperapi" || k.provider == "custom" {
+                        base_url.as_str()
+                    } else {
+                        provider_default_base_url(&k.provider)
+                    }
+                });
             json!({
                 "id": k.id,
                 "label": k.label,
                 "key_masked": mask_api_key(&k.api_key),
+                "provider": k.provider,
+                "base_url": effective_url,
                 "plan": k.plan,
+                "credits_unit": k.credits_unit,
                 "monthly_used": k.monthly_used,
                 "monthly_limit": k.monthly_limit,
                 "status": k.status,
@@ -360,6 +624,10 @@ pub fn build_gateway_snapshot(db: &Database) -> serde_json::Value {
                 "last_status": k.last_status,
                 "last_error": if k.last_error.is_empty() { serde_json::Value::Null } else { json!(k.last_error) },
                 "last_latency_ms": k.last_latency_ms,
+                "remote_remaining": k.remote_remaining,
+                "remote_synced_at": k.remote_synced_at,
+                "priority": k.priority,
+                "capabilities": provider_capabilities(&k.provider),
             })
         })
         .collect();
@@ -379,6 +647,7 @@ pub fn build_gateway_snapshot(db: &Database) -> serde_json::Value {
         "has_key": has_key,
         "key_masked": primary_masked,
         "keys": masked_keys,
+        "max_keys": MAX_KEYS,
         "active_key_count": active_key_count,
         "exhausted_key_count": exhausted_key_count,
         "invalid_key_count": invalid_key_count,
@@ -397,6 +666,8 @@ pub fn build_gateway_snapshot(db: &Database) -> serde_json::Value {
             "posts": get_bool("relay_feat_posts", true),
             "audience": get_bool("relay_feat_audience", true),
         },
+        "providers_catalog": providers_catalog_json(),
+        "capability_coverage": build_capability_coverage(&pool),
         "last_status": last_status,
         "last_error": if last_error.is_empty() { serde_json::Value::Null } else { json!(last_error) },
         "last_latency_ms": last_latency_ms,
@@ -469,7 +740,10 @@ pub async fn update_gateway(
         if pool.len() >= MAX_KEYS {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "status": "error", "message": "Maximum number of API keys reached (10)" })),
+                Json(json!({
+                    "status": "error",
+                    "message": format!("Maximum number of API keys reached ({})", MAX_KEYS)
+                })),
             );
         }
         if pool.iter().any(|k| k.api_key == trimmed) {
@@ -478,21 +752,59 @@ pub async fn update_gateway(
                 Json(json!({ "status": "error", "message": "This API key is already in the pool" })),
             );
         }
+
+        let provider = add
+            .provider
+            .as_deref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(normalize_provider)
+            .or_else(|| detect_provider_from_key(trimmed))
+            .unwrap_or("scraperapi");
+
+        let custom_base_url = if let Some(ref raw_u) = add.base_url {
+            let t = raw_u.trim();
+            if t.is_empty() {
+                None
+            } else {
+                match validate_base_url(t) {
+                    Ok(valid) => Some(valid),
+                    Err(err_msg) => {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({ "status": "error", "message": err_msg })),
+                        );
+                    }
+                }
+            }
+        } else {
+            None
+        };
+
         let plan = normalize_plan(add.plan.as_deref().unwrap_or(default_plan));
+        let monthly_limit = add
+            .monthly_limit
+            .filter(|&v| v > 0)
+            .map(|v| v.clamp(1, 10_000_000))
+            .unwrap_or_else(|| provider_default_limit(provider, plan));
+        let priority = add.priority.unwrap_or(0).clamp(0, 100);
         let label = add
             .label
             .as_deref()
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
             .map(|s| s.chars().take(40).collect::<String>())
-            .unwrap_or_else(|| format!("Key #{}", pool.len() + 1));
+            .unwrap_or_else(|| format!("{} #{}", provider.to_uppercase(), pool.len() + 1));
         let new_id = format!("key_{}", Utc::now().timestamp_millis());
         pool.push(StoredGatewayKey {
             id: new_id,
             label,
             api_key: trimmed.to_string(),
+            provider: provider.to_string(),
+            base_url: custom_base_url,
             plan: plan.to_string(),
-            monthly_limit: plan_monthly_limit(plan),
+            credits_unit: provider_credits_unit(provider).to_string(),
+            monthly_limit,
             monthly_used: 0,
             usage_month: month_now.clone(),
             status: "active".to_string(),
@@ -500,6 +812,9 @@ pub async fn update_gateway(
             last_status: "idle".to_string(),
             last_error: String::new(),
             last_latency_ms: 0,
+            remote_remaining: None,
+            remote_synced_at: None,
+            priority,
         });
         pool_dirty = true;
         let cur_mode = state
@@ -518,12 +833,16 @@ pub async fn update_gateway(
                 existing.last_error.clear();
             } else if pool.len() < MAX_KEYS {
                 let plan = normalize_plan(payload.plan.as_deref().unwrap_or(default_plan));
+                let provider = detect_provider_from_key(trimmed).unwrap_or("scraperapi");
                 pool.push(StoredGatewayKey {
                     id: format!("key_{}", Utc::now().timestamp_millis()),
                     label: format!("Key #{}", pool.len() + 1),
                     api_key: trimmed.to_string(),
+                    provider: provider.to_string(),
+                    base_url: None,
                     plan: plan.to_string(),
-                    monthly_limit: plan_monthly_limit(plan),
+                    credits_unit: provider_credits_unit(provider).to_string(),
+                    monthly_limit: provider_default_limit(provider, plan),
                     monthly_used: 0,
                     usage_month: month_now.clone(),
                     status: "active".to_string(),
@@ -531,6 +850,9 @@ pub async fn update_gateway(
                     last_status: "idle".to_string(),
                     last_error: String::new(),
                     last_latency_ms: 0,
+                    remote_remaining: None,
+                    remote_synced_at: None,
+                    priority: 0,
                 });
             }
             pool_dirty = true;
@@ -586,10 +908,21 @@ pub async fn update_gateway(
         if let Some(slot) = pool.iter_mut().find(|k| k.id == upd_plan.id) {
             let p = normalize_plan(&upd_plan.plan);
             slot.plan = p.to_string();
-            slot.monthly_limit = plan_monthly_limit(p);
+            slot.monthly_limit = upd_plan
+                .monthly_limit
+                .filter(|&v| v > 0)
+                .map(|v| v.clamp(1, 10_000_000))
+                .unwrap_or_else(|| provider_default_limit(&slot.provider, p));
             if slot.status == "quota_exceeded" && slot.monthly_used < slot.monthly_limit {
                 slot.status = "active".to_string();
             }
+            pool_dirty = true;
+        }
+    }
+
+    if let Some(ref upd_prio) = payload.update_key_priority {
+        if let Some(slot) = pool.iter_mut().find(|k| k.id == upd_prio.id) {
+            slot.priority = upd_prio.priority.clamp(0, 100);
             pool_dirty = true;
         }
     }
@@ -603,7 +936,7 @@ pub async fn update_gateway(
         let _ = state.db.set_setting("relay_api_plan", norm);
         if pool.len() == 1 {
             pool[0].plan = norm.to_string();
-            pool[0].monthly_limit = plan_monthly_limit(norm);
+            pool[0].monthly_limit = provider_default_limit(&pool[0].provider, norm);
             if pool[0].status == "quota_exceeded" && pool[0].monthly_used < pool[0].monthly_limit {
                 pool[0].status = "active".to_string();
             }
@@ -659,7 +992,7 @@ pub async fn test_gateway(
     State(state): State<Arc<AppState>>,
     body: Option<Json<TestGatewayPayload>>,
 ) -> impl IntoResponse {
-    let (probe, key_id) = match body {
+    let (probe, key_id, live_probe) = match body {
         Some(Json(p)) => {
             let pr = p
                 .probe_username
@@ -670,15 +1003,15 @@ pub async fn test_gateway(
                 .key_id
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty() && s.len() <= 64);
-            (pr, kid)
+            (pr, kid, p.live_probe.unwrap_or(false))
         }
-        None => ("instagram".to_string(), None),
+        None => ("instagram".to_string(), None, false),
     };
 
     match state
         .scheduler
         .worker
-        .test_relay_gateway(&probe, key_id.as_deref())
+        .test_relay_gateway(&probe, key_id.as_deref(), live_probe)
         .await
     {
         Ok(report) => (
@@ -699,8 +1032,49 @@ pub async fn test_gateway(
                     "http_code": 0,
                     "latency_ms": 0,
                     "message": err.to_string(),
-                    "sample_username": null
+                    "sample_username": null,
+                    "provider": null,
+                    "zero_credit": false,
+                    "remote_remaining": null
                 },
+                "gateway": build_gateway_snapshot(&state.db)
+            })),
+        ),
+    }
+}
+
+pub async fn sync_gateway_quotas(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<SyncQuotasPayload>>,
+) -> impl IntoResponse {
+    let key_id = body.and_then(|Json(p)| {
+        p.key_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+    });
+
+    match state
+        .scheduler
+        .worker
+        .sync_relay_quotas(key_id.as_deref())
+        .await
+    {
+        Ok(sync_res) => (
+            StatusCode::OK,
+            Json(json!({
+                "status": "ok",
+                "synced": sync_res.synced,
+                "results": sync_res.results,
+                "gateway": build_gateway_snapshot(&state.db)
+            })),
+        ),
+        Err(err) => (
+            StatusCode::OK,
+            Json(json!({
+                "status": "error",
+                "synced": 0,
+                "results": [],
+                "message": err.to_string(),
                 "gateway": build_gateway_snapshot(&state.db)
             })),
         ),

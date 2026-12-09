@@ -401,7 +401,7 @@ impl App {
             KeyCode::Char('a') => {
                 self.modal = Some(Modal::Input {
                     title: "Add Cloud API Key".into(),
-                    hint: "Paste API key (masked input)".into(),
+                    hint: "Paste API key (auto-detects prefix, or provider:key e.g. apish:...)".into(),
                     value: String::new(),
                     masked: true,
                     action: InputAction::AddGatewayKey,
@@ -443,6 +443,38 @@ impl App {
                     );
                 }
             }
+            KeyCode::Char('+') | KeyCode::Char('=') => {
+                if let Some(k) = self.gateway.keys.get(self.gateway_selected).cloned() {
+                    let next = (k.priority + 10).clamp(0, 100);
+                    self.spawn_gateway_update(
+                        json!({ "update_key_priority": { "id": k.id, "priority": next } }),
+                        format!("{} priority -> {}", k.label, next),
+                    );
+                }
+            }
+            KeyCode::Char('-') => {
+                if let Some(k) = self.gateway.keys.get(self.gateway_selected).cloned() {
+                    let next = (k.priority - 10).clamp(0, 100);
+                    self.spawn_gateway_update(
+                        json!({ "update_key_priority": { "id": k.id, "priority": next } }),
+                        format!("{} priority -> {}", k.label, next),
+                    );
+                }
+            }
+            KeyCode::Char('b') => {
+                self.toast(ToastKind::Info, "Syncing live balances (0-credit)...");
+                let (api, tx) = (self.api.clone(), self.bg_tx.clone());
+                tokio::spawn(async move {
+                    match api.sync_gateway_quotas(None).await {
+                        Ok(resp) => {
+                            let _ = tx.send(BgResult::GatewayQuotasSynced(resp)).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BgResult::Toast(ToastKind::Err, e.to_string())).await;
+                        }
+                    }
+                });
+            }
             KeyCode::Char('z') => {
                 if let Some(k) = self.gateway.keys.get(self.gateway_selected).cloned() {
                     self.spawn_gateway_update(json!({ "reset_key_id": k.id }), format!("Reset quota for {}", k.label));
@@ -460,12 +492,20 @@ impl App {
                     });
                 }
             }
-            KeyCode::Char('t') => {
-                self.toast(ToastKind::Info, "Testing Cloud API connection...");
+            KeyCode::Char('t') | KeyCode::Char('T') => {
+                let live_probe = key.code == KeyCode::Char('T');
+                self.toast(
+                    ToastKind::Info,
+                    if live_probe {
+                        "Running live Cloud API profile probe..."
+                    } else {
+                        "Testing Cloud API connection (0-credit where supported)..."
+                    },
+                );
                 let key_id = self.gateway.keys.get(self.gateway_selected).map(|k| k.id.clone());
                 let (api, tx) = (self.api.clone(), self.bg_tx.clone());
                 tokio::spawn(async move {
-                    match api.test_gateway(None, key_id.as_deref()).await {
+                    match api.test_gateway(None, key_id.as_deref(), live_probe).await {
                         Ok((rep, gw)) => {
                             let _ = tx.send(BgResult::GatewayTested(rep, gw)).await;
                         }

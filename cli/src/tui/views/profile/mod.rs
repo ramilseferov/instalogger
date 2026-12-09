@@ -1,3 +1,4 @@
+mod activity;
 mod overview;
 mod tabs;
 
@@ -97,6 +98,7 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
         ProfileTab::Comments => tabs::render_comments(f, chunks[2], app),
         ProfileTab::Reposts => tabs::render_reposts(f, chunks[2], app),
         ProfileTab::Timeline => tabs::render_timeline(f, chunks[2], app),
+        ProfileTab::Activity => activity::render_activity(f, chunks[2], app, bp),
         ProfileTab::Policies => tabs::render_policies(f, chunks[2], app, target),
     }
 
@@ -108,6 +110,7 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
         ProfileTab::Comments => "[↑/↓] Select  [Enter] Read  [p] Post  [f] Filter  [/] Search  [s] Sync Post  [A] Batch All  [X] Stop  [t] Track  [e] Export",
         ProfileTab::Reposts => "[↑/↓] Select  [Enter/o] Open  [s] Sync Reposts  [Esc] Back",
         ProfileTab::Timeline => "[↑/↓] Select  [Enter] Inspect Diff  [R] Refresh  [Esc] Back",
+        ProfileTab::Activity => "[[ / ]] Range  [f] Category  [v/m] Matrix/Calendar  [C] Card  [R] Refresh  [Esc] Back",
         ProfileTab::Policies => "[↑/↓] Select  [Enter/Space] Edit  [f] Flush Follower Pool  [Esc] Back",
     };
     f.render_widget(

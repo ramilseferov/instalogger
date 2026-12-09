@@ -1413,4 +1413,51 @@
     <string name="account_card_link_copied">Profil linki kopyalandı</string>
     <string name="account_card_share">Paylaş</string>
     <string name="account_card_share_title">@%1$s hesab kartını paylaş</string>
+
+    <!-- Aktivlik Xəritəsi -->
+    <string name="heatmap_title">Aktivlik Xəritəsi</string>
+    <string name="heatmap_subtitle">Həftəlik paylaşım və dəyişiklik ritmi (yerli saat)</string>
+    <string name="heatmap_view_matrix">7×24</string>
+    <string name="heatmap_view_calendar">Təqvim</string>
+    <string name="heatmap_range_30d">30G</string>
+    <string name="heatmap_range_90d">90G</string>
+    <string name="heatmap_range_1y">1İl</string>
+    <string name="heatmap_range_all">Hamısı</string>
+    <string name="heatmap_cat_all">Hamısı</string>
+    <string name="heatmap_cat_posts">Postlar</string>
+    <string name="heatmap_cat_stories">Hekayələr</string>
+    <string name="heatmap_cat_reposts">Repostlar</string>
+    <string name="heatmap_cat_changes">Dəyişikliklər</string>
+    <string name="heatmap_day_mon">B.e</string>
+    <string name="heatmap_day_tue">Ç.a</string>
+    <string name="heatmap_day_wed">Çər</string>
+    <string name="heatmap_day_thu">C.a</string>
+    <string name="heatmap_day_fri">Cüm</string>
+    <string name="heatmap_day_sat">Şən</string>
+    <string name="heatmap_day_sun">Baz</string>
+    <string name="heatmap_kpi_peak">Pik Saat</string>
+    <string name="heatmap_kpi_active_days">Aktiv Günlər</string>
+    <string name="heatmap_kpi_night">Gecə (00–06)</string>
+    <string name="heatmap_empty">Bu dövrdə hələ qeydə alınmış aktivlik yoxdur. Post, hekayə və dəyişikliklər arxivləndikcə avtomatik dolur.</string>
+    <string name="heatmap_cell_detail_matrix">%1$s · %2$s — %3$d hadisə</string>
+    <string name="heatmap_cell_detail_day">%1$s — %2$d hadisə</string>
+    <string name="heatmap_legend_less">Az</string>
+    <string name="heatmap_legend_more">Çox</string>
+
+    <!-- Çox-Provayderli Bulud API Şlüzü -->
+    <string name="gateway_provider_label">API Provayderi</string>
+    <string name="gateway_custom_base_url_hint">Xüsusi HTTPS ünvanı</string>
+    <string name="gateway_sync_quotas_btn">Sinxron</string>
+    <string name="gateway_sync_quotas_done">%1$d açarın canlı balansı yeniləndi (0 kredit)</string>
+    <string name="gateway_sync_quotas_failed">Provayder balansları yenilənə bilmədi</string>
+    <string name="gateway_remote_remaining_short">%1$s qalıq</string>
+    <string name="gateway_coverage_title">Funksional Əhatə</string>
+    <string name="gateway_cap_profiles">Profillər</string>
+    <string name="gateway_cap_posts">Postlar</string>
+    <string name="gateway_cap_reels">Reels</string>
+    <string name="gateway_cap_stories">Hekayələr</string>
+    <string name="gateway_cap_highlights">Highlights</string>
+    <string name="gateway_cap_comments">Rəylər</string>
+    <string name="gateway_cap_tagged">İşarələnən</string>
+    <string name="gateway_cap_audience">Auditoriya</string>
 </resources>

@@ -50,6 +50,13 @@ pub struct AboutQuery {
     pub refresh: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct ActivityHeatmapQuery {
+    pub range: Option<String>,
+    pub category: Option<String>,
+    pub tz_offset: Option<i32>,
+}
+
 pub fn resolve_target_session_file(target: &Target) -> Option<String> {
     if target.session_policy.eq_ignore_ascii_case("no_session") {
         return None;
@@ -1078,4 +1085,49 @@ pub async fn sync_target_relationships(
         ),
     }
 }
+
+pub async fn get_target_activity_heatmap(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<ActivityHeatmapQuery>,
+) -> impl IntoResponse {
+    let target = match state.db.get_target(&id) {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "status": "not_found", "message": "Target not found" })),
+            )
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "status": "error", "message": e.to_string() })),
+            )
+        }
+    };
+
+    let range = query.range.as_deref().unwrap_or("90d");
+    let category = query.category.as_deref().unwrap_or("all");
+    let tz_offset = query.tz_offset.unwrap_or(0);
+
+    match state
+        .db
+        .get_target_activity_heatmap(&target.id, range, category, tz_offset)
+    {
+        Ok(heatmap) => (
+            StatusCode::OK,
+            Json(json!({
+                "status": "ok",
+                "username": target.username,
+                "heatmap": heatmap
+            })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "status": "error", "message": e.to_string() })),
+        ),
+    }
+}
+
 

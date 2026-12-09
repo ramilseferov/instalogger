@@ -345,7 +345,7 @@ impl App {
                 self.toast(ToastKind::Info, "Testing Cloud API...");
                 let (api, tx) = (self.api.clone(), self.bg_tx.clone());
                 tokio::spawn(async move {
-                    if let Ok((r, gw)) = api.test_gateway(None, None).await {
+                    if let Ok((r, gw)) = api.test_gateway(None, None, false).await {
                         let _ = tx.send(BgResult::GatewayTested(r, gw)).await;
                     }
                 });

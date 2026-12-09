@@ -1399,9 +1399,23 @@ def action_resolve_repost_media(
         }))
 
 
-def action_test_relay_gateway(probe_username: str = "instagram", key_id: Optional[str] = None):
+def action_test_relay_gateway(
+    probe_username: str = "instagram",
+    key_id: Optional[str] = None,
+    live_probe: bool = False,
+):
     gw = get_relay_gateway()
-    report = gw.test_connection(probe_username=probe_username or "instagram", key_id=key_id)
+    report = gw.test_connection(
+        probe_username=probe_username or "instagram",
+        key_id=key_id,
+        live_probe=live_probe,
+    )
+    print(json.dumps(report, ensure_ascii=False))
+
+
+def action_sync_gateway_quotas(key_id: Optional[str] = None):
+    gw = get_relay_gateway()
+    report = gw.sync_quotas(key_id=key_id)
     print(json.dumps(report, ensure_ascii=False))
 
 
@@ -1617,6 +1631,10 @@ def main():
     p_gw_test = subparsers.add_parser("test_relay_gateway")
     p_gw_test.add_argument("--probe", default="instagram", help="Public username for connectivity probe")
     p_gw_test.add_argument("--key-id", default=None, help="Optional specific key slot ID to test")
+    p_gw_test.add_argument("--live-probe", action="store_true", help="Force live profile probe even on 0-credit providers")
+
+    p_gw_sync = subparsers.add_parser("sync_gateway_quotas")
+    p_gw_sync.add_argument("--key-id", default=None, help="Optional specific key slot ID to sync")
 
     p_about = subparsers.add_parser("fetch_account_about")
     p_about.add_argument("--target", required=True, help="Target username")
@@ -1678,7 +1696,9 @@ def main():
             quality=args.quality,
         )
     elif args.action == "test_relay_gateway":
-        action_test_relay_gateway(args.probe, args.key_id)
+        action_test_relay_gateway(args.probe, args.key_id, bool(getattr(args, "live_probe", False)))
+    elif args.action == "sync_gateway_quotas":
+        action_sync_gateway_quotas(args.key_id)
     elif args.action == "fetch_account_about":
         action_fetch_account_about(args.target, args.target_id, args.session)
 

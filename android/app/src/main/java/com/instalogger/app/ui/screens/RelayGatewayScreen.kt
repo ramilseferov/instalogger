@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -111,6 +112,7 @@ import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
 import com.instalogger.app.engine.gateway.GatewayKeySlot
 import com.instalogger.app.engine.gateway.GatewayKeyStatus
+import com.instalogger.app.engine.gateway.GatewayProviderId
 import com.instalogger.app.engine.gateway.GatewayQuotaPlan
 import com.instalogger.app.engine.gateway.GatewayRoutingMode
 import com.instalogger.app.engine.gateway.GatewayTestReport
@@ -146,11 +148,14 @@ fun RelayGatewayScreen(
     var showAddKeyForm by remember(state.keys.isEmpty()) { mutableStateOf(state.keys.isEmpty()) }
     var keyDraft by remember { mutableStateOf("") }
     var labelDraft by remember { mutableStateOf("") }
+    var selectedProvider by remember { mutableStateOf(GatewayProviderId.APISH) }
+    var customBaseUrlDraft by remember { mutableStateOf("") }
     var selectedNewPlan by remember { mutableStateOf(GatewayQuotaPlan.FREE) }
     var showKeyText by remember { mutableStateOf(false) }
     var addKeyError by remember { mutableStateOf<String?>(null) }
 
     var testingKeyId by remember { mutableStateOf<String?>(null) }
+    var isSyncingQuotas by remember { mutableStateOf(false) }
     var testReport by remember { mutableStateOf<GatewayTestReport?>(null) }
     var advancedExpanded by remember { mutableStateOf(false) }
     var endpointDraft by remember(state.baseUrl) { mutableStateOf(state.baseUrl) }
@@ -269,6 +274,45 @@ fun RelayGatewayScreen(
                                 )
                             }
 
+                            if (state.supportsZeroCreditSyncCount > 0) {
+                                TextButton(
+                                    onClick = {
+                                        if (!isSyncingQuotas) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            isSyncingQuotas = true
+                                            scope.launch {
+                                                val items = withContext(Dispatchers.IO) {
+                                                    app.relayGatewayClient.syncQuotas()
+                                                }
+                                                isSyncingQuotas = false
+                                                val okCount = items.count { it.ok }
+                                                val msg = if (okCount > 0) {
+                                                    context.getString(R.string.gateway_sync_quotas_done, okCount)
+                                                } else {
+                                                    context.getString(R.string.gateway_sync_quotas_failed)
+                                                }
+                                                snackbarHostState.showSnackbar(msg)
+                                            }
+                                        }
+                                    },
+                                    enabled = !isSyncingQuotas,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.testTag("gateway_sync_quotas_button")
+                                ) {
+                                    if (isSyncingQuotas) {
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.gateway_sync_quotas_btn),
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
                             if (state.keys.size < RelayGatewayManager.MAX_KEYS) {
                                 TextButton(
                                     onClick = {
@@ -295,6 +339,10 @@ fun RelayGatewayScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+
+                        if (state.keys.isNotEmpty()) {
+                            GatewayCapabilityCoverageStrip(state = state)
+                        }
 
                         // Existing Key Slots
                         if (state.keys.isEmpty()) {
@@ -373,6 +421,36 @@ fun RelayGatewayScreen(
                                     modifier = Modifier.padding(14.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
+                                    Text(
+                                        text = stringResource(R.string.gateway_provider_label),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        GatewayProviderId.entries.forEach { provider ->
+                                            val sel = selectedProvider == provider
+                                            FilterChip(
+                                                selected = sel,
+                                                onClick = {
+                                                    selectedProvider = provider
+                                                    addKeyError = null
+                                                },
+                                                label = { Text(provider.displayName, fontSize = 11.5.sp) },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = AccentBlue.copy(alpha = 0.16f),
+                                                    selectedLabelColor = AccentBlue
+                                                ),
+                                                modifier = Modifier.testTag("gateway_provider_${provider.key}")
+                                            )
+                                        }
+                                    }
+
                                     OutlinedTextField(
                                         value = labelDraft,
                                         onValueChange = { labelDraft = it.take(32) },
@@ -384,9 +462,12 @@ fun RelayGatewayScreen(
 
                                     OutlinedTextField(
                                         value = keyDraft,
-                                        onValueChange = {
-                                            keyDraft = it
+                                        onValueChange = { nextKey ->
+                                            keyDraft = nextKey
                                             addKeyError = null
+                                            GatewayProviderId.detectFromApiKey(nextKey)?.let { detected ->
+                                                selectedProvider = detected
+                                            }
                                         },
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -419,6 +500,28 @@ fun RelayGatewayScreen(
                                         }
                                     )
 
+                                    if (selectedProvider == GatewayProviderId.CUSTOM) {
+                                        OutlinedTextField(
+                                            value = customBaseUrlDraft,
+                                            onValueChange = {
+                                                customBaseUrlDraft = it
+                                                addKeyError = null
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("gateway_custom_base_url_input"),
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(12.dp),
+                                            placeholder = {
+                                                Text(
+                                                    text = stringResource(R.string.gateway_custom_base_url_hint),
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 12.sp
+                                                )
+                                            }
+                                        )
+                                    }
+
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -449,6 +552,9 @@ fun RelayGatewayScreen(
                                                 val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
                                                 if (pasted.isNotEmpty()) {
                                                     keyDraft = pasted
+                                                    GatewayProviderId.detectFromApiKey(pasted)?.let { detected ->
+                                                        selectedProvider = detected
+                                                    }
                                                     addKeyError = null
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 }
@@ -466,12 +572,19 @@ fun RelayGatewayScreen(
                                                 val res = app.relayGatewayManager.addApiKey(
                                                     rawKey = keyDraft,
                                                     label = labelDraft,
-                                                    plan = selectedNewPlan
+                                                    plan = selectedNewPlan,
+                                                    provider = selectedProvider,
+                                                    baseUrl = if (selectedProvider == GatewayProviderId.CUSTOM) {
+                                                        customBaseUrlDraft.trim().ifBlank { null }
+                                                    } else {
+                                                        null
+                                                    }
                                                 )
                                                 res.fold(
                                                     onSuccess = {
                                                         keyDraft = ""
                                                         labelDraft = ""
+                                                        customBaseUrlDraft = ""
                                                         showKeyText = false
                                                         addKeyError = null
                                                         showAddKeyForm = false
@@ -930,7 +1043,7 @@ private fun GatewayKeySlotRow(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Box(
@@ -939,6 +1052,19 @@ private fun GatewayKeySlotRow(
                             .clip(CircleShape)
                             .background(statusColor)
                     )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = AccentBlue.copy(alpha = 0.13f)
+                    ) {
+                        Text(
+                            text = slot.provider.displayName,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AccentBlue,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            maxLines = 1
+                        )
+                    }
                     Text(
                         text = slot.label,
                         style = MaterialTheme.typography.titleSmall,
@@ -950,7 +1076,8 @@ private fun GatewayKeySlotRow(
                         text = slot.maskedKey,
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
                     )
                 }
 
@@ -974,10 +1101,26 @@ private fun GatewayKeySlotRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    val unitText = if (slot.creditsUnit == "usd_cents") {
+                        String.format(Locale.US, "$%.2f / $%.2f", slot.monthlyUsed / 100.0, slot.monthlyLimit / 100.0)
+                    } else {
+                        "${numFmt.format(slot.monthlyUsed)} / ${numFmt.format(slot.monthlyLimit)} (${slot.plan.shortLabel})"
+                    }
+                    val remoteSuffix = slot.remoteRemaining?.let { rem ->
+                        val remFmt = if (slot.creditsUnit == "usd_cents") {
+                            String.format(Locale.US, "$%.2f", rem / 100.0)
+                        } else {
+                            numFmt.format(rem)
+                        }
+                        " · ${stringResource(R.string.gateway_remote_remaining_short, remFmt)}"
+                    }.orEmpty()
                     Text(
-                        text = "${numFmt.format(slot.monthlyUsed)} / ${numFmt.format(slot.monthlyLimit)} (${slot.plan.shortLabel})",
+                        text = unitText + remoteSuffix,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                     if (slot.lastLatencyMs > 0L) {
                         Text(
@@ -1293,3 +1436,67 @@ private fun GatewayFeatureToggleRow(
         )
     }
 }
+
+@Composable
+private fun GatewayCapabilityCoverageStrip(state: RelayGatewayState) {
+    val coverage = remember(state.keys) { state.capabilityCoverage() }
+    val caps = listOf(
+        "profiles" to R.string.gateway_cap_profiles,
+        "posts" to R.string.gateway_cap_posts,
+        "reels" to R.string.gateway_cap_reels,
+        "stories" to R.string.gateway_cap_stories,
+        "highlights" to R.string.gateway_cap_highlights,
+        "comments" to R.string.gateway_cap_comments,
+        "tagged_posts" to R.string.gateway_cap_tagged,
+        "audience" to R.string.gateway_cap_audience
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = stringResource(R.string.gateway_coverage_title),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            caps.forEach { (capKey, labelRes) ->
+                val providers = coverage[capKey].orEmpty()
+                val covered = providers.isNotEmpty()
+                val tint = if (covered) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (covered) StatusGreen.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                    border = BorderStroke(
+                        0.6.dp,
+                        if (covered) StatusGreen.copy(alpha = 0.32f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(tint)
+                        )
+                        Text(
+                            text = if (covered) "${stringResource(labelRes)} (${providers.size})" else stringResource(labelRes),
+                            fontSize = 10.5.sp,
+                            fontWeight = if (covered) FontWeight.SemiBold else FontWeight.Normal,
+                            color = tint,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

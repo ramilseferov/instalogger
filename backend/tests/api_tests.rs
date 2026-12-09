@@ -374,3 +374,79 @@ async fn cross_origin_and_bruteforce_are_blocked() {
         .unwrap();
     assert_eq!(throttled.status(), StatusCode::TOO_MANY_REQUESTS);
 }
+
+#[tokio::test]
+async fn multi_provider_gateway_auto_detect_ssrf_and_coverage() {
+    let db = Database::init(":memory:").unwrap();
+    let notify = Arc::new(Notifier::new(db.clone()));
+    let worker = Arc::new(WorkerBridge::new("engine/worker.py".into()));
+    let (scheduler, _) = Scheduler::new(db.clone(), notify, worker);
+    let app = create_router(db.clone(), Arc::new(scheduler));
+
+    // Add API.SH key via prefix auto-detection
+    let add_apish = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/gateway")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"add_key":{"label":"My APISH","api_key":"ash_live_demo1234567890"}}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(add_apish.status(), StatusCode::OK);
+    let body_bytes = http_body_util::BodyExt::collect(add_apish.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    let v: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(v["gateway"]["keys"][0]["provider"], "apish");
+    assert_eq!(v["gateway"]["keys"][0]["key_masked"], "••••7890");
+    assert_eq!(v["gateway"]["capability_coverage"]["highlights"]["covered"], true);
+    assert_eq!(v["gateway"]["capability_coverage"]["stories"]["covered"], false);
+
+    // Add Extracto key -> active 24h stories coverage becomes true
+    let add_ext = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/gateway")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"add_key":{"api_key":"ext_live_demo_secret_9999"}}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(add_ext.status(), StatusCode::OK);
+    let body_bytes = http_body_util::BodyExt::collect(add_ext.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    let v2: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(v2["gateway"]["keys"][1]["provider"], "extracto");
+    assert_eq!(v2["gateway"]["capability_coverage"]["stories"]["covered"], true);
+
+    // SSRF custom base_url must be rejected with 400
+    let ssrf_req = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/gateway")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"add_key":{"provider":"custom","base_url":"https://127.0.0.1:8080/api","api_key":"custom_key_12345678"}}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ssrf_req.status(), StatusCode::BAD_REQUEST);
+}
+

@@ -247,9 +247,11 @@ impl App {
             BgResult::GatewayTested(report, gw) => {
                 self.gateway = gw;
                 if report.ok {
+                    let prov = report.provider.as_deref().unwrap_or("Cloud API");
+                    let z = if report.zero_credit { " · 0-cr" } else { "" };
                     self.toast(
                         ToastKind::Ok,
-                        format!("Cloud API OK (HTTP {} · {} ms)", report.http_code, report.latency_ms),
+                        format!("{} OK (HTTP {} · {} ms{})", prov, report.http_code, report.latency_ms, z),
                     );
                 } else {
                     self.toast(
@@ -258,6 +260,21 @@ impl App {
                     );
                 }
                 self.gateway_last_test = Some(report);
+            }
+            BgResult::GatewayQuotasSynced(resp) => {
+                self.gateway = resp.gateway;
+                clamp_index(&mut self.gateway_selected, self.gateway.keys.len());
+                if resp.status == "error" {
+                    self.toast(
+                        ToastKind::Err,
+                        resp.message.unwrap_or_else(|| "Balance sync failed".into()),
+                    );
+                } else {
+                    self.toast(
+                        ToastKind::Ok,
+                        format!("Synced {} balance(s) (0 credits used)", resp.synced),
+                    );
+                }
             }
             BgResult::Shield(st) => {
                 self.shield = st;
@@ -309,6 +326,7 @@ impl App {
                 logs,
                 pool,
                 batch_comments,
+                activity_heatmap,
             } => {
                 self.detail_target = Some(target);
                 self.detail_history = history;
@@ -320,6 +338,12 @@ impl App {
                 self.detail_logs = logs;
                 self.detail_pool = pool;
                 self.detail_batch_comments = batch_comments;
+                self.detail_activity = activity_heatmap;
+            }
+            BgResult::ActivityHeatmapLoaded { target_id, heatmap } => {
+                if self.detail_target.as_ref().is_some_and(|t| t.id == target_id) {
+                    self.detail_activity = Some(heatmap);
+                }
             }
             BgResult::CommentsLoaded(sc, list) => {
                 self.detail_comments_shortcode = sc.clone();

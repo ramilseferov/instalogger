@@ -2,7 +2,8 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 use super::dto::{
-    GatewaySnapshot, GatewayTestResult, NetworkShieldConfig, NetworkShieldStatus, RouteProbeResult,
+    GatewayQuotaSyncResponse, GatewaySnapshot, GatewayTestResult, NetworkShieldConfig,
+    NetworkShieldStatus, RouteProbeResult,
 };
 use super::{ApiClient, ApiError};
 
@@ -21,6 +22,7 @@ impl ApiClient {
         &self,
         probe_username: Option<&str>,
         key_id: Option<&str>,
+        live_probe: bool,
     ) -> Result<(GatewayTestResult, GatewaySnapshot), ApiError> {
         let v = self
             .req_value(
@@ -28,7 +30,8 @@ impl ApiClient {
                 "/api/gateway/test",
                 Some(json!({
                     "probe_username": probe_username,
-                    "key_id": key_id
+                    "key_id": key_id,
+                    "live_probe": live_probe
                 })),
                 &[],
             )
@@ -38,6 +41,19 @@ impl ApiClient {
         let gw = serde_json::from_value(v.get("gateway").cloned().unwrap_or_else(|| json!({})))
             .unwrap_or_default();
         Ok((res, gw))
+    }
+
+    pub async fn sync_gateway_quotas(
+        &self,
+        key_id: Option<&str>,
+    ) -> Result<GatewayQuotaSyncResponse, ApiError> {
+        self.req_json(
+            Method::POST,
+            "/api/gateway/sync-quotas",
+            Some(json!({ "key_id": key_id })),
+            &[],
+        )
+        .await
     }
 
     pub async fn get_network_status(&self) -> Result<NetworkShieldStatus, ApiError> {

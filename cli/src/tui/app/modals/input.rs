@@ -56,8 +56,24 @@ impl App {
                 if val.is_empty() {
                     return;
                 }
+                let (provider_opt, raw_key) = match val.split_once(':') {
+                    Some((pfx, rest))
+                        if matches!(
+                            pfx.trim().to_ascii_lowercase().as_str(),
+                            "apish" | "api.sh" | "extracto" | "hasdata" | "apify" | "scraperapi" | "custom"
+                        ) && !rest.trim().is_empty() =>
+                    {
+                        (Some(pfx.trim().to_ascii_lowercase()), rest.trim().to_string())
+                    }
+                    _ => (None, val),
+                };
                 tokio::spawn(async move {
-                    match api.update_gateway(json!({ "add_key": { "api_key": val } })).await {
+                    let payload = if let Some(prov) = provider_opt {
+                        json!({ "add_key": { "api_key": raw_key, "provider": prov } })
+                    } else {
+                        json!({ "add_key": { "api_key": raw_key } })
+                    };
+                    match api.update_gateway(payload).await {
                         Ok(gw) => {
                             let _ = tx.send(BgResult::Gateway(gw)).await;
                             let _ = tx.send(BgResult::Toast(ToastKind::Ok, "API key added".into())).await;

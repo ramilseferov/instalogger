@@ -78,6 +78,7 @@ pub fn create_router_with_shield(
         .route("/targets/{id}/interval", post(targets::set_target_interval))
         .route("/targets/{id}/policies", post(targets::set_target_policies))
         .route("/targets/{id}/history", get(targets::get_target_history))
+        .route("/targets/{id}/activity-heatmap", get(targets::get_target_activity_heatmap))
         .route("/targets/{id}/check-now", post(targets::check_target_now))
         .route("/targets/{id}/sync-media", post(targets::sync_target_media))
         .route(
@@ -155,6 +156,7 @@ pub fn create_router_with_shield(
             get(gateway::get_gateway).post(gateway::update_gateway),
         )
         .route("/gateway/test", post(gateway::test_gateway))
+        .route("/gateway/sync-quotas", post(gateway::sync_gateway_quotas))
         .route("/network/status", get(network::get_status))
         .route(
             "/network/config",

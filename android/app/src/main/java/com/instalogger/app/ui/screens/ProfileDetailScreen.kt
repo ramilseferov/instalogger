@@ -599,6 +599,18 @@ fun ProfileDetailScreen(
                     )
                 }
 
+                // 3b. Activity Rhythm & Contribution Heatmap Card (zero extra API calls)
+                item(key = "activity_heatmap") {
+                    ActivityHeatmapCard(
+                        posts = posts,
+                        archivedStories = archivedStories,
+                        highlightMedia = allHighlightMedia,
+                        reposts = reposts,
+                        changeLogs = logs,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
+                }
+
                 // 4. Sliding Pill Tab Selector
                 val activePosts = posts.filter { !it.isVanished }
                 val totalPostsCount = target?.let { maxOf(it.mediaCount, activePosts.size.toLong()).toInt() } ?: activePosts.size

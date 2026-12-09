@@ -21,6 +21,7 @@ import { MediaGallery } from './MediaGallery';
 import { AvatarHistoryModal } from './AvatarHistoryModal';
 import { FollowersModal } from './FollowersModal';
 import { FollowerGrowthChart } from './FollowerGrowthChart';
+import { ActivityHeatmap } from './ActivityHeatmap';
 import { HighlightCirclesRow } from './HighlightCirclesRow';
 import { InstagramStoryViewerModal } from './InstagramStoryViewerModal';
 import { RepostsGallery } from './RepostsGallery';
@@ -785,6 +786,8 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
         </Card>
 
         <FollowerGrowthChart targetId={target.id} />
+
+        <ActivityHeatmap targetId={target.id} />
 
         {/* Smooth Collapsible Per-Profile Batching Panel */}
         <div className={`collapse-grid ${showPoolPanel && pool ? 'is-open' : ''}`}>

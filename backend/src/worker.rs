@@ -125,6 +125,41 @@ pub struct RelayGatewayTestResult {
     pub message: String,
     #[serde(default)]
     pub sample_username: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub zero_credit: bool,
+    #[serde(default)]
+    pub remote_remaining: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelayQuotaSyncItem {
+    pub key_id: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub skipped: bool,
+    #[serde(default)]
+    pub remaining: Option<i64>,
+    #[serde(default)]
+    pub used: Option<i64>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelayQuotaSyncResult {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub synced: usize,
+    #[serde(default)]
+    pub results: Vec<RelayQuotaSyncItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -701,6 +736,7 @@ impl WorkerBridge {
         &self,
         probe: &str,
         key_id: Option<&str>,
+        live_probe: bool,
     ) -> Result<RelayGatewayTestResult> {
         let mut cmd = self.python_cmd();
         cmd.arg(&self.script_path)
@@ -709,6 +745,9 @@ impl WorkerBridge {
             .arg(probe);
         if let Some(kid) = key_id {
             cmd.arg("--key-id").arg(kid);
+        }
+        if live_probe {
+            cmd.arg("--live-probe");
         }
         let output = cmd.output().await?;
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -728,6 +767,33 @@ impl WorkerBridge {
         }
         let parsed: RelayGatewayTestResult = serde_json::from_str(last_line)
             .map_err(|e| anyhow!("Invalid test_relay_gateway JSON: {}", e))?;
+        Ok(parsed)
+    }
+
+    pub async fn sync_relay_quotas(&self, key_id: Option<&str>) -> Result<RelayQuotaSyncResult> {
+        let mut cmd = self.python_cmd();
+        cmd.arg(&self.script_path).arg("sync_gateway_quotas");
+        if let Some(kid) = key_id {
+            cmd.arg("--key-id").arg(kid);
+        }
+        let output = cmd.output().await?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Self::forward_worker_stderr("sync_gateway_quotas", &stderr);
+        let last_line = stdout
+            .lines()
+            .rev()
+            .find(|l| l.trim().starts_with('{'))
+            .unwrap_or("");
+        if !output.status.success() || last_line.is_empty() {
+            return Err(anyhow!(
+                "Worker sync_gateway_quotas failed (exit {:?}): {}",
+                output.status.code(),
+                stderr.trim()
+            ));
+        }
+        let parsed: RelayQuotaSyncResult = serde_json::from_str(last_line)
+            .map_err(|e| anyhow!("Invalid sync_gateway_quotas JSON: {}", e))?;
         Ok(parsed)
     }
 

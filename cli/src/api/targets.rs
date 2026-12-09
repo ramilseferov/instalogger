@@ -2,9 +2,9 @@ use reqwest::Method;
 use serde_json::{json, Value};
 
 use super::dto::{
-    ArchivedMedia, BatchArchiveStatus, ChangeLog, CommentTracker, EnrichedRepostItem,
-    FollowerHistoryPoint, MediaAsset, PostComment, RelationshipsResponse, RepostCacheStats,
-    Target, TargetAboutResponse, TargetPoolConfig,
+    ActivityHeatmapData, ArchivedMedia, BatchArchiveStatus, ChangeLog, CommentTracker,
+    EnrichedRepostItem, FollowerHistoryPoint, MediaAsset, PostComment, RelationshipsResponse,
+    RepostCacheStats, Target, TargetAboutResponse, TargetPoolConfig,
 };
 use super::{ApiClient, ApiError};
 
@@ -175,6 +175,27 @@ impl ApiClient {
             &format!("/api/targets/{}/history", id),
             &[("range", range.to_string())],
             "history",
+        )
+        .await
+    }
+
+    pub async fn get_target_activity_heatmap(
+        &self,
+        id: &str,
+        range: &str,
+        category: &str,
+        tz_offset: i32,
+    ) -> Result<ActivityHeatmapData, ApiError> {
+        self.req_object_field(
+            Method::GET,
+            &format!("/api/targets/{}/activity-heatmap", id),
+            None,
+            &[
+                ("range", range.to_string()),
+                ("category", category.to_string()),
+                ("tz_offset", tz_offset.to_string()),
+            ],
+            "heatmap",
         )
         .await
     }

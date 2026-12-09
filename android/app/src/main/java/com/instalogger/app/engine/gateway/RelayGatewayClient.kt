@@ -1,7 +1,6 @@
 package com.instalogger.app.engine.gateway
 
 import android.os.SystemClock
-import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
@@ -15,14 +14,16 @@ import com.instalogger.app.engine.media.CarouselSlideHint
 import com.instalogger.app.util.AppLogger
 import com.instalogger.app.util.TimestampNormalizer
 import com.instalogger.app.util.cleanDisplayText
-import okhttp3.MediaType.Companion.toMediaType
+import com.instalogger.app.engine.gateway.providers.ApiShProvider
+import com.instalogger.app.engine.gateway.providers.ApifyProvider
+import com.instalogger.app.engine.gateway.providers.ExtractoProvider
+import com.instalogger.app.engine.gateway.providers.GatewayProviderAdapter
+import com.instalogger.app.engine.gateway.providers.HasDataProvider
+import com.instalogger.app.engine.gateway.providers.ProviderCallOutcome
+import com.instalogger.app.engine.gateway.providers.ScraperApiProvider
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 
 enum class GatewayCallStatus {
     SUCCESS,
@@ -67,19 +68,45 @@ data class GatewayTestReport(
     val latencyMs: Long,
     val httpCode: Int,
     val message: String,
-    val sampleUsername: String? = null
+    val sampleUsername: String? = null,
+    val provider: GatewayProviderId? = null,
+    val zeroCredit: Boolean = false,
+    val remoteRemaining: Int? = null
+)
+
+data class GatewayQuotaSyncItem(
+    val keyId: String,
+    val provider: GatewayProviderId,
+    val ok: Boolean,
+    val skipped: Boolean,
+    val remaining: Int? = null,
+    val used: Int? = null,
+    val limit: Int? = null,
+    val message: String
 )
 
 /**
- * Provider-agnostic HTTPS JSON relay client for public Instagram data.
- * Sends Authorization: Bearer strictly to the validated Gateway endpoint with redirects disabled.
+ * Multi-provider HTTPS Cloud API Gateway client for public Instagram data.
+ * Routes each capability to the best configured provider adapter with host-pinned credentials,
+ * redirects disabled, automatic cross-provider failover, and 0-credit quota synchronization.
  */
 class RelayGatewayClient(
     val manager: RelayGatewayManager,
     httpClient: OkHttpClient? = null
 ) {
-    private val gson = Gson()
     private val paceLock = Any()
+
+    private val adapters: Map<GatewayProviderId, GatewayProviderAdapter> = mapOf(
+        GatewayProviderId.APISH to ApiShProvider(),
+        GatewayProviderId.EXTRACTO to ExtractoProvider(),
+        GatewayProviderId.HASDATA to HasDataProvider(),
+        GatewayProviderId.APIFY to ApifyProvider(),
+        GatewayProviderId.SCRAPERAPI to ScraperApiProvider(GatewayProviderId.SCRAPERAPI),
+        GatewayProviderId.CUSTOM to ScraperApiProvider(GatewayProviderId.CUSTOM)
+    )
+
+    private fun adapterFor(provider: GatewayProviderId): GatewayProviderAdapter =
+        adapters[provider] ?: adapters.getValue(GatewayProviderId.SCRAPERAPI)
 
     fun getConfiguredHost(): String? {
         return runCatching {
@@ -116,7 +143,9 @@ class RelayGatewayClient(
     }
 
     private fun <T> putCached(cacheKey: String, res: GatewayCallResult<T>): GatewayCallResult<T> {
-        if (res.status == GatewayCallStatus.SUCCESS || res.status == GatewayCallStatus.EMPTY || res.status == GatewayCallStatus.PARTIAL || res.status == GatewayCallStatus.NOT_FOUND) {
+        if (res.status == GatewayCallStatus.SUCCESS || res.status == GatewayCallStatus.EMPTY ||
+            res.status == GatewayCallStatus.PARTIAL || res.status == GatewayCallStatus.NOT_FOUND
+        ) {
             responseCache[cacheKey] = CachedGatewayResult(System.currentTimeMillis(), res)
         }
         return res
@@ -129,135 +158,135 @@ class RelayGatewayClient(
 
     fun fetchUserInfo(username: String, bypassCache: Boolean = false): GatewayCallResult<InstagramProfileSnapshot?> {
         val clean = sanitizeUsername(username)
-        val cacheKey = "userInfo:$clean"
-        if (!bypassCache) {
-            getCached<InstagramProfileSnapshot?>(cacheKey, USER_INFO_CACHE_TTL_MS)?.let { return it }
-        }
-        val raw = executePost("userInfo", mapOf("username" to clean))
-        if (!raw.isHttpOk) {
-            val errRes = raw.toErrorResult<InstagramProfileSnapshot?>(null)
-            return if (errRes.status == GatewayCallStatus.NOT_FOUND) putCached(cacheKey, errRes) else errRes
-        }
-        if (looksLikeNotFoundPayload(raw.root)) {
-            AppLogger.w(TAG, "Gateway /userInfo(@$clean) explicitly reported NOT_FOUND")
-            return putCached(
-                cacheKey,
-                GatewayCallResult(
-                    GatewayCallStatus.NOT_FOUND,
-                    null,
-                    errorMessage = "Profile @$clean does not exist",
-                    latencyMs = raw.latencyMs,
-                    httpCode = raw.httpCode
-                )
-            )
-        }
-        val parsed = parseUserInfo(raw.root, clean)
-        return if (parsed != null) {
-            putCached(cacheKey, GatewayCallResult(GatewayCallStatus.SUCCESS, parsed, latencyMs = raw.latencyMs, httpCode = raw.httpCode))
-        } else {
-            AppLogger.w(TAG, "Gateway /userInfo(@$clean) returned empty user object -> treating as NOT_FOUND")
-            GatewayCallResult(
-                GatewayCallStatus.NOT_FOUND,
-                null,
-                errorMessage = "Profile payload missing user data",
-                latencyMs = raw.latencyMs,
-                httpCode = raw.httpCode
-            )
+        return executeRouted(
+            capability = "profiles",
+            endpointTag = "userInfo",
+            cacheKey = if (bypassCache) null else "userInfo:$clean",
+            ttlMs = USER_INFO_CACHE_TTL_MS,
+            emptyValue = null
+        ) { adapter, slot, apiKey, globalBase ->
+            adapter.fetchUserInfo(client, slot, apiKey, clean, globalBase)
         }
     }
 
     fun fetchStories(username: String, bypassCache: Boolean = false): GatewayCallResult<List<GatewayStoryMedia>> {
         val clean = sanitizeUsername(username)
-        val cacheKey = "stories:$clean"
-        if (!bypassCache) {
-            getCached<List<GatewayStoryMedia>>(cacheKey, STORIES_CACHE_TTL_MS)?.let { return it }
+        return executeRouted(
+            capability = "stories",
+            endpointTag = "stories",
+            cacheKey = if (bypassCache) null else "stories:$clean",
+            ttlMs = STORIES_CACHE_TTL_MS,
+            emptyValue = emptyList()
+        ) { adapter, slot, apiKey, globalBase ->
+            adapter.fetchStories(client, slot, apiKey, clean, globalBase)
         }
-        val raw = executePost("stories", mapOf("username" to clean))
-        if (!raw.isHttpOk) return raw.toErrorResult(emptyList())
-        return putCached(cacheKey, parseStoriesEnvelope(raw.root, raw.latencyMs, raw.httpCode))
     }
 
     fun fetchHighlights(username: String, bypassCache: Boolean = false): GatewayCallResult<List<InstagramHighlight>> {
         val clean = sanitizeUsername(username)
-        val cacheKey = "highlights:$clean"
-        if (!bypassCache) {
-            getCached<List<InstagramHighlight>>(cacheKey, HIGHLIGHTS_CACHE_TTL_MS)?.let { return it }
+        return executeRouted(
+            capability = "highlights",
+            endpointTag = "highlights",
+            cacheKey = if (bypassCache) null else "highlights:$clean",
+            ttlMs = HIGHLIGHTS_CACHE_TTL_MS,
+            emptyValue = emptyList()
+        ) { adapter, slot, apiKey, globalBase ->
+            adapter.fetchHighlights(client, slot, apiKey, clean, globalBase)
         }
-        val raw = executePost("highlights", mapOf("username" to clean))
-        if (!raw.isHttpOk) return raw.toErrorResult(emptyList())
-        return putCached(cacheKey, parseHighlightsEnvelope(raw.root, raw.latencyMs, raw.httpCode))
     }
 
     fun fetchHighlightStories(highlightId: String, bypassCache: Boolean = false): GatewayCallResult<List<InstagramHighlightItem>> {
         val normalizedId = normalizeHighlightId(highlightId)
-        val cacheKey = "highlightStories:$normalizedId"
-        if (!bypassCache) {
-            getCached<List<InstagramHighlightItem>>(cacheKey, HIGHLIGHT_ITEMS_CACHE_TTL_MS)?.let { return it }
+        return executeRouted(
+            capability = "highlight_items",
+            endpointTag = "highlightStories",
+            cacheKey = if (bypassCache) null else "highlightStories:$normalizedId",
+            ttlMs = HIGHLIGHT_ITEMS_CACHE_TTL_MS,
+            emptyValue = emptyList()
+        ) { adapter, slot, apiKey, globalBase ->
+            adapter.fetchHighlightStories(client, slot, apiKey, normalizedId, globalBase)
         }
-        val raw = executePost("highlightStories", mapOf("highlightId" to normalizedId))
-        if (!raw.isHttpOk) return raw.toErrorResult(emptyList())
-        val storiesRes = parseStoriesEnvelope(raw.root, raw.latencyMs, raw.httpCode)
-        val mapped = storiesRes.data.map { item ->
-            val resolvedMs = TimestampNormalizer.toEpochMillis(
-                item.takenAtMs.takeIf { it > 0L } ?: item.takenAtSec,
-                fallbackMs = 0L
-            )
-            InstagramHighlightItem(
-                id = item.id,
-                highlightId = normalizedId,
-                mediaType = item.mediaType,
-                mediaUrl = item.mediaUrl,
-                takenAt = resolvedMs
-            )
-        }
-        return putCached(
-            cacheKey,
-            GatewayCallResult(
-                status = storiesRes.status,
-                data = mapped,
-                hasNextPage = storiesRes.hasNextPage,
-                errorMessage = storiesRes.errorMessage,
-                latencyMs = raw.latencyMs,
-                httpCode = raw.httpCode
-            )
-        )
     }
 
     fun fetchPosts(username: String, bypassCache: Boolean = false): GatewayCallResult<List<InstagramPostItem>> {
         val clean = sanitizeUsername(username)
-        val cacheKey = "posts:$clean"
-        if (!bypassCache) {
-            getCached<List<InstagramPostItem>>(cacheKey, POSTS_CACHE_TTL_MS)?.let { return it }
+        return executeRouted(
+            capability = "posts",
+            endpointTag = "posts",
+            cacheKey = if (bypassCache) null else "posts:$clean",
+            ttlMs = POSTS_CACHE_TTL_MS,
+            emptyValue = emptyList()
+        ) { adapter, slot, apiKey, globalBase ->
+            adapter.fetchPosts(client, slot, apiKey, clean, globalBase)
         }
-        return putCached(cacheKey, fetchMediaCollection("posts", clean))
     }
 
     fun fetchReels(username: String, bypassCache: Boolean = false): GatewayCallResult<List<InstagramPostItem>> {
         val clean = sanitizeUsername(username)
-        val cacheKey = "reels:$clean"
-        if (!bypassCache) {
-            getCached<List<InstagramPostItem>>(cacheKey, POSTS_CACHE_TTL_MS)?.let { return it }
+        return executeRouted(
+            capability = "reels",
+            endpointTag = "reels",
+            cacheKey = if (bypassCache) null else "reels:$clean",
+            ttlMs = POSTS_CACHE_TTL_MS,
+            emptyValue = emptyList()
+        ) { adapter, slot, apiKey, globalBase ->
+            adapter.fetchReels(client, slot, apiKey, clean, globalBase)
         }
-        return putCached(cacheKey, fetchMediaCollection("reels", clean))
     }
 
-    fun fetchTaggedPosts(username: String): GatewayCallResult<List<InstagramPostItem>> =
-        fetchMediaCollection("taggedPosts", sanitizeUsername(username))
+    fun fetchTaggedPosts(username: String): GatewayCallResult<List<InstagramPostItem>> {
+        val clean = sanitizeUsername(username)
+        return executeRouted(
+            capability = "tagged_posts",
+            endpointTag = "taggedPosts",
+            cacheKey = "taggedPosts:$clean",
+            ttlMs = POSTS_CACHE_TTL_MS,
+            emptyValue = emptyList()
+        ) { adapter, slot, apiKey, globalBase ->
+            adapter.fetchTaggedPosts(client, slot, apiKey, clean, globalBase)
+        }
+    }
 
-    fun fetchFollowers(username: String): GatewayCallResult<List<InstagramUserSummary>> =
-        fetchUserCollection("followers", sanitizeUsername(username))
+    fun fetchFollowers(username: String): GatewayCallResult<List<InstagramUserSummary>> {
+        val clean = sanitizeUsername(username)
+        return executeRouted(
+            capability = "audience",
+            endpointTag = "followers",
+            cacheKey = null,
+            ttlMs = 0L,
+            emptyValue = emptyList()
+        ) { adapter, slot, apiKey, globalBase ->
+            adapter.fetchFollowers(client, slot, apiKey, clean, globalBase)
+        }
+    }
 
-    fun fetchFollowings(username: String): GatewayCallResult<List<InstagramUserSummary>> =
-        fetchUserCollection("followings", sanitizeUsername(username))
+    fun fetchFollowings(username: String): GatewayCallResult<List<InstagramUserSummary>> {
+        val clean = sanitizeUsername(username)
+        return executeRouted(
+            capability = "audience",
+            endpointTag = "followings",
+            cacheKey = null,
+            ttlMs = 0L,
+            emptyValue = emptyList()
+        ) { adapter, slot, apiKey, globalBase ->
+            adapter.fetchFollowings(client, slot, apiKey, clean, globalBase)
+        }
+    }
 
     fun fetchComments(shortcode: String): GatewayCallResult<List<InstagramCommentItem>> {
         val clean = shortcode.trim()
         if (clean.isEmpty()) {
             return GatewayCallResult(GatewayCallStatus.API_ERROR, emptyList(), errorMessage = "Empty shortcode")
         }
-        val raw = executePost("comments", mapOf("shortcode" to clean))
-        if (!raw.isHttpOk) return raw.toErrorResult(emptyList())
-        return parseCommentsEnvelope(raw.root, raw.latencyMs, raw.httpCode)
+        return executeRouted(
+            capability = "comments",
+            endpointTag = "comments",
+            cacheKey = "comments:$clean",
+            ttlMs = HIGHLIGHT_ITEMS_CACHE_TTL_MS,
+            emptyValue = emptyList()
+        ) { adapter, slot, apiKey, globalBase ->
+            adapter.fetchComments(client, slot, apiKey, clean, globalBase)
+        }
     }
 
     fun fetchLikers(shortcode: String): GatewayCallResult<List<InstagramUserSummary>> {
@@ -265,12 +294,88 @@ class RelayGatewayClient(
         if (clean.isEmpty()) {
             return GatewayCallResult(GatewayCallStatus.API_ERROR, emptyList(), errorMessage = "Empty shortcode")
         }
-        val raw = executePost("likers", mapOf("shortcode" to clean))
-        if (!raw.isHttpOk) return raw.toErrorResult(emptyList())
-        return parseUsersEnvelope(raw.root, raw.latencyMs, raw.httpCode)
+        return executeRouted(
+            capability = "audience",
+            endpointTag = "likers",
+            cacheKey = null,
+            ttlMs = 0L,
+            emptyValue = emptyList()
+        ) { adapter, slot, apiKey, globalBase ->
+            adapter.fetchLikers(client, slot, apiKey, clean, globalBase)
+        }
     }
 
-    fun testConnection(probeUsername: String = "instagram"): GatewayTestReport {
+    fun syncQuotas(keyId: String? = null): List<GatewayQuotaSyncItem> {
+        val state = manager.state.value
+        val globalBase = state.baseUrl
+        val candidates = manager.selectCandidateKeys(preferredKeyId = keyId, includeInactiveFallback = true)
+        val results = mutableListOf<GatewayQuotaSyncItem>()
+
+        for ((slot, apiKey) in candidates) {
+            if (!slot.provider.supportsZeroCreditSync) {
+                results.add(
+                    GatewayQuotaSyncItem(
+                        keyId = slot.id,
+                        provider = slot.provider,
+                        ok = false,
+                        skipped = true,
+                        remaining = slot.remoteRemaining,
+                        used = slot.monthlyUsed,
+                        limit = slot.monthlyLimit,
+                        message = "Local counter only"
+                    )
+                )
+                continue
+            }
+            val adapter = adapterFor(slot.provider)
+            val outcome = adapter.syncQuota(client, slot, apiKey, globalBase)
+            if (outcome.status == GatewayCallStatus.SUCCESS && outcome.data != null) {
+                val snap = outcome.data
+                manager.updateKeyQuotaSync(
+                    keyId = slot.id,
+                    remoteRemaining = snap.remaining,
+                    remoteUsed = snap.used,
+                    remoteLimit = snap.limit,
+                    latencyMs = outcome.latencyMs
+                )
+                results.add(
+                    GatewayQuotaSyncItem(
+                        keyId = slot.id,
+                        provider = slot.provider,
+                        ok = true,
+                        skipped = false,
+                        remaining = snap.remaining,
+                        used = snap.used,
+                        limit = snap.limit,
+                        message = "Synced (0 credits)"
+                    )
+                )
+            } else {
+                if (outcome.markInvalidKey) {
+                    manager.recordKeyOutcome(
+                        keyId = slot.id,
+                        status = "auth_error",
+                        latencyMs = outcome.latencyMs,
+                        errorMessage = outcome.errorMessage,
+                        countUsage = false,
+                        markInvalidKey = true
+                    )
+                }
+                results.add(
+                    GatewayQuotaSyncItem(
+                        keyId = slot.id,
+                        provider = slot.provider,
+                        ok = false,
+                        skipped = false,
+                        message = outcome.errorMessage ?: outcome.status.name
+                    )
+                )
+            }
+        }
+        return results
+    }
+
+    fun testConnection(probeUsername: String = "instagram", liveProbe: Boolean = false): GatewayTestReport {
         val candidates = manager.selectCandidateKeys(includeInactiveFallback = false)
         if (candidates.isEmpty()) {
             val st = manager.state.value
@@ -288,298 +393,241 @@ class RelayGatewayClient(
                 message = msg
             )
         }
-        return testKey(candidates.first().first.id, probeUsername)
+        return testKey(candidates.first().first.id, probeUsername, liveProbe)
     }
 
-    fun testKey(keyId: String, probeUsername: String = "instagram"): GatewayTestReport {
-        val clean = sanitizeUsername(probeUsername.ifBlank { "instagram" })
-        val raw = executePost("userInfo", mapOf("username" to clean), preferredKeyId = keyId)
-        if (!raw.isHttpOk) {
-            val errRes = raw.toErrorResult<InstagramProfileSnapshot?>(null)
-            val message = when (errRes.status) {
-                GatewayCallStatus.AUTH_ERROR -> errRes.errorMessage ?: "Invalid or unauthorized API key"
-                GatewayCallStatus.RATE_LIMITED -> errRes.errorMessage ?: "Rate limit or monthly quota reached"
-                else -> errRes.errorMessage ?: "Connection check failed (${errRes.status.name})"
-            }
-            return GatewayTestReport(
+    fun testKey(keyId: String, probeUsername: String = "instagram", liveProbe: Boolean = false): GatewayTestReport {
+        val candidates = manager.selectCandidateKeys(preferredKeyId = keyId, includeInactiveFallback = true)
+        val pair = candidates.firstOrNull()
+            ?: return GatewayTestReport(
                 ok = false,
-                status = errRes.status,
-                latencyMs = errRes.latencyMs,
-                httpCode = errRes.httpCode,
-                message = message
+                status = GatewayCallStatus.AUTH_ERROR,
+                latencyMs = 0L,
+                httpCode = 0,
+                message = "API key not found"
+            )
+        val (slot, apiKey) = pair
+        val adapter = adapterFor(slot.provider)
+        val globalBase = manager.state.value.baseUrl
+
+        if (!liveProbe && slot.provider.supportsZeroCreditSync) {
+            val sync = adapter.syncQuota(client, slot, apiKey, globalBase)
+            val ok = sync.status == GatewayCallStatus.SUCCESS
+            if (ok && sync.data != null) {
+                manager.updateKeyQuotaSync(
+                    keyId = slot.id,
+                    remoteRemaining = sync.data.remaining,
+                    remoteUsed = sync.data.used,
+                    remoteLimit = sync.data.limit,
+                    latencyMs = sync.latencyMs
+                )
+            } else {
+                manager.recordKeyOutcome(
+                    keyId = slot.id,
+                    status = if (sync.markInvalidKey) "auth_error" else "error",
+                    latencyMs = sync.latencyMs,
+                    errorMessage = sync.errorMessage,
+                    countUsage = false,
+                    markInvalidKey = sync.markInvalidKey
+                )
+            }
+            val remNote = sync.remoteRemaining?.let { " · $it remaining" }.orEmpty()
+            return GatewayTestReport(
+                ok = ok,
+                status = sync.status,
+                latencyMs = sync.latencyMs,
+                httpCode = sync.httpCode,
+                message = if (ok) "${slot.provider.displayName} verified (0 cr$remNote)" else (sync.errorMessage ?: "Verification failed"),
+                provider = slot.provider,
+                zeroCredit = true,
+                remoteRemaining = sync.remoteRemaining
             )
         }
-        val parsed = parseUserInfo(raw.root, clean)
-        val ok = parsed != null
+
+        val clean = sanitizeUsername(probeUsername.ifBlank { "instagram" })
+        val res = executeRouted(
+            capability = "profiles",
+            endpointTag = "userInfo",
+            cacheKey = null,
+            ttlMs = 0L,
+            emptyValue = null,
+            preferredKeyId = keyId
+        ) { ad, sl, key, base ->
+            ad.fetchUserInfo(client, sl, key, clean, base)
+        }
+        val ok = res.status == GatewayCallStatus.SUCCESS && res.data != null
+        val msg = when {
+            ok -> "Connected via ${slot.provider.displayName} (@${res.data!!.username})"
+            res.status == GatewayCallStatus.AUTH_ERROR -> res.errorMessage ?: "Invalid or unauthorized API key"
+            res.status == GatewayCallStatus.RATE_LIMITED -> res.errorMessage ?: "Rate limit or monthly quota reached"
+            else -> res.errorMessage ?: "Connection check failed (${res.status.name})"
+        }
         return GatewayTestReport(
             ok = ok,
-            status = if (ok) GatewayCallStatus.SUCCESS else GatewayCallStatus.NOT_FOUND,
-            latencyMs = raw.latencyMs,
-            httpCode = raw.httpCode,
-            message = if (ok) "Connected (@${parsed!!.username})" else "Connected, but probe profile was empty",
-            sampleUsername = parsed?.username
+            status = res.status,
+            latencyMs = res.latencyMs,
+            httpCode = res.httpCode,
+            message = msg,
+            sampleUsername = res.data?.username,
+            provider = slot.provider,
+            zeroCredit = false
         )
     }
 
-    private fun fetchMediaCollection(endpoint: String, username: String): GatewayCallResult<List<InstagramPostItem>> {
-        val raw = executePost(endpoint, mapOf("username" to username))
-        if (!raw.isHttpOk) return raw.toErrorResult(emptyList())
-        return parsePostsEnvelope(raw.root, raw.latencyMs, raw.httpCode)
-    }
-
-    private fun fetchUserCollection(endpoint: String, username: String): GatewayCallResult<List<InstagramUserSummary>> {
-        val raw = executePost(endpoint, mapOf("username" to username))
-        if (!raw.isHttpOk) return raw.toErrorResult(emptyList())
-        return parseUsersEnvelope(raw.root, raw.latencyMs, raw.httpCode)
-    }
-
-    private data class RawResponse(
-        val isHttpOk: Boolean,
-        val status: GatewayCallStatus,
-        val root: JsonObject? = null,
-        val httpCode: Int = 0,
-        val latencyMs: Long = 0L,
-        val errorMessage: String? = null
-    ) {
-        fun <T> toErrorResult(emptyValue: T): GatewayCallResult<T> = GatewayCallResult(
-            status = status,
-            data = emptyValue,
-            errorMessage = errorMessage,
-            latencyMs = latencyMs,
-            httpCode = httpCode
-        )
-    }
-
-    private fun executePost(
-        endpoint: String,
-        payload: Map<String, Any>,
-        preferredKeyId: String? = null
-    ): RawResponse {
-        val state = manager.state.value
-        val baseUrl = state.baseUrl.trimEnd('/')
-        val urlError = RelayGatewayManager.validateBaseUrl(baseUrl)
-        if (urlError != null) {
-            manager.recordHealthOnly("error", 0L, urlError)
-            return RawResponse(false, GatewayCallStatus.API_ERROR, errorMessage = urlError)
+    private fun <T> executeRouted(
+        capability: String,
+        endpointTag: String,
+        cacheKey: String?,
+        ttlMs: Long,
+        emptyValue: T,
+        preferredKeyId: String? = null,
+        invoke: (GatewayProviderAdapter, GatewayKeySlot, String, String) -> ProviderCallOutcome<T>
+    ): GatewayCallResult<T> {
+        if (cacheKey != null && ttlMs > 0L && preferredKeyId == null) {
+            getCached<T>(cacheKey, ttlMs)?.let { return it }
         }
+        val state = manager.state.value
         if (preferredKeyId == null && state.isDailyQuotaExceeded) {
             val msg = "Daily request cap reached (${state.todayUsed}/${state.dailyLimit})"
             manager.recordHealthOnly("rate_limited", 0L, msg)
-            AppLogger.rateLimitedWarn(
-                throttleKey = "gateway_daily_cap",
-                windowMs = 10L * 60_000L,
-                tag = TAG,
-                message = "Gateway paused: $msg"
-            )
-            return RawResponse(false, GatewayCallStatus.RATE_LIMITED, errorMessage = msg)
+            AppLogger.rateLimitedWarn("gateway_daily_cap", 10L * 60_000L, TAG, "Gateway paused: $msg")
+            return GatewayCallResult(GatewayCallStatus.RATE_LIMITED, emptyValue, errorMessage = msg)
         }
 
         val candidates = manager.selectCandidateKeys(
             preferredKeyId = preferredKeyId,
-            includeInactiveFallback = false
+            includeInactiveFallback = false,
+            capability = capability
         )
         if (candidates.isEmpty()) {
             if (preferredKeyId == null && state.mode == GatewayRoutingMode.OFF) {
-                return RawResponse(false, GatewayCallStatus.API_ERROR, errorMessage = "Cloud API Gateway is disabled")
+                return GatewayCallResult(GatewayCallStatus.API_ERROR, emptyValue, errorMessage = "Cloud API Gateway is disabled")
             }
             val msg = when {
                 !state.hasKey -> "No API key configured"
-                state.exhaustedKeyCount > 0 && state.activeKeyCount == 0 ->
-                    "All Cloud API keys have reached their quota (${state.exhaustedKeyCount}/${state.keys.size} exhausted) — gateway auto-paused"
-                state.invalidKeyCount > 0 && state.activeKeyCount == 0 ->
-                    "All Cloud API keys are invalid (${state.invalidKeyCount}/${state.keys.size}) — please update keys"
-                else -> "All Cloud API keys are paused or in temporary cooldown"
+                state.activeKeyCount == 0 && state.exhaustedKeyCount > 0 ->
+                    "All Cloud API keys have reached their quota (${state.exhaustedKeyCount}/${state.keys.size})"
+                state.activeKeyCount == 0 && state.invalidKeyCount > 0 ->
+                    "All Cloud API keys are invalid (${state.invalidKeyCount}/${state.keys.size})"
+                else -> "No active API key supports '$capability'"
             }
             if (preferredKeyId == null) {
-                manager.recordHealthOnly(
-                    if (state.exhaustedKeyCount > 0) "quota_exceeded" else "inactive",
-                    0L,
-                    msg
-                )
-                AppLogger.rateLimitedWarn(
-                    throttleKey = "gateway_pool_exhausted",
-                    windowMs = 10L * 60_000L,
-                    tag = TAG,
-                    message = msg
-                )
+                AppLogger.rateLimitedWarn("gateway_no_cap_$capability", 10L * 60_000L, TAG, msg)
             }
-            return RawResponse(
-                false,
+            return GatewayCallResult(
                 if (state.exhaustedKeyCount > 0) GatewayCallStatus.RATE_LIMITED else GatewayCallStatus.AUTH_ERROR,
+                emptyValue,
                 errorMessage = msg
             )
         }
 
-        val targetUrl = "$baseUrl/$endpoint"
-        val bodyJson = gson.toJson(payload)
-        val subjectLabel = payload.entries.joinToString(",") { "${it.key}=${it.value}" }
+        val globalBase = state.baseUrl
+        var lastFailure: GatewayCallResult<T>? = null
 
-        var lastFailure: RawResponse? = null
+        for ((idx, pair) in candidates.withIndex()) {
+            val (slot, apiKey) = pair
+            val hasNext = idx + 1 < candidates.size
+            val adapter = adapterFor(slot.provider)
+            paceRequest(maxOf(slot.plan.minIntervalMs, 450L))
 
-        for ((index, candidate) in candidates.withIndex()) {
-            val (slot, apiKey) = candidate
-            val hasNextKey = index + 1 < candidates.size
-            paceRequest(maxOf(slot.plan.minIntervalMs, 600L))
+            val outcome = invoke(adapter, slot, apiKey, globalBase)
 
-            val request = Request.Builder()
-                .url(targetUrl)
-                .header("Authorization", "Bearer $apiKey")
-                .header("Content-Type", "application/json")
-                .header("Accept", "application/json")
-                .header("User-Agent", "InstaLogger-Relay/1.0")
-                .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-
-            val startedAt = SystemClock.elapsedRealtime()
-            val attempt = try {
-                client.newCall(request).execute().use { response ->
-                    val latency = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L)
-                    val code = response.code
-                    val rawBody = response.body?.string().orEmpty()
-                    val errMsg = extractErrorMessage(rawBody)
-
-                    // 1) Quota / credit exhaustion (HTTP 402 or quota error text on 429/403/400)
-                    if (code == 402 || (code in listOf(400, 403, 429) && RelayGatewayManager.isQuotaExceededError(code, errMsg ?: rawBody))) {
-                        val msg = errMsg ?: "HTTP $code monthly quota reached"
-                        manager.recordKeyOutcome(
-                            keyId = slot.id,
-                            status = "quota_exceeded",
-                            latencyMs = latency,
-                            errorMessage = msg,
-                            endpoint = endpoint,
-                            countUsage = false,
-                            markQuotaExceeded = true
-                        )
-                        val rotNote = if (hasNextKey) " -> rotating to next active key" else " -> no active keys left"
-                        AppLogger.w(TAG, "Key '${slot.label}' (${slot.maskedKey}) quota exhausted (HTTP $code: $msg) — auto-deactivated$rotNote")
-                        lastFailure = RawResponse(false, GatewayCallStatus.RATE_LIMITED, httpCode = code, latencyMs = latency, errorMessage = msg)
-                        null // signal loop to rotate
-                    } else if (code == 401 || code == 403) {
-                        val msg = errMsg ?: "HTTP $code invalid API key"
-                        manager.recordKeyOutcome(
-                            keyId = slot.id,
-                            status = "auth_error",
-                            latencyMs = latency,
-                            errorMessage = msg,
-                            endpoint = endpoint,
-                            countUsage = false,
-                            markInvalidKey = true
-                        )
-                        val rotNote = if (hasNextKey) " -> rotating to next active key" else " -> no active keys left"
-                        AppLogger.w(TAG, "Key '${slot.label}' (${slot.maskedKey}) rejected (HTTP $code: $msg) — auto-deactivated$rotNote")
-                        lastFailure = RawResponse(false, GatewayCallStatus.AUTH_ERROR, httpCode = code, latencyMs = latency, errorMessage = msg)
-                        null // rotate
-                    } else if (code == 429) {
-                        val msg = errMsg ?: "HTTP 429 burst rate limit"
-                        manager.recordKeyOutcome(
-                            keyId = slot.id,
-                            status = "rate_limited",
-                            latencyMs = latency,
-                            errorMessage = msg,
-                            endpoint = endpoint,
-                            countUsage = false,
-                            cooldownMs = BURST_COOLDOWN_MS
-                        )
-                        val rotNote = if (hasNextKey) " -> rotating to next active key" else ""
-                        AppLogger.w(TAG, "Key '${slot.label}' (${slot.maskedKey}) burst rate-limited (HTTP 429: $msg) -> ${BURST_COOLDOWN_MS / 1000}s cooldown$rotNote")
-                        lastFailure = RawResponse(false, GatewayCallStatus.RATE_LIMITED, httpCode = code, latencyMs = latency, errorMessage = msg)
-                        null // rotate
-                    } else if (code == 404) {
-                        val msg = errMsg ?: "HTTP 404 not found"
-                        manager.recordKeyOutcome(slot.id, "not_found", latency, msg, endpoint, countUsage = true)
-                        AppLogger.w(TAG, "Gateway /$endpoint ($subjectLabel) NOT_FOUND HTTP 404 via '${slot.label}' (${latency}ms): $msg")
-                        RawResponse(false, GatewayCallStatus.NOT_FOUND, httpCode = code, latencyMs = latency, errorMessage = msg)
-                    } else if (code !in 200..299) {
-                        val msg = errMsg ?: "HTTP $code from gateway"
-                        val isNotFoundMsg = isNotFoundErrorText(msg)
-                        manager.recordKeyOutcome(
-                            slot.id,
-                            if (isNotFoundMsg) "not_found" else "error",
-                            latency,
-                            msg,
-                            endpoint,
-                            countUsage = code < 500
-                        )
-                        AppLogger.w(TAG, "Gateway /$endpoint ($subjectLabel) HTTP $code via '${slot.label}' (${latency}ms): $msg")
-                        RawResponse(
-                            false,
-                            if (isNotFoundMsg) GatewayCallStatus.NOT_FOUND else GatewayCallStatus.API_ERROR,
-                            httpCode = code,
-                            latencyMs = latency,
-                            errorMessage = msg
-                        )
-                    } else {
-                        val parsedRoot = runCatching { gson.fromJson(rawBody, JsonElement::class.java)?.asJsonObject }.getOrNull()
-                        if (parsedRoot == null) {
-                            val msg = "Invalid JSON response from gateway"
-                            manager.recordKeyOutcome(slot.id, "error", latency, msg, endpoint, countUsage = true)
-                            AppLogger.w(TAG, "Gateway /$endpoint ($subjectLabel) non-JSON via '${slot.label}' (${latency}ms, len=${rawBody.length})")
-                            RawResponse(false, GatewayCallStatus.API_ERROR, httpCode = code, latencyMs = latency, errorMessage = msg)
-                        } else {
-                            val explicitError = parsedRoot.get("error")?.takeIf { !it.isJsonNull }?.let { errEl ->
-                                if (errEl.isJsonPrimitive) errEl.asString
-                                else if (errEl.isJsonObject) errEl.asJsonObject.str("message") ?: errEl.toString()
-                                else null
-                            }
-                            if (!explicitError.isNullOrBlank()) {
-                                if (RelayGatewayManager.isQuotaExceededError(code, explicitError)) {
-                                    manager.recordKeyOutcome(
-                                        keyId = slot.id,
-                                        status = "quota_exceeded",
-                                        latencyMs = latency,
-                                        errorMessage = explicitError,
-                                        endpoint = endpoint,
-                                        countUsage = false,
-                                        markQuotaExceeded = true
-                                    )
-                                    val rotNote = if (hasNextKey) " -> rotating to next active key" else " -> no active keys left"
-                                    AppLogger.w(TAG, "Key '${slot.label}' (${slot.maskedKey}) quota exhausted ($explicitError) — auto-deactivated$rotNote")
-                                    lastFailure = RawResponse(false, GatewayCallStatus.RATE_LIMITED, httpCode = code, latencyMs = latency, errorMessage = explicitError)
-                                    null // rotate
-                                } else {
-                                    val isNf = isNotFoundErrorText(explicitError)
-                                    manager.recordKeyOutcome(slot.id, if (isNf) "not_found" else "error", latency, explicitError, endpoint, countUsage = true)
-                                    AppLogger.w(TAG, "Gateway /$endpoint ($subjectLabel) explicit error via '${slot.label}' (${latency}ms): $explicitError")
-                                    RawResponse(
-                                        false,
-                                        if (isNf) GatewayCallStatus.NOT_FOUND else GatewayCallStatus.API_ERROR,
-                                        httpCode = code,
-                                        latencyMs = latency,
-                                        errorMessage = explicitError
-                                    )
-                                }
-                            } else {
-                                manager.recordKeyOutcome(slot.id, "ok", latency, null, endpoint, countUsage = true)
-                                AppLogger.clearThrottleKey("gateway_pool_exhausted")
-                                val st = manager.state.value
-                                val updatedSlot = st.keys.firstOrNull { it.id == slot.id }
-                                AppLogger.i(
-                                    TAG,
-                                    "Gateway /$endpoint ($subjectLabel) OK via '${slot.label}' (${latency}ms, ${rawBody.length}B, key=${updatedSlot?.monthlyUsed ?: 0}/${slot.monthlyLimit}, pool=${st.activeKeyCount}/${st.keys.size})"
-                                )
-                                RawResponse(true, GatewayCallStatus.SUCCESS, root = parsedRoot, httpCode = code, latencyMs = latency)
-                            }
-                        }
-                    }
-                }
-            } catch (ioe: IOException) {
-                val latency = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L)
-                val msg = ioe.message?.take(140) ?: "Network error"
-                manager.recordHealthOnly("network_error", latency, msg)
-                AppLogger.w(TAG, "Gateway /$endpoint network error: $msg")
-                RawResponse(false, GatewayCallStatus.NETWORK_ERROR, latencyMs = latency, errorMessage = msg)
-            } catch (ex: Exception) {
-                val latency = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L)
-                val msg = ex.message?.take(140) ?: "Unexpected gateway error"
-                manager.recordHealthOnly("error", latency, msg)
-                AppLogger.w(TAG, "Gateway /$endpoint exception: $msg")
-                RawResponse(false, GatewayCallStatus.API_ERROR, latencyMs = latency, errorMessage = msg)
+            if (outcome.markQuotaExceeded) {
+                manager.recordKeyOutcome(
+                    keyId = slot.id,
+                    status = "quota_exceeded",
+                    latencyMs = outcome.latencyMs,
+                    errorMessage = outcome.errorMessage ?: "Monthly quota reached",
+                    endpoint = endpointTag,
+                    countUsage = false,
+                    markQuotaExceeded = true,
+                    remoteRemaining = outcome.remoteRemaining,
+                    remoteLimit = outcome.remoteLimit
+                )
+                AppLogger.w(TAG, "Key [${slot.provider.key}:${slot.label}] quota exhausted — ${if (hasNext) "failing over" else "no keys left"}")
+                lastFailure = GatewayCallResult(GatewayCallStatus.RATE_LIMITED, emptyValue, errorMessage = outcome.errorMessage, latencyMs = outcome.latencyMs, httpCode = outcome.httpCode)
+                continue
             }
 
-            if (attempt != null) return attempt
+            if (outcome.markInvalidKey) {
+                manager.recordKeyOutcome(
+                    keyId = slot.id,
+                    status = "auth_error",
+                    latencyMs = outcome.latencyMs,
+                    errorMessage = outcome.errorMessage ?: "Invalid API key",
+                    endpoint = endpointTag,
+                    countUsage = false,
+                    markInvalidKey = true
+                )
+                AppLogger.w(TAG, "Key [${slot.provider.key}:${slot.label}] auth rejected — ${if (hasNext) "failing over" else "no keys left"}")
+                lastFailure = GatewayCallResult(GatewayCallStatus.AUTH_ERROR, emptyValue, errorMessage = outcome.errorMessage, latencyMs = outcome.latencyMs, httpCode = outcome.httpCode)
+                continue
+            }
+
+            if (outcome.status == GatewayCallStatus.RATE_LIMITED) {
+                manager.recordKeyOutcome(
+                    keyId = slot.id,
+                    status = "rate_limited",
+                    latencyMs = outcome.latencyMs,
+                    errorMessage = outcome.errorMessage ?: "HTTP 429 rate limited",
+                    endpoint = endpointTag,
+                    countUsage = false,
+                    cooldownMs = BURST_COOLDOWN_MS,
+                    remoteRemaining = outcome.remoteRemaining
+                )
+                AppLogger.w(TAG, "Key [${slot.provider.key}:${slot.label}] burst rate-limited — ${if (hasNext) "failing over" else "cooling down"}")
+                lastFailure = GatewayCallResult(GatewayCallStatus.RATE_LIMITED, emptyValue, errorMessage = outcome.errorMessage, latencyMs = outcome.latencyMs, httpCode = outcome.httpCode)
+                continue
+            }
+
+            if (outcome.status == GatewayCallStatus.NETWORK_ERROR || outcome.status == GatewayCallStatus.API_ERROR) {
+                manager.recordKeyOutcome(
+                    keyId = slot.id,
+                    status = if (outcome.status == GatewayCallStatus.NETWORK_ERROR) "network_error" else "error",
+                    latencyMs = outcome.latencyMs,
+                    errorMessage = outcome.errorMessage,
+                    endpoint = endpointTag,
+                    countUsage = outcome.creditsUsed > 0,
+                    creditsUsed = outcome.creditsUsed,
+                    remoteRemaining = outcome.remoteRemaining
+                )
+                AppLogger.w(TAG, "Gateway $capability [${slot.provider.key}:${slot.label}] ${outcome.status}: ${outcome.errorMessage}")
+                lastFailure = GatewayCallResult(outcome.status, emptyValue, errorMessage = outcome.errorMessage, latencyMs = outcome.latencyMs, httpCode = outcome.httpCode)
+                if (hasNext) continue
+                return lastFailure
+            }
+
+            // SUCCESS / EMPTY / PARTIAL / NOT_FOUND
+            manager.recordKeyOutcome(
+                keyId = slot.id,
+                status = if (outcome.status == GatewayCallStatus.NOT_FOUND) "not_found" else "ok",
+                latencyMs = outcome.latencyMs,
+                errorMessage = if (outcome.status == GatewayCallStatus.NOT_FOUND) outcome.errorMessage else null,
+                endpoint = endpointTag,
+                countUsage = outcome.creditsUsed > 0,
+                creditsUsed = outcome.creditsUsed,
+                remoteRemaining = outcome.remoteRemaining,
+                remoteLimit = outcome.remoteLimit
+            )
+            AppLogger.clearThrottleKey("gateway_no_cap_$capability")
+            AppLogger.i(TAG, "Gateway $capability [${slot.provider.key}:${slot.label}] ${outcome.status} (${outcome.latencyMs}ms, ${outcome.creditsUsed} cr)")
+
+            val callResult = GatewayCallResult(
+                status = outcome.status,
+                data = outcome.data,
+                hasNextPage = outcome.hasNextPage,
+                errorMessage = outcome.errorMessage,
+                latencyMs = outcome.latencyMs,
+                httpCode = outcome.httpCode
+            )
+            return if (cacheKey != null && ttlMs > 0L && preferredKeyId == null) {
+                putCached(cacheKey, callResult)
+            } else {
+                callResult
+            }
         }
 
-        return lastFailure ?: RawResponse(false, GatewayCallStatus.RATE_LIMITED, errorMessage = "No usable API keys available")
+        return lastFailure ?: GatewayCallResult(GatewayCallStatus.RATE_LIMITED, emptyValue, errorMessage = "No usable API keys available")
     }
 
     private fun paceRequest(minIntervalMs: Long) {
@@ -597,15 +645,8 @@ class RelayGatewayClient(
         }
     }
 
-    private fun extractErrorMessage(body: String): String? {
-        if (body.isBlank()) return null
-        val obj = runCatching { gson.fromJson(body, JsonObject::class.java) }.getOrNull() ?: return null
-        return obj.str("message") ?: obj.str("error") ?: obj.str("detail")
-    }
-
     companion object {
         private const val TAG = "RelayGateway"
-        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val BURST_COOLDOWN_MS = 12_000L
         private const val USER_INFO_CACHE_TTL_MS = 45_000L
         private const val STORIES_CACHE_TTL_MS = 45_000L
