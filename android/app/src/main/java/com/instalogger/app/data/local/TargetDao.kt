@@ -72,6 +72,24 @@ interface TargetDao {
     @Query(
         """
         UPDATE targets
+        SET accountJoinedDate = COALESCE(:accountJoinedDate, accountJoinedDate),
+            accountCountry = COALESCE(:accountCountry, accountCountry),
+            isVerified = :isVerified,
+            accountAboutCheckedAt = :checkedAt
+        WHERE LOWER(username) = LOWER(:username)
+        """
+    )
+    suspend fun updateAccountAboutInfo(
+        username: String,
+        accountJoinedDate: String?,
+        accountCountry: String?,
+        isVerified: Boolean,
+        checkedAt: Long
+    )
+
+    @Query(
+        """
+        UPDATE targets
         SET poolOverrideMode = :overrideMode,
             poolCustomThreshold = :customThreshold,
             poolCustomPercent = :customPercent,

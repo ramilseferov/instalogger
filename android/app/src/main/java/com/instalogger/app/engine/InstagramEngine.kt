@@ -55,6 +55,14 @@ data class InstagramProfileSnapshot(
     val biographyAvailable: Boolean = true
 )
 
+data class InstagramAccountAbout(
+    val dateJoined: String? = null,
+    val country: String? = null,
+    val isVerified: Boolean? = null,
+    val requiresSession: Boolean = false,
+    val fetchedLive: Boolean = false
+)
+
 data class InstagramUserSummary(
     val id: String,
     val username: String,
@@ -5505,10 +5513,299 @@ class InstagramEngine(
         null
     }
 
+    /**
+     * Fetches real "About This Account" metadata (Date joined, Account based in / country,
+     * and verified status) via Instagram's Bloks & user info endpoints.
+     * Never fabricates placeholder dates or locations if Instagram withholds them.
+     */
+    suspend fun fetchAccountAboutInfo(
+        username: String,
+        userId: String? = null,
+        cookieString: String? = null
+    ): InstagramAccountAbout = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val cleanUser = username.trim().trimStart('@').lowercase()
+        var cleanId = userId?.trim()?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+        var dateJoined: String? = null
+        var country: String? = null
+        var isVerified: Boolean? = null
+        var fetchedLive = false
+        val hasSession = !cookieString.isNullOrBlank()
+
+        // 1. Resolve userId, verified flag, and public business location via web_profile_info
+        if (cleanUser.isNotBlank() && (cleanId == null || !hasSession)) {
+            try {
+                val reqBuilder = Request.Builder()
+                    .url("https://www.instagram.com/api/v1/users/web_profile_info/?username=${URLEncoder.encode(cleanUser, "UTF-8")}")
+                    .header("User-Agent", DESKTOP_CHROME_UA)
+                    .header("X-IG-App-ID", APP_ID)
+                    .header("Referer", "https://www.instagram.com/$cleanUser/")
+                    .header("Accept", "*/*")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                if (hasSession) {
+                    applyAuthenticatedApiHeaders(reqBuilder, cookieString!!, "https://www.instagram.com/$cleanUser/")
+                }
+                clientWithRedirects.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string()?.trimStart().orEmpty()
+                        if (body.startsWith("{")) {
+                            val user = gson.fromJson(body, JsonObject::class.java)
+                                ?.getAsJsonObject("data")
+                                ?.getAsJsonObject("user")
+                            if (user != null) {
+                                fetchedLive = true
+                                if (cleanId == null) {
+                                    cleanId = user.get("id")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.all(Char::isDigit) }
+                                }
+                                user.get("is_verified")?.takeIf { !it.isJsonNull }?.let {
+                                    runCatching { isVerified = it.asBoolean }
+                                }
+                                val bizAddr = user.get("business_address_json")?.takeIf { !it.isJsonNull }?.asString
+                                if (!bizAddr.isNullOrBlank() && bizAddr.trimStart().startsWith("{")) {
+                                    runCatching {
+                                        val addrObj = gson.fromJson(bizAddr, JsonObject::class.java)
+                                        val city = addrObj.get("city_name")?.takeIf { !it.isJsonNull }?.asString?.trim()
+                                        val region = addrObj.get("region_name")?.takeIf { !it.isJsonNull }?.asString?.trim()
+                                        val countryName = addrObj.get("country_name")?.takeIf { !it.isJsonNull }?.asString?.trim()
+                                        val candidate = listOfNotNull(
+                                            countryName?.takeIf { it.isNotBlank() },
+                                            region?.takeIf { it.isNotBlank() },
+                                            city?.takeIf { it.isNotBlank() }
+                                        ).firstOrNull()
+                                        if (!candidate.isNullOrBlank()) country = candidate
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                AppLogger.d(TAG, "fetchAccountAboutInfo web_profile_info(@$cleanUser): ${e.message}")
+            }
+        }
+
+        // 2. Authenticated Instagram "About This Account" Bloks endpoints (mobile + web)
+        if (hasSession && !cleanId.isNullOrBlank()) {
+            val paramsJson = "{\"target_user_id\":\"$cleanId\",\"referer_type\":\"ProfileMore\"}"
+            val bloksContext = "{\"bloks_version\":\"$ABOUT_BLOKS_VERSION\",\"styles_id\":\"instagram\"}"
+            val bloksTargets = listOf(
+                Triple(
+                    "https://i.instagram.com/api/v1/bloks/apps/com.instagram.interactions.about_this_account/",
+                    IG_ANDROID_APP_UA,
+                    "https://www.instagram.com/$cleanUser/"
+                ),
+                Triple(
+                    "https://www.instagram.com/api/v1/bloks/apps/com.instagram.interactions.about_this_account/",
+                    DESKTOP_CHROME_UA,
+                    "https://www.instagram.com/$cleanUser/"
+                )
+            )
+
+            for ((endpoint, ua, referer) in bloksTargets) {
+                if (!dateJoined.isNullOrBlank() && !country.isNullOrBlank()) break
+                try {
+                    val formBody = FormBody.Builder()
+                        .add("params", paramsJson)
+                        .add("bk_client_context", bloksContext)
+                        .add("bloks_versioning_id", ABOUT_BLOKS_VERSION)
+                        .build()
+                    val req = applyAuthenticatedApiHeaders(
+                        Request.Builder().url(endpoint).post(formBody),
+                        cookieString = cookieString!!,
+                        referer = referer,
+                        userAgent = ua
+                    )
+                    clientWithRedirects.newCall(req.build()).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        if (resp.isSuccessful && body.isNotBlank()) {
+                            fetchedLive = true
+                            val parsed = parseAboutThisAccountPayload(body)
+                            if (dateJoined.isNullOrBlank() && !parsed.first.isNullOrBlank()) {
+                                dateJoined = parsed.first
+                            }
+                            if (!parsed.second.isNullOrBlank()) {
+                                country = parsed.second
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    AppLogger.d(TAG, "fetchAccountAboutInfo bloks(@$cleanUser): ${e.message}")
+                }
+            }
+        }
+
+        // 3. Mobile /api/v1/users/{id}/info/ for verified flag + optional city/location metadata
+        if (hasSession && !cleanId.isNullOrBlank() && (isVerified == null || country.isNullOrBlank() || dateJoined.isNullOrBlank())) {
+            try {
+                val req = applyAuthenticatedApiHeaders(
+                    Request.Builder().url("https://i.instagram.com/api/v1/users/$cleanId/info/"),
+                    cookieString = cookieString!!,
+                    referer = "https://www.instagram.com/$cleanUser/",
+                    userAgent = IG_ANDROID_APP_UA
+                )
+                clientWithRedirects.newCall(req.build()).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string()?.trimStart().orEmpty()
+                        if (body.startsWith("{")) {
+                            val user = gson.fromJson(body, JsonObject::class.java)?.getAsJsonObject("user")
+                            if (user != null) {
+                                fetchedLive = true
+                                if (isVerified == null) {
+                                    user.get("is_verified")?.takeIf { !it.isJsonNull }?.let {
+                                        runCatching { isVerified = it.asBoolean }
+                                    }
+                                }
+                                if (country.isNullOrBlank()) {
+                                    val city = user.get("city_name")?.takeIf { !it.isJsonNull }?.asString?.trim()
+                                    if (!city.isNullOrBlank()) country = city
+                                }
+                                if (dateJoined.isNullOrBlank()) {
+                                    val joined = user.get("date_joined")?.takeIf { !it.isJsonNull }?.asString?.trim()
+                                    if (!joined.isNullOrBlank()) dateJoined = joined
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                AppLogger.d(TAG, "fetchAccountAboutInfo user_info(@$cleanUser): ${e.message}")
+            }
+        }
+
+        InstagramAccountAbout(
+            dateJoined = dateJoined?.takeIf { it.isNotBlank() },
+            country = country?.takeIf { it.isNotBlank() },
+            isVerified = isVerified,
+            requiresSession = !hasSession && dateJoined.isNullOrBlank() && country.isNullOrBlank(),
+            fetchedLive = fetchedLive
+        )
+    }
+
+    internal fun parseAboutThisAccountPayload(rawBody: String): Pair<String?, String?> {
+        if (rawBody.isBlank()) return null to null
+        val orderedTexts = ArrayList<String>(64)
+        var directDate: String? = null
+        var directCountry: String? = null
+
+        fun walk(el: JsonElement?, depth: Int) {
+            if (el == null || el.isJsonNull || depth > 28) return
+            when {
+                el.isJsonObject -> {
+                    val obj = el.asJsonObject
+                    for ((key, value) in obj.entrySet()) {
+                        val keyLower = key.lowercase(Locale.ROOT)
+                        if (value.isJsonPrimitive && value.asJsonPrimitive.isString) {
+                            val s = value.asString.trim()
+                            if (s.isNotEmpty()) {
+                                if ((keyLower == "date_joined" || keyLower == "joined_date") && directDate == null) {
+                                    directDate = s
+                                } else if ((keyLower == "account_based_in" || keyLower == "country_name" || keyLower == "country") && directCountry == null && isLikelyLocationValue(s)) {
+                                    directCountry = s
+                                }
+                                // Bloks nests serialized JSON strings inside payload fields
+                                if ((s.startsWith("{") && s.endsWith("}")) || (s.startsWith("[") && s.endsWith("]"))) {
+                                    runCatching { gson.fromJson(s, JsonElement::class.java) }
+                                        .getOrNull()
+                                        ?.let { nested -> walk(nested, depth + 1) }
+                                } else if (keyLower == "text" || keyLower == "title" || keyLower == "subtitle" || keyLower == "label" || keyLower == "value") {
+                                    if (s.length <= 120) orderedTexts.add(s)
+                                }
+                            }
+                        } else {
+                            walk(value, depth + 1)
+                        }
+                    }
+                }
+                el.isJsonArray -> {
+                    for (item in el.asJsonArray) {
+                        walk(item, depth + 1)
+                    }
+                }
+                el.isJsonPrimitive && el.asJsonPrimitive.isString -> {
+                    val s = el.asString.trim()
+                    if (s.length in 2..120 && !s.startsWith("bk.") && !s.startsWith("ig.") && !s.startsWith("http")) {
+                        orderedTexts.add(s)
+                    }
+                }
+            }
+        }
+
+        val trimmed = rawBody.trimStart()
+        val jsonCandidate = if (trimmed.startsWith("for (;;);")) trimmed.removePrefix("for (;;);").trimStart() else trimmed
+        if (jsonCandidate.startsWith("{") || jsonCandidate.startsWith("[")) {
+            runCatching { gson.fromJson(jsonCandidate, JsonElement::class.java) }
+                .getOrNull()
+                ?.let { walk(it, 0) }
+        }
+
+        var dateJoined = directDate
+        var country = directCountry
+
+        for (i in orderedTexts.indices) {
+            val label = orderedTexts[i].trim().lowercase(Locale.ROOT)
+            val next = orderedTexts.getOrNull(i + 1)?.trim()
+            if (dateJoined == null && isDateJoinedLabel(label) && !next.isNullOrBlank() && isLikelyJoinedDateValue(next)) {
+                dateJoined = next
+            } else if (country == null && isAccountBasedInLabel(label) && !next.isNullOrBlank() && isLikelyLocationValue(next)) {
+                country = next
+            }
+        }
+
+        // Fallback regex scan for escaped Bloks strings
+        if (dateJoined == null) {
+            val m = Pattern.compile("Date joined\\\\?\"\\s*[,:\\]\\s\\w\"\\\\{}]*?([A-Z][a-z]{2,12}\\s+(?:19|20)\\d{2})").matcher(rawBody)
+            if (m.find()) {
+                dateJoined = m.group(1)?.trim()
+            }
+        }
+        if (country == null) {
+            val m = Pattern.compile("Account based in\\\\?\"[^A-Za-z0-9]{1,80}(?:text\\\\?\"\\s*:\\s*\\\\?\")?([A-Za-z][A-Za-z\\s,&'.-]{1,42})\\\\?\"").matcher(rawBody)
+            if (m.find()) {
+                val cand = m.group(1)?.trim()
+                if (!cand.isNullOrBlank() && isLikelyLocationValue(cand)) {
+                    country = cand
+                }
+            }
+        }
+
+        return dateJoined to country
+    }
+
+    private fun isDateJoinedLabel(lower: String): Boolean {
+        return lower == "date joined" ||
+            lower == "joined" ||
+            lower == "katılma tarihi" ||
+            lower == "qoşulma tarixi" ||
+            lower == "дата регистрации"
+    }
+
+    private fun isAccountBasedInLabel(lower: String): Boolean {
+        return lower == "account based in" ||
+            lower == "based in" ||
+            lower == "hesabın bulunduğu konum" ||
+            lower == "hesabın yerləşdiyi ölkə" ||
+            lower == "местонахождение аккаунта"
+    }
+
+    private fun isLikelyJoinedDateValue(value: String): Boolean {
+        if (value.length !in 4..40) return false
+        return Regex("\\b(19|20)\\d{2}\\b").containsMatchIn(value)
+    }
+
+    private fun isLikelyLocationValue(value: String): Boolean {
+        if (value.length !in 2..50) return false
+        val low = value.lowercase(Locale.ROOT)
+        if (low.contains("not shared") || low.contains("not available") || low.contains("learn more") ||
+            low.contains("authentic") || low.contains("privacy") || low.startsWith("http") ||
+            low.startsWith("bk.") || low.startsWith("ig.") || low.contains("_")
+        ) return false
+        return value.any(Char::isLetter)
+    }
+
     companion object {
         private const val TAG = "InstagramEngine"
         private const val APP_ID = "936619743392459"
         private const val ASBD_ID = "129477"
+        private const val ABOUT_BLOKS_VERSION = "c459b951c037ad3fbe67f94342f309a73154e66c326b3cd823682078d9eeb722"
         private const val GUEST_COOKIE_TTL_MS = 20 * 60 * 1000L
         private const val DESKTOP_CHROME_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         private const val MOBILE_SAFARI_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"

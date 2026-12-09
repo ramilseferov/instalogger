@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.CollectionsBookmark
+import androidx.compose.material.icons.rounded.QrCode2
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -212,6 +213,7 @@ fun ProfileDetailScreen(
     var showAuditSheet by remember { mutableStateOf(false) }
     var auditInitialTab by remember { mutableIntStateOf(0) }
     var showPoolSheet by remember { mutableStateOf(false) }
+    var showAccountCard by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var avatarToDelete by remember { mutableStateOf<AvatarHistoryEntity?>(null) }
     var storyItemToDelete by remember { mutableStateOf<HighlightMediaEntity?>(null) }
@@ -405,6 +407,27 @@ fun ProfileDetailScreen(
                         modifier = Modifier
                             .padding(end = 8.dp)
                             .size(38.dp)
+                            .testTag("btn_account_card_topbar")
+                            .clip(actionBtnShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, actionBtnShape)
+                            .bouncyClickable(pressScale = 0.90f, onClick = {
+                                if (target != null) showAccountCard = true
+                            }),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.QrCode2,
+                            contentDescription = stringResource(R.string.account_card_action),
+                            tint = AccentBlue,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 8.dp)
+                            .size(38.dp)
                             .clip(actionBtnShape)
                             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                             .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, actionBtnShape),
@@ -522,6 +545,7 @@ fun ProfileDetailScreen(
                             },
                             onStoryBadgeClick = openActiveStory,
                             onPoolBadgeClick = { showPoolSheet = true },
+                            onAccountCardClick = { showAccountCard = true },
                             onFollowersClick = {
                                 auditInitialTab = 0
                                 showAuditSheet = true
@@ -2542,6 +2566,23 @@ fun ProfileDetailScreen(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
         )
     }
+
+    if (showAccountCard && target != null) {
+        val currentTarget = target!!
+        val avatarSource = remember(currentTarget.username, currentTarget.localAvatarPath, currentTarget.avatarUrl, currentTarget.avatarHash) {
+            resolveAvatarSource(context, currentTarget)
+        }
+        AccountCardDialog(
+            target = currentTarget,
+            avatarSource = avatarSource,
+            hasActiveStory = hasActiveStoryEffective,
+            localPostsCount = posts.size,
+            onFetchAccountAbout = { forceRefresh ->
+                app.profileInspector.fetchAndCacheAccountAbout(currentTarget.username, forceRefresh = forceRefresh)
+            },
+            onDismiss = { showAccountCard = false }
+        )
+    }
 }
 
 private fun resolveAvatarSource(context: android.content.Context, t: TargetEntity): Any? {
@@ -2567,6 +2608,7 @@ private fun ProfileHeroSection(
     onAvatarClick: (String) -> Unit,
     onStoryBadgeClick: () -> Unit = {},
     onPoolBadgeClick: () -> Unit = {},
+    onAccountCardClick: () -> Unit = {},
     onFollowersClick: () -> Unit,
     onFollowingClick: () -> Unit
 ) {
@@ -2682,9 +2724,10 @@ private fun ProfileHeroSection(
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    Row(
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         PrivacyBadge(isPrivate = target.isPrivate)
                         if (hasActiveStory) {
@@ -2694,6 +2737,35 @@ private fun ProfileHeroSection(
                         }
                         AnimatedVisibility(visible = target.isTurbo) {
                             TurboBadge(isTurbo = true)
+                        }
+                        Surface(
+                            shape = ShapeTokens.PillShape,
+                            color = AccentBlue.copy(alpha = 0.12f),
+                            border = BorderStroke(0.75.dp, AccentBlue.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .testTag("btn_account_card_hero")
+                                .bouncyClickable(pressScale = 0.92f, onClick = onAccountCardClick)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.QrCode2,
+                                    contentDescription = stringResource(R.string.account_card_action),
+                                    tint = AccentBlue,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.account_card_title),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AccentBlue,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
 

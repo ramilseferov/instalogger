@@ -1292,4 +1292,19 @@
     <string name="comment_archive_blocked_hint">Подключите сессию Instagram или проверьте ключи Облачного API.</string>
     <string name="comment_archive_notif_blocked_title">Доступ к комментариям ограничен (@%1$s)</string>
     <string name="comments_select_all_count">Выбрать все (%1$d)</string>
+    <!-- Карточка аккаунта -->
+    <string name="account_card_title">Карточка аккаунта</string>
+    <string name="account_card_action">Карточка аккаунта</string>
+    <string name="account_card_refresh">Обновить данные аккаунта</string>
+    <string name="account_card_close">Закрыть карточку</string>
+    <string name="account_card_verified">Подтверждённый аккаунт</string>
+    <string name="account_card_joined_label">Дата создания</string>
+    <string name="account_card_country_label">Страна</string>
+    <string name="account_card_unavailable">Не указано</string>
+    <string name="account_card_session_needed">Нужна сессия</string>
+    <string name="account_card_copy_link">Копировать</string>
+    <string name="account_card_copied">Скопировано</string>
+    <string name="account_card_link_copied">Ссылка на профиль скопирована</string>
+    <string name="account_card_share">Поделиться</string>
+    <string name="account_card_share_title">Поделиться карточкой @%1$s</string>
 </resources>

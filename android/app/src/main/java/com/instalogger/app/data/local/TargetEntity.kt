@@ -65,7 +65,12 @@ data class TargetEntity(
     val syncReposts: Boolean = true,
     val syncAudience: Boolean = true,
     val storiesCheckIntervalMinutes: Int = 15,
-    val postsCheckIntervalMinutes: Int = 30
+    val postsCheckIntervalMinutes: Int = 30,
+    // Account Card ("About This Account") cached metadata
+    val accountJoinedDate: String? = null,
+    val accountCountry: String? = null,
+    val isVerified: Boolean = false,
+    val accountAboutCheckedAt: Long = 0L
 ) {
     val hasActiveStory: Boolean
         get() {

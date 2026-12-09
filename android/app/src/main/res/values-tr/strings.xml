@@ -1292,4 +1292,19 @@
     <string name="comment_archive_blocked_hint">Instagram oturumu bağlayın veya Bulut API anahtarlarını kontrol edin.</string>
     <string name="comment_archive_notif_blocked_title">Yorum erişimi engellendi (@%1$s)</string>
     <string name="comments_select_all_count">Tümünü seç (%1$d)</string>
+    <!-- Hesap Kartı -->
+    <string name="account_card_title">Hesap Kartı</string>
+    <string name="account_card_action">Hesap Kartı</string>
+    <string name="account_card_refresh">Hesap bilgilerini yenile</string>
+    <string name="account_card_close">Hesap kartını kapat</string>
+    <string name="account_card_verified">Doğrulanmış hesap</string>
+    <string name="account_card_joined_label">Katılma tarihi</string>
+    <string name="account_card_country_label">Bulunduğu ülke</string>
+    <string name="account_card_unavailable">Paylaşılmıyor</string>
+    <string name="account_card_session_needed">Oturum gerekli</string>
+    <string name="account_card_copy_link">Bağlantıyı kopyala</string>
+    <string name="account_card_copied">Kopyalandı</string>
+    <string name="account_card_link_copied">Profil bağlantısı kopyalandı</string>
+    <string name="account_card_share">Paylaş</string>
+    <string name="account_card_share_title">@%1$s hesap kartını paylaş</string>
 </resources>

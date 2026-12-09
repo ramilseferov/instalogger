@@ -986,7 +986,11 @@ class ProfileInspector(
             syncReposts = freshInDb?.syncReposts ?: existing?.syncReposts ?: true,
             syncAudience = freshInDb?.syncAudience ?: existing?.syncAudience ?: true,
             storiesCheckIntervalMinutes = freshInDb?.storiesCheckIntervalMinutes ?: existing?.storiesCheckIntervalMinutes ?: 15,
-            postsCheckIntervalMinutes = freshInDb?.postsCheckIntervalMinutes ?: existing?.postsCheckIntervalMinutes ?: 30
+            postsCheckIntervalMinutes = freshInDb?.postsCheckIntervalMinutes ?: existing?.postsCheckIntervalMinutes ?: 30,
+            accountJoinedDate = freshInDb?.accountJoinedDate ?: existing?.accountJoinedDate,
+            accountCountry = freshInDb?.accountCountry ?: existing?.accountCountry,
+            isVerified = freshInDb?.isVerified ?: existing?.isVerified ?: false,
+            accountAboutCheckedAt = freshInDb?.accountAboutCheckedAt ?: existing?.accountAboutCheckedAt ?: 0L
         )
 
         if (isTargetDeleted(cleanUser)) {
@@ -4697,6 +4701,56 @@ class ProfileInspector(
             mutex.unlock()
         }
     }.await()
+
+    suspend fun fetchAndCacheAccountAbout(
+        username: String,
+        forceRefresh: Boolean = false
+    ): InstagramAccountAbout = withContext(Dispatchers.IO) {
+        val cleanUser = username.trim().trimStart('@').lowercase()
+        val targetDao = database.targetDao()
+        val existing = targetDao.getTarget(cleanUser)
+        val now = System.currentTimeMillis()
+        val cacheTtlMs = 24L * 60L * 60L * 1000L
+
+        if (!forceRefresh && existing != null &&
+            existing.accountAboutCheckedAt > 0L &&
+            (now - existing.accountAboutCheckedAt) < cacheTtlMs &&
+            (!existing.accountJoinedDate.isNullOrBlank() || !existing.accountCountry.isNullOrBlank())
+        ) {
+            return@withContext InstagramAccountAbout(
+                dateJoined = existing.accountJoinedDate,
+                country = existing.accountCountry,
+                isVerified = existing.isVerified,
+                requiresSession = false,
+                fetchedLive = false
+            )
+        }
+
+        val cookie = resolveEffectiveCookie(existing)
+        val about = instagramEngine.fetchAccountAboutInfo(
+            username = cleanUser,
+            userId = existing?.instagramId,
+            cookieString = cookie
+        )
+
+        if (existing != null && (about.fetchedLive || about.dateJoined != null || about.country != null || about.isVerified != null)) {
+            targetDao.updateAccountAboutInfo(
+                username = cleanUser,
+                accountJoinedDate = about.dateJoined,
+                accountCountry = about.country,
+                isVerified = about.isVerified ?: existing.isVerified,
+                checkedAt = now
+            )
+        }
+
+        InstagramAccountAbout(
+            dateJoined = about.dateJoined ?: existing?.accountJoinedDate,
+            country = about.country ?: existing?.accountCountry,
+            isVerified = about.isVerified ?: existing?.isVerified,
+            requiresSession = about.requiresSession && existing?.accountJoinedDate.isNullOrBlank() && existing?.accountCountry.isNullOrBlank(),
+            fetchedLive = about.fetchedLive
+        )
+    }
 
     internal fun resolveEffectiveCookie(
         target: TargetEntity?,

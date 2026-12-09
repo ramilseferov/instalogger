@@ -1398,4 +1398,19 @@
     <string name="comment_archive_blocked_hint">Instagram sessiyası qoşun və ya Bulud API açarlarını yoxlayın.</string>
     <string name="comment_archive_notif_blocked_title">Rəy girişi məhdudlaşdırıldı (@%1$s)</string>
     <string name="comments_select_all_count">Hamısını seç (%1$d)</string>
+    <!-- Hesab Kartı -->
+    <string name="account_card_title">Hesab Kartı</string>
+    <string name="account_card_action">Hesab Kartı</string>
+    <string name="account_card_refresh">Hesab məlumatlarını yenilə</string>
+    <string name="account_card_close">Hesab kartını bağla</string>
+    <string name="account_card_verified">Təsdiqlənmiş hesab</string>
+    <string name="account_card_joined_label">Yaradılma tarixi</string>
+    <string name="account_card_country_label">Yerləşdiyi ölkə</string>
+    <string name="account_card_unavailable">Gizlidir / Məlumat yoxdur</string>
+    <string name="account_card_session_needed">Sessiya tələb olunur</string>
+    <string name="account_card_copy_link">Linki kopyala</string>
+    <string name="account_card_copied">Kopyalandı</string>
+    <string name="account_card_link_copied">Profil linki kopyalandı</string>
+    <string name="account_card_share">Paylaş</string>
+    <string name="account_card_share_title">@%1$s hesab kartını paylaş</string>
 </resources>

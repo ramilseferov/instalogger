@@ -1292,4 +1292,19 @@
     <string name="comment_archive_blocked_hint">Link an Instagram session or check your Cloud API keys.</string>
     <string name="comment_archive_notif_blocked_title">Comment access blocked (@%1$s)</string>
     <string name="comments_select_all_count">Select all (%1$d)</string>
+    <!-- Account Card -->
+    <string name="account_card_title">Account Card</string>
+    <string name="account_card_action">Account Card</string>
+    <string name="account_card_refresh">Refresh account details</string>
+    <string name="account_card_close">Close account card</string>
+    <string name="account_card_verified">Verified account</string>
+    <string name="account_card_joined_label">Date joined</string>
+    <string name="account_card_country_label">Based in</string>
+    <string name="account_card_unavailable">Not shared</string>
+    <string name="account_card_session_needed">Session required</string>
+    <string name="account_card_copy_link">Copy link</string>
+    <string name="account_card_copied">Copied</string>
+    <string name="account_card_link_copied">Profile link copied</string>
+    <string name="account_card_share">Share</string>
+    <string name="account_card_share_title">Share @%1$s card</string>
 </resources>
