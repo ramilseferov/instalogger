@@ -209,8 +209,8 @@ pub fn encode(text: &str) -> Result<QrMatrix, &'static str> {
     };
 
     let draw_finder = |cx: isize, cy: isize, base: &mut [bool], is_fn: &mut [bool]| {
-        for dy in -4..=4 {
-            for dx in -4..=4 {
+        for dy in -4..=4isize {
+            for dx in -4..=4isize {
                 let d = dx.abs().max(dy.abs());
                 let dark = d != 2 && d != 4;
                 set_fn(cx + dx, cy + dy, dark, base, is_fn);
