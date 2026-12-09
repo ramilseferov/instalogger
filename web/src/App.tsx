@@ -52,6 +52,8 @@ export const App: React.FC = () => {
   const [shieldStatus, setShieldStatus] = useState<NetworkShieldStatus | null>(null);
   const [updateBadgeVersion, setUpdateBadgeVersion] = useState<string | null>(null);
   const [isLocked, setIsLocked] = useState(true);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [authOffline, setAuthOffline] = useState(false);
   const [pinEnabled, setPinEnabled] = useState(false);
   const [lockTimeoutMinutes, setLockTimeoutMinutes] = useState(15);
   const [toast, setToast] = useState<{ kind: 'info' | 'err'; text: string } | null>(null);
@@ -111,6 +113,8 @@ export const App: React.FC = () => {
     api
       .getAuthStatus()
       .then((st) => {
+        setAuthOffline(false);
+        setAuthChecked(true);
         setPinEnabled(Boolean(st.enabled));
         setLockTimeoutMinutes(st.timeout_minutes || 15);
         if (st.enabled && st.locked) {
@@ -119,8 +123,18 @@ export const App: React.FC = () => {
           setIsLocked(false);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        setAuthOffline(true);
+      });
   }, [clearSensitiveStateAndLock]);
+
+  useEffect(() => {
+    if (!authOffline) return;
+    const timer = window.setInterval(() => {
+      syncAuthStatus();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [authOffline, syncAuthStatus]);
 
   useEffect(() => {
     const lock = () => clearSensitiveStateAndLock();
@@ -307,6 +321,32 @@ export const App: React.FC = () => {
       refreshCounts();
     }
   };
+
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex items-center justify-center p-6">
+        <div className="max-w-sm w-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl p-6 text-center space-y-3 shadow-[var(--shadow-card)]">
+          <RefreshCw size={22} strokeWidth={1.7} className="animate-spin text-[var(--accent)] mx-auto" />
+          <div className="text-sm font-medium">
+            {authOffline
+              ? language === 'az'
+                ? 'Servisə qoşulur…'
+                : 'Connecting to service…'
+              : language === 'az'
+              ? 'Yüklənir…'
+              : 'Loading…'}
+          </div>
+          {authOffline && (
+            <p className="text-xs text-[var(--text-muted)]">
+              {language === 'az'
+                ? 'InstaLogger fon servisi cavab gözləyir (avtomatik yenidən yoxlanılır)'
+                : 'Waiting for InstaLogger daemon response (retrying automatically)'}
+            </p>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   if (isLocked) {
     return (

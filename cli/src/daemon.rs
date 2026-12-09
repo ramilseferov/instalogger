@@ -38,6 +38,42 @@ pub fn legacy_pid_path(project_dir: Option<&Path>) -> Option<PathBuf> {
     project_dir.map(|p| p.join("run").join("instalogger.pid"))
 }
 
+pub fn home_web_dist_dir() -> PathBuf {
+    instalogger_dir().join("web").join("dist")
+}
+
+pub fn is_android_shared_storage(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    s.starts_with("/storage/")
+        || s.starts_with("/sdcard/")
+        || s.starts_with("/mnt/sdcard/")
+        || s.starts_with("/mnt/runtime/")
+}
+
+pub fn has_npm() -> bool {
+    Command::new("npm")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+pub fn find_web_dist(project_dir: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = project_dir {
+        let d = p.join("web").join("dist");
+        if d.join("index.html").is_file() {
+            return Some(d);
+        }
+    }
+    let home_d = home_web_dist_dir();
+    if home_d.join("index.html").is_file() {
+        return Some(home_d);
+    }
+    None
+}
+
 pub fn cargo_target_dir() -> PathBuf {
     if let Ok(existing) = std::env::var("CARGO_TARGET_DIR") {
         if !existing.trim().is_empty() {
@@ -312,14 +348,7 @@ pub fn build_binaries(
     ensure_private_dir(&home_bin_dir())?;
 
     if build_web && project_dir.join("web/package.json").is_file() {
-        let status = Command::new("npm")
-            .args(["run", "build"])
-            .current_dir(project_dir.join("web"))
-            .status()
-            .context("run npm run build")?;
-        if !status.success() {
-            bail!("Web build failed");
-        }
+        build_web_bundle(&project_dir)?;
     }
 
     let mut pkg_args: Vec<&str> = vec!["build", "--release"];
@@ -362,6 +391,115 @@ pub fn build_binaries(
     updated.project_dir = project_dir.to_string_lossy().to_string();
     let _ = updated.save();
     Ok(())
+}
+
+fn copy_dir_filtered(src: &Path, dst: &Path, skip_names: &[&str]) -> Result<()> {
+    fs::create_dir_all(dst).with_context(|| format!("create dir {:?}", dst))?;
+    for entry in fs::read_dir(src).with_context(|| format!("read dir {:?}", src))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if skip_names.iter().any(|skip| *skip == name_str.as_ref()) {
+            continue;
+        }
+        let src_path = entry.path();
+        let dst_path = dst.join(&name);
+        let ft = entry.file_type()?;
+        if ft.is_dir() {
+            copy_dir_filtered(&src_path, &dst_path, skip_names)?;
+        } else if ft.is_file() {
+            fs::copy(&src_path, &dst_path)
+                .with_context(|| format!("copy {:?} -> {:?}", src_path, dst_path))?;
+        }
+    }
+    Ok(())
+}
+
+fn needs_npm_install(work_dir: &Path) -> bool {
+    let nm_dir = work_dir.join("node_modules");
+    if !nm_dir.is_dir() {
+        return true;
+    }
+    let marker = nm_dir.join(".package-lock.json");
+    let Ok(marker_mtime) = fs::metadata(&marker).and_then(|m| m.modified()) else {
+        return true;
+    };
+    for manifest in ["package.json", "package-lock.json"] {
+        if let Ok(mtime) = fs::metadata(work_dir.join(manifest)).and_then(|m| m.modified()) {
+            if mtime > marker_mtime {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn build_web_bundle(project_dir: &Path) -> Result<PathBuf> {
+    let web_src = project_dir.join("web");
+    if !web_src.join("package.json").is_file() {
+        bail!("Web project not found at {:?}", web_src);
+    }
+    if !has_npm() {
+        bail!("npm not found. Install Node.js (e.g. `pkg install nodejs` on Termux) and run `instalogger build --web`.");
+    }
+
+    // Android shared storage (/storage/emulated/0) forbids symlinks and execution in node_modules/.bin.
+    // Stage the web build inside $HOME/.instalogger/web-build when running on shared storage.
+    let work_dir = if is_android_shared_storage(project_dir) {
+        let stage = instalogger_dir().join("web-build");
+        fs::create_dir_all(&stage).context("create web-build staging dir")?;
+        for sub in ["src", "public"] {
+            let target_sub = stage.join(sub);
+            if target_sub.exists() {
+                let _ = fs::remove_dir_all(&target_sub);
+            }
+        }
+        copy_dir_filtered(&web_src, &stage, &["node_modules", "dist", ".git"])?;
+        stage
+    } else {
+        web_src.clone()
+    };
+
+    if needs_npm_install(&work_dir) {
+        let status = Command::new("npm")
+            .args(["install", "--no-audit", "--no-fund"])
+            .current_dir(&work_dir)
+            .status()
+            .context("run npm install")?;
+        if !status.success() {
+            bail!("npm install failed in {:?}", work_dir);
+        }
+    }
+
+    let status = Command::new("npm")
+        .args(["run", "build"])
+        .current_dir(&work_dir)
+        .status()
+        .context("run npm run build")?;
+    if !status.success() {
+        bail!("Web build failed in {:?}", work_dir);
+    }
+
+    let built_dist = work_dir.join("dist");
+    if !built_dist.join("index.html").is_file() {
+        bail!("Web build completed without dist/index.html");
+    }
+
+    let home_dist = home_web_dist_dir();
+    if home_dist.exists() {
+        let _ = fs::remove_dir_all(&home_dist);
+    }
+    copy_dir_filtered(&built_dist, &home_dist, &[])?;
+
+    if work_dir != web_src {
+        let proj_dist = web_src.join("dist");
+        if proj_dist.exists() {
+            let _ = fs::remove_dir_all(&proj_dist);
+        }
+        let _ = copy_dir_filtered(&built_dist, &proj_dist, &[]);
+    }
+
+    Ok(home_dist)
 }
 
 fn install_binary_atomic(src: &Path, dst: &Path) -> Result<()> {
@@ -432,8 +570,18 @@ pub async fn run_doctor(cfg: &CliConfig, api: &ApiClient) -> Vec<DoctorCheck> {
         },
     });
 
+    let web_dist = find_web_dist(project_dir.as_deref());
+    checks.push(DoctorCheck {
+        name: "Web Dashboard".into(),
+        ok: web_dist.is_some(),
+        detail: web_dist
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Missing (run `instalogger build --web`)".into()),
+    });
+
     for (label, cmd_name, arg) in [
         ("Rust Toolchain", "cargo", "--version"),
+        ("Node.js / npm", "npm", "--version"),
         ("Python Worker", "python3", "--version"),
         ("Video Engine", "yt-dlp", "--version"),
     ] {

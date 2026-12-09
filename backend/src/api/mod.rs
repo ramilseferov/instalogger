@@ -192,6 +192,7 @@ pub fn create_router_with_shield(
         .allow_origin([
             HeaderValue::from_static("http://localhost:3000"),
             HeaderValue::from_static("http://127.0.0.1:3000"),
+            HeaderValue::from_static("http://[::1]:3000"),
             HeaderValue::from_static("http://localhost:5173"),
             HeaderValue::from_static("http://127.0.0.1:5173"),
         ])
@@ -213,6 +214,20 @@ pub fn create_router_with_shield(
     let archives_dir = crate::vault::archives_root();
     crate::vault::ensure_private_dir(&archives_dir);
 
+    match resolve_web_dist_dir() {
+        Some(dir) => tracing::info!("Web Dashboard bundle found at {:?}", dir),
+        None => {
+            tracing::warn!(
+                "Web Dashboard bundle (web/dist/index.html) not found. Run `instalogger build --web` to build the web console."
+            );
+            dev_logs::push_dev_log(
+                "W",
+                "Web",
+                "Web Dashboard bundle (web/dist/index.html) missing. Run `instalogger build --web`.",
+            );
+        }
+    }
+
     Router::new()
         .nest("/api", api_routes)
         .nest_service("/archives", ServeDir::new(archives_dir))
@@ -220,9 +235,237 @@ pub fn create_router_with_shield(
         .route("/api/health", get(health_check))
         .route("/api/auth/status", get(auth::get_auth_status))
         .route("/api/auth/unlock", post(auth::unlock_pin))
-        .fallback_service(ServeDir::new("web/dist"))
+        .fallback(serve_web_dashboard)
         .layer(cors)
         .with_state(state)
+}
+
+fn has_web_index(dir: &std::path::Path) -> bool {
+    dir.join("index.html").is_file()
+}
+
+pub fn resolve_web_dist_dir() -> Option<std::path::PathBuf> {
+    if let Ok(explicit) = std::env::var("INSTALOGGER_WEB_DIR") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            let p = std::path::PathBuf::from(trimmed);
+            if has_web_index(&p) {
+                return Some(p);
+            }
+        }
+    }
+
+    let rel = std::path::PathBuf::from("web").join("dist");
+    if has_web_index(&rel) {
+        return Some(rel);
+    }
+
+    if let Ok(home_proj) = std::env::var("INSTALOGGER_HOME") {
+        let trimmed = home_proj.trim();
+        if !trimmed.is_empty() {
+            let p = std::path::PathBuf::from(trimmed).join("web").join("dist");
+            if has_web_index(&p) {
+                return Some(p);
+            }
+        }
+    }
+
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            let p = std::path::PathBuf::from(trimmed)
+                .join(".instalogger")
+                .join("web")
+                .join("dist");
+            if has_web_index(&p) {
+                return Some(p);
+            }
+        }
+    }
+
+    let android_default = std::path::PathBuf::from("/storage/emulated/0/instalogger/web/dist");
+    if has_web_index(&android_default) {
+        return Some(android_default);
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cur = exe.parent();
+        for _ in 0..4 {
+            let Some(dir) = cur else { break };
+            let cand = dir.join("web").join("dist");
+            if has_web_index(&cand) {
+                return Some(cand);
+            }
+            cur = dir.parent();
+        }
+    }
+
+    None
+}
+
+fn content_type_for_path(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("html") | Some("htm") => "text/html; charset=utf-8",
+        Some("js") | Some("mjs") => "application/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("ico") => "image/x-icon",
+        Some("json") | Some("map") => "application/json; charset=utf-8",
+        Some("woff2") => "font/woff2",
+        Some("woff") => "font/woff",
+        Some("ttf") => "font/ttf",
+        Some("wasm") => "application/wasm",
+        Some("txt") => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+fn is_static_asset_request(rel: &str) -> bool {
+    if rel.starts_with("assets/") {
+        return true;
+    }
+    matches!(
+        std::path::Path::new(rel)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some(
+            "js" | "mjs"
+                | "css"
+                | "svg"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "webp"
+                | "gif"
+                | "ico"
+                | "json"
+                | "map"
+                | "woff"
+                | "woff2"
+                | "ttf"
+                | "wasm"
+        )
+    )
+}
+
+async fn serve_web_dashboard(
+    req: axum::http::Request<axum::body::Body>,
+) -> axum::response::Response {
+    let method = req.method().clone();
+    if method != Method::GET && method != Method::HEAD {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+
+    let Some(web_dir) = resolve_web_dist_dir() else {
+        return missing_web_bundle_response(method == Method::HEAD);
+    };
+
+    let raw_path = req.uri().path().trim_start_matches('/');
+    let mut clean_rel = std::path::PathBuf::new();
+    for comp in std::path::Path::new(raw_path).components() {
+        match comp {
+            std::path::Component::Normal(part) => clean_rel.push(part),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+        }
+    }
+
+    let rel_str = clean_rel.to_string_lossy().replace('\\', "/");
+    let candidate = if rel_str.is_empty() {
+        web_dir.join("index.html")
+    } else {
+        web_dir.join(&clean_rel)
+    };
+
+    let (target_file, is_immutable_asset) = if candidate.is_file() {
+        (candidate, rel_str.starts_with("assets/"))
+    } else if is_static_asset_request(&rel_str) {
+        return StatusCode::NOT_FOUND.into_response();
+    } else {
+        (web_dir.join("index.html"), false)
+    };
+
+    let bytes = match tokio::fs::read(&target_file).await {
+        Ok(b) => b,
+        Err(_) => return missing_web_bundle_response(method == Method::HEAD),
+    };
+
+    let mime = content_type_for_path(&target_file);
+    let cache_control = if is_immutable_asset {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+
+    let body = if method == Method::HEAD {
+        axum::body::Body::empty()
+    } else {
+        axum::body::Body::from(bytes)
+    };
+
+    axum::http::Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CACHE_CONTROL, cache_control)
+        .body(body)
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn missing_web_bundle_response(head_only: bool) -> axum::response::Response {
+    let html = r#"<!doctype html>
+<html lang="az">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>InstaLogger — Web Console Setup</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #141415; color: #ededed; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; box-sizing: border-box; }
+    .card { max-width: 520px; width: 100%; background: #1c1d21; border: 1px solid rgba(255,255,255,0.1); border-radius: 20px; padding: 24px; box-shadow: 0 18px 40px rgba(0,0,0,0.4); }
+    h1 { margin: 0 0 8px; font-size: 19px; font-weight: 600; }
+    p { margin: 0 0 14px; font-size: 13.5px; line-height: 1.55; color: #a1a1a6; }
+    pre { margin: 0 0 16px; background: #101114; border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 12px 14px; font-size: 12.5px; overflow-x: auto; color: #58a6ff; }
+    button { background: #0c7ff2; color: #fff; border: 0; border-radius: 12px; padding: 10px 16px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Web panel hələ qurulmayıb</h1>
+    <p>InstaLogger API işləyir, lakin <code>web/dist</code> faylları tapılmadı. Termux və ya terminalda aşağıdakı əmri icra edin, sonra səhifəni yeniləyin:</p>
+    <pre>pkg install nodejs -y
+instalogger build --web</pre>
+    <button onclick="location.reload()">Yenidən yoxla</button>
+  </div>
+</body>
+</html>"#;
+
+    let body = if head_only {
+        axum::body::Body::empty()
+    } else {
+        axum::body::Body::from(html)
+    };
+
+    axum::http::Response::builder()
+        .status(StatusCode::SERVICE_UNAVAILABLE)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(body)
+        .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())
 }
 
 async fn api_not_found(req: axum::http::Request<axum::body::Body>) -> impl axum::response::IntoResponse {

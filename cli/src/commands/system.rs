@@ -208,7 +208,13 @@ pub async fn run_update(ctx: &AppCtx, check_only: bool) -> Result<(), ApiError> 
     if !pull.success() {
         return Err(ApiError::Server("git pull --ff-only failed".into()));
     }
-    daemon::build_binaries(&ctx.cfg, true, true, false)
+    let web_ready = daemon::has_npm();
+    if !web_ready && !ctx.out.json {
+        ctx.out.warn(
+            "npm not found — skipping Web Dashboard build. Install Node.js (`pkg install nodejs`) and run `instalogger build --web`.",
+        );
+    }
+    daemon::build_binaries(&ctx.cfg, true, true, web_ready)
         .map_err(|e| ApiError::Server(e.to_string()))?;
     let _ = daemon::install_path_symlink();
     run_restart(ctx).await
@@ -220,15 +226,21 @@ pub async fn run_build(
     cli: bool,
     web: bool,
 ) -> Result<(), ApiError> {
-    let (b, c) = if !backend && !cli && !web {
-        (true, true)
+    let (b, c, w) = if !backend && !cli && !web {
+        let npm_ok = daemon::has_npm();
+        if !npm_ok && !ctx.out.json {
+            ctx.out.warn(
+                "npm not found — skipping Web Dashboard build. Install Node.js (`pkg install nodejs`) and run `instalogger build --web`.",
+            );
+        }
+        (true, true, npm_ok)
     } else {
-        (backend, cli)
+        (backend, cli, web)
     };
-    daemon::build_binaries(&ctx.cfg, b, c, web)
+    daemon::build_binaries(&ctx.cfg, b, c, w)
         .map_err(|e| ApiError::Server(e.to_string()))?;
     if ctx.out.json {
-        ctx.out.print_json(&json!({ "status": "ok", "backend": b, "cli": c, "web": web }));
+        ctx.out.print_json(&json!({ "status": "ok", "backend": b, "cli": c, "web": w }));
     } else {
         ctx.out.ok("Build completed and installed into ~/.instalogger/bin");
     }

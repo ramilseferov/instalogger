@@ -89,6 +89,16 @@ async fn main() -> Result<()> {
     info!("InstaLogger Web Dashboard & API listening on http://{}", addr);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    if host_str == "127.0.0.1" {
+        let v6_addr = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port));
+        if let Ok(v6_listener) = tokio::net::TcpListener::bind(v6_addr).await {
+            let v6_app = app.clone();
+            info!("InstaLogger Web Dashboard & API also listening on http://{}", v6_addr);
+            tokio::spawn(async move {
+                let _ = axum::serve(v6_listener, v6_app).await;
+            });
+        }
+    }
     axum::serve(listener, app).await?;
 
     Ok(())

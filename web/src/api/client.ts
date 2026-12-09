@@ -615,7 +615,7 @@ export const api = {
   },
 
   async getAuthStatus(): Promise<AuthStatus> {
-    const res = await fetch(`${BASE_URL}/auth/status`);
+    const res = await fetch(`${BASE_URL}/auth/status`, { credentials: 'same-origin' });
     const data = await parseJsonOrThrow(res);
     return {
       enabled: Boolean(data.enabled),
