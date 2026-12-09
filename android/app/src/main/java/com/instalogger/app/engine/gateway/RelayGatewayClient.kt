@@ -50,7 +50,9 @@ data class GatewayCallResult<T>(
     val hasNextPage: Boolean = false,
     val errorMessage: String? = null,
     val latencyMs: Long = 0L,
-    val httpCode: Int = 0
+    val httpCode: Int = 0,
+    val nextCursor: String? = null,
+    val provider: GatewayProviderId? = null
 )
 
 data class GatewayStoryMedia(
@@ -124,7 +126,7 @@ class RelayGatewayClient(
     private val client: OkHttpClient = httpClient ?: com.instalogger.app.engine.network.NetworkTransportFactory.buildOrFallback(
         category = com.instalogger.app.engine.network.TrafficCategory.GATEWAY_AND_UPDATES,
         connectTimeoutSeconds = 20,
-        readTimeoutSeconds = 120,
+        readTimeoutSeconds = 180,
         writeTimeoutSeconds = 20,
         followRedirects = false
     ).build()
@@ -152,7 +154,7 @@ class RelayGatewayClient(
 
     fun invalidateCacheForUser(username: String) {
         val clean = sanitizeUsername(username)
-        responseCache.keys.removeIf { it.endsWith(":$clean") }
+        responseCache.keys.removeIf { it.endsWith(":$clean") || it.contains(":$clean:") }
     }
 
     fun fetchUserInfo(username: String, bypassCache: Boolean = false): GatewayCallResult<InstagramProfileSnapshot?> {
@@ -211,45 +213,71 @@ class RelayGatewayClient(
         }
     }
 
-    fun fetchPosts(username: String, bypassCache: Boolean = false): GatewayCallResult<List<InstagramPostItem>> {
+    fun fetchPosts(
+        username: String,
+        bypassCache: Boolean = false,
+        maxPosts: Int = 0,
+        onPage: ((List<InstagramPostItem>) -> Unit)? = null
+    ): GatewayCallResult<List<InstagramPostItem>> {
         val clean = sanitizeUsername(username)
-        return executeRouted(
+        val effectiveLimit = if (maxPosts <= 0) 5_000 else maxPosts.coerceIn(1, 5_000)
+        return executePaginated(
             capability = "posts",
             endpointTag = "posts",
             targetLabel = "@$clean",
-            cacheKey = if (bypassCache) null else "posts:$clean",
+            cacheKey = if (bypassCache) null else "posts:$clean:$effectiveLimit",
             ttlMs = POSTS_CACHE_TTL_MS,
-            emptyValue = emptyList()
-        ) { adapter, slot, apiKey, globalBase ->
-            adapter.fetchPosts(client, slot, apiKey, clean, globalBase)
+            maxItems = effectiveLimit,
+            maxPages = ((effectiveLimit + 11) / 12 + 2).coerceIn(1, 120),
+            itemKey = { it.shortcode },
+            onPage = onPage
+        ) { adapter, slot, apiKey, globalBase, cursor, limit ->
+            adapter.fetchPosts(client, slot, apiKey, clean, globalBase, cursor, limit)
         }
     }
 
-    fun fetchReels(username: String, bypassCache: Boolean = false): GatewayCallResult<List<InstagramPostItem>> {
+    fun fetchReels(
+        username: String,
+        bypassCache: Boolean = false,
+        maxPosts: Int = 0,
+        onPage: ((List<InstagramPostItem>) -> Unit)? = null
+    ): GatewayCallResult<List<InstagramPostItem>> {
         val clean = sanitizeUsername(username)
-        return executeRouted(
+        val effectiveLimit = if (maxPosts <= 0) 5_000 else maxPosts.coerceIn(1, 5_000)
+        return executePaginated(
             capability = "reels",
             endpointTag = "reels",
             targetLabel = "@$clean",
-            cacheKey = if (bypassCache) null else "reels:$clean",
+            cacheKey = if (bypassCache) null else "reels:$clean:$effectiveLimit",
             ttlMs = POSTS_CACHE_TTL_MS,
-            emptyValue = emptyList()
-        ) { adapter, slot, apiKey, globalBase ->
-            adapter.fetchReels(client, slot, apiKey, clean, globalBase)
+            maxItems = effectiveLimit,
+            maxPages = ((effectiveLimit + 11) / 12 + 2).coerceIn(1, 120),
+            itemKey = { it.shortcode },
+            onPage = onPage
+        ) { adapter, slot, apiKey, globalBase, cursor, limit ->
+            adapter.fetchReels(client, slot, apiKey, clean, globalBase, cursor, limit)
         }
     }
 
-    fun fetchTaggedPosts(username: String): GatewayCallResult<List<InstagramPostItem>> {
+    fun fetchTaggedPosts(
+        username: String,
+        maxPosts: Int = 0,
+        onPage: ((List<InstagramPostItem>) -> Unit)? = null
+    ): GatewayCallResult<List<InstagramPostItem>> {
         val clean = sanitizeUsername(username)
-        return executeRouted(
+        val effectiveLimit = if (maxPosts <= 0) 1_000 else maxPosts.coerceIn(1, 5_000)
+        return executePaginated(
             capability = "tagged_posts",
             endpointTag = "taggedPosts",
             targetLabel = "@$clean",
-            cacheKey = "taggedPosts:$clean",
+            cacheKey = "taggedPosts:$clean:$effectiveLimit",
             ttlMs = POSTS_CACHE_TTL_MS,
-            emptyValue = emptyList()
-        ) { adapter, slot, apiKey, globalBase ->
-            adapter.fetchTaggedPosts(client, slot, apiKey, clean, globalBase)
+            maxItems = effectiveLimit,
+            maxPages = ((effectiveLimit + 11) / 12 + 2).coerceIn(1, 80),
+            itemKey = { it.shortcode },
+            onPage = onPage
+        ) { adapter, slot, apiKey, globalBase, cursor, limit ->
+            adapter.fetchTaggedPosts(client, slot, apiKey, clean, globalBase, cursor, limit)
         }
     }
 
@@ -281,20 +309,29 @@ class RelayGatewayClient(
         }
     }
 
-    fun fetchComments(shortcode: String): GatewayCallResult<List<InstagramCommentItem>> {
+    fun fetchComments(
+        shortcode: String,
+        maxComments: Int = 0,
+        bypassCache: Boolean = false,
+        onPage: ((List<InstagramCommentItem>) -> Unit)? = null
+    ): GatewayCallResult<List<InstagramCommentItem>> {
         val clean = shortcode.trim()
         if (clean.isEmpty()) {
             return GatewayCallResult(GatewayCallStatus.API_ERROR, emptyList(), errorMessage = "Empty shortcode")
         }
-        return executeRouted(
+        val effectiveLimit = if (maxComments <= 0) 20_000 else maxComments.coerceIn(1, 50_000)
+        return executePaginated(
             capability = "comments",
             endpointTag = "comments",
             targetLabel = clean,
-            cacheKey = "comments:$clean",
+            cacheKey = if (bypassCache) null else "comments:$clean:$effectiveLimit",
             ttlMs = HIGHLIGHT_ITEMS_CACHE_TTL_MS,
-            emptyValue = emptyList()
-        ) { adapter, slot, apiKey, globalBase ->
-            adapter.fetchComments(client, slot, apiKey, clean, globalBase)
+            maxItems = effectiveLimit,
+            maxPages = ((effectiveLimit + 11) / 12 + 2).coerceIn(1, 250),
+            itemKey = { it.id },
+            onPage = onPage
+        ) { adapter, slot, apiKey, globalBase, cursor, limit ->
+            adapter.fetchComments(client, slot, apiKey, clean, globalBase, cursor, limit)
         }
     }
 
@@ -487,6 +524,111 @@ class RelayGatewayClient(
         )
     }
 
+    private fun <T> executePaginated(
+        capability: String,
+        endpointTag: String,
+        targetLabel: String,
+        cacheKey: String?,
+        ttlMs: Long,
+        maxItems: Int,
+        maxPages: Int,
+        itemKey: (T) -> String,
+        onPage: ((List<T>) -> Unit)? = null,
+        invokePage: (GatewayProviderAdapter, GatewayKeySlot, String, String, String?, Int) -> ProviderCallOutcome<List<T>>
+    ): GatewayCallResult<List<T>> {
+        if (cacheKey != null && ttlMs > 0L) {
+            getCached<List<T>>(cacheKey, ttlMs)?.let { cached ->
+                if (cached.data.isNotEmpty()) onPage?.invoke(cached.data)
+                return cached
+            }
+        }
+
+        val collected = mutableListOf<T>()
+        val seenKeys = HashSet<String>()
+        val seenCursors = HashSet<String>()
+        var cursor: String? = null
+        var pinnedProvider: GatewayProviderId? = null
+        var totalLatencyMs = 0L
+        var lastHttpCode = 0
+        var lastError: String? = null
+        var hasMore = false
+        var interrupted = false
+
+        for (page in 0 until maxPages) {
+            val remaining = (maxItems - collected.size).coerceAtLeast(1)
+            val pageRes = executeRouted(
+                capability = capability,
+                endpointTag = endpointTag,
+                targetLabel = if (page == 0) targetLabel else "$targetLabel#p${page + 1}",
+                cacheKey = null,
+                ttlMs = 0L,
+                emptyValue = emptyList(),
+                requiredProvider = pinnedProvider
+            ) { adapter, slot, apiKey, globalBase ->
+                invokePage(adapter, slot, apiKey, globalBase, cursor, remaining)
+            }
+            totalLatencyMs += pageRes.latencyMs
+            if (pageRes.httpCode != 0) lastHttpCode = pageRes.httpCode
+            if (page == 0 && pinnedProvider == null) pinnedProvider = pageRes.provider
+
+            if (!pageRes.status.hasUsableData) {
+                if (collected.isEmpty()) {
+                    return if (cacheKey != null && ttlMs > 0L) putCached(cacheKey, pageRes) else pageRes
+                }
+                if (pageRes.status != GatewayCallStatus.EMPTY) {
+                    interrupted = true
+                    lastError = pageRes.errorMessage
+                } else {
+                    hasMore = false
+                }
+                break
+            }
+
+            val added = mutableListOf<T>()
+            for (item in pageRes.data) {
+                if (seenKeys.add(itemKey(item))) {
+                    collected.add(item)
+                    added.add(item)
+                    if (collected.size >= maxItems) break
+                }
+            }
+            if (added.isNotEmpty()) onPage?.invoke(added)
+
+            val nextCur = pageRes.nextCursor?.takeIf { it.isNotBlank() }
+            hasMore = pageRes.hasNextPage
+            if (collected.size >= maxItems) break
+            if (!pageRes.hasNextPage || nextCur == null) {
+                if (pageRes.status == GatewayCallStatus.PARTIAL) interrupted = true
+                break
+            }
+            if (added.isEmpty() || !seenCursors.add(nextCur)) {
+                hasMore = false
+                break
+            }
+            cursor = nextCur
+            if (page + 1 >= maxPages) {
+                interrupted = true
+            }
+        }
+
+        val finalStatus = when {
+            collected.isEmpty() -> GatewayCallStatus.EMPTY
+            interrupted || (hasMore && collected.size < maxItems) -> GatewayCallStatus.PARTIAL
+            else -> GatewayCallStatus.SUCCESS
+        }
+        val finalResult = GatewayCallResult<List<T>>(
+            status = finalStatus,
+            data = collected.toList(),
+            hasNextPage = hasMore && collected.size < maxItems,
+            errorMessage = lastError,
+            latencyMs = totalLatencyMs,
+            httpCode = lastHttpCode,
+            nextCursor = cursor,
+            provider = pinnedProvider
+        )
+        return if (cacheKey != null && ttlMs > 0L) putCached(cacheKey, finalResult) else finalResult
+    }
+
     private fun <T> executeRouted(
         capability: String,
         endpointTag: String,
@@ -495,6 +637,7 @@ class RelayGatewayClient(
         ttlMs: Long,
         emptyValue: T,
         preferredKeyId: String? = null,
+        requiredProvider: GatewayProviderId? = null,
         invoke: (GatewayProviderAdapter, GatewayKeySlot, String, String) -> ProviderCallOutcome<T>
     ): GatewayCallResult<T> {
         if (cacheKey != null && ttlMs > 0L && preferredKeyId == null) {
@@ -508,11 +651,16 @@ class RelayGatewayClient(
             return GatewayCallResult(GatewayCallStatus.RATE_LIMITED, emptyValue, errorMessage = msg)
         }
 
-        val candidates = manager.selectCandidateKeys(
+        val rawCandidates = manager.selectCandidateKeys(
             preferredKeyId = preferredKeyId,
             includeInactiveFallback = false,
             capability = capability
         )
+        val candidates = if (requiredProvider != null) {
+            rawCandidates.filter { it.first.provider == requiredProvider }
+        } else {
+            rawCandidates
+        }
         if (candidates.isEmpty()) {
             if (preferredKeyId == null && state.mode == GatewayRoutingMode.OFF) {
                 return GatewayCallResult(GatewayCallStatus.API_ERROR, emptyValue, errorMessage = "Cloud API Gateway is disabled")
@@ -721,7 +869,9 @@ class RelayGatewayClient(
                 hasNextPage = outcome.hasNextPage,
                 errorMessage = safeErr,
                 latencyMs = outcome.latencyMs,
-                httpCode = outcome.httpCode
+                httpCode = outcome.httpCode,
+                nextCursor = outcome.nextCursor,
+                provider = slot.provider
             )
             return if (cacheKey != null && ttlMs > 0L && preferredKeyId == null) {
                 putCached(cacheKey, callResult)
@@ -829,6 +979,28 @@ class RelayGatewayClient(
                 return pageInfo.bool("hasNextPage") || pageInfo.bool("has_next_page")
             }
             return container.bool("hasNextPage") || container.bool("has_next_page") || container.bool("more_available")
+        }
+
+        internal fun extractNextCursor(container: JsonObject?): String? {
+            if (container == null) return null
+            val pageInfo = container.obj("pageInfo") ?: container.obj("page_info") ?: container.obj("pagination")
+            val fromPageInfo = pageInfo?.let {
+                it.str("endCursor")
+                    ?: it.str("end_cursor")
+                    ?: it.str("nextCursor")
+                    ?: it.str("next_cursor")
+                    ?: it.str("nextPageToken")
+                    ?: it.str("cursor")
+                    ?: it.str("next_max_id")
+            }
+            if (!fromPageInfo.isNullOrBlank()) return fromPageInfo
+            return container.str("endCursor")
+                ?: container.str("end_cursor")
+                ?: container.str("nextCursor")
+                ?: container.str("next_cursor")
+                ?: container.str("nextPageToken")
+                ?: container.str("next_max_id")
+                ?: container.str("cursor")
         }
 
         internal fun parseUserInfo(root: JsonObject?, fallbackUsername: String): InstagramProfileSnapshot? {
@@ -962,13 +1134,14 @@ class RelayGatewayClient(
                     )
                 )
             }
-            val more = hasNextPage(container)
+            val nextCur = extractNextCursor(container)
+            val more = hasNextPage(container) || !nextCur.isNullOrBlank()
             val status = when {
                 parsed.isEmpty() -> GatewayCallStatus.EMPTY
                 more -> GatewayCallStatus.PARTIAL
                 else -> GatewayCallStatus.SUCCESS
             }
-            return GatewayCallResult(status, parsed, hasNextPage = more, latencyMs = latencyMs, httpCode = httpCode)
+            return GatewayCallResult(status, parsed, hasNextPage = more, latencyMs = latencyMs, httpCode = httpCode, nextCursor = nextCur)
         }
 
         internal fun parseHighlightsEnvelope(
@@ -1001,13 +1174,14 @@ class RelayGatewayClient(
                 val count = (obj.longVal("mediaCount") ?: obj.longVal("media_count") ?: obj.longVal("itemsCount") ?: 0L).toInt()
                 parsed.add(InstagramHighlight(id = fullId, title = title, coverUrl = cover, mediaCount = count))
             }
-            val more = hasNextPage(container)
+            val nextCur = extractNextCursor(container)
+            val more = hasNextPage(container) || !nextCur.isNullOrBlank()
             val status = when {
                 parsed.isEmpty() -> GatewayCallStatus.EMPTY
                 more -> GatewayCallStatus.PARTIAL
                 else -> GatewayCallStatus.SUCCESS
             }
-            return GatewayCallResult(status, parsed, hasNextPage = more, latencyMs = latencyMs, httpCode = httpCode)
+            return GatewayCallResult(status, parsed, hasNextPage = more, latencyMs = latencyMs, httpCode = httpCode, nextCursor = nextCur)
         }
 
         internal fun parsePostsEnvelope(
@@ -1110,13 +1284,14 @@ class RelayGatewayClient(
                     )
                 )
             }
-            val more = hasNextPage(container)
+            val nextCur = extractNextCursor(container)
+            val more = hasNextPage(container) || !nextCur.isNullOrBlank()
             val status = when {
                 parsed.isEmpty() -> GatewayCallStatus.EMPTY
                 more -> GatewayCallStatus.PARTIAL
                 else -> GatewayCallStatus.SUCCESS
             }
-            return GatewayCallResult(status, parsed, hasNextPage = more, latencyMs = latencyMs, httpCode = httpCode)
+            return GatewayCallResult(status, parsed, hasNextPage = more, latencyMs = latencyMs, httpCode = httpCode, nextCursor = nextCur)
         }
 
         internal fun parseUsersEnvelope(
@@ -1152,13 +1327,14 @@ class RelayGatewayClient(
                     )
                 )
             }
-            val more = hasNextPage(container)
+            val nextCur = extractNextCursor(container)
+            val more = hasNextPage(container) || !nextCur.isNullOrBlank()
             val status = when {
                 parsed.isEmpty() -> GatewayCallStatus.EMPTY
                 more -> GatewayCallStatus.PARTIAL
                 else -> GatewayCallStatus.SUCCESS
             }
-            return GatewayCallResult(status, parsed, hasNextPage = more, latencyMs = latencyMs, httpCode = httpCode)
+            return GatewayCallResult(status, parsed, hasNextPage = more, latencyMs = latencyMs, httpCode = httpCode, nextCursor = nextCur)
         }
 
         internal fun parseCommentsEnvelope(
@@ -1210,13 +1386,14 @@ class RelayGatewayClient(
                     )
                 )
             }
-            val more = hasNextPage(container)
+            val nextCur = extractNextCursor(container)
+            val more = hasNextPage(container) || !nextCur.isNullOrBlank()
             val status = when {
                 parsed.isEmpty() -> GatewayCallStatus.EMPTY
                 more -> GatewayCallStatus.PARTIAL
                 else -> GatewayCallStatus.SUCCESS
             }
-            return GatewayCallResult(status, parsed, hasNextPage = more, latencyMs = latencyMs, httpCode = httpCode)
+            return GatewayCallResult(status, parsed, hasNextPage = more, latencyMs = latencyMs, httpCode = httpCode, nextCursor = nextCur)
         }
 
         private fun normalizeEpochSeconds(raw: Long): Long =

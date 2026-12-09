@@ -23,7 +23,8 @@ pub async fn run(ctx: &AppCtx, action: CommentsCmd) -> Result<(), ApiError> {
             let all_comments = if let Some(ref sc) = shortcode {
                 with_auth(ctx, || ctx.api.list_post_comments(&t.id, sc)).await?
             } else {
-                with_auth(ctx, || ctx.api.list_target_comments(&t.id, Some(limit.max(500)))).await?
+                let fetch_lim = if limit == 0 { None } else { Some(limit.max(500)) };
+                with_auth(ctx, || ctx.api.list_target_comments(&t.id, fetch_lim)).await?
             };
             let q = search.as_deref().unwrap_or("").trim().to_ascii_lowercase();
             let filtered: Vec<_> = all_comments
@@ -45,7 +46,11 @@ pub async fn run(ctx: &AppCtx, action: CommentsCmd) -> Result<(), ApiError> {
                 })
                 .collect();
             let total = filtered.len();
-            let slice: Vec<_> = filtered.into_iter().take(limit).collect();
+            let slice: Vec<_> = if limit == 0 {
+                filtered
+            } else {
+                filtered.into_iter().take(limit).collect()
+            };
             if ctx.out.json {
                 ctx.out.print_json(&json!({
                     "target": t.username,

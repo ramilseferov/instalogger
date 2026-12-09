@@ -25,7 +25,8 @@ class ApifyProvider : GatewayProviderAdapter {
         slot: GatewayKeySlot,
         apiKey: String,
         actorInput: Map<String, Any>,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        timeoutSec: Int = 60
     ): ProviderCallOutcome<JsonArray> {
         val base = resolveBaseUrl(slot, globalBaseUrl)
         val url = "$base/acts/apify~instagram-scraper/run-sync-get-dataset-items"
@@ -35,7 +36,7 @@ class ApifyProvider : GatewayProviderAdapter {
             url = url,
             expectedHost = ProviderHttpHelper.expectedHost(base),
             authHeaders = mapOf("Authorization" to "Bearer $apiKey"),
-            queryParams = mapOf("timeout" to "60", "memory" to "512"),
+            queryParams = mapOf("timeout" to timeoutSec.coerceIn(30, 150).toString(), "memory" to "512"),
             jsonBody = gson.toJson(actorInput)
         )
         val parsed = ProviderHttpHelper.parseJson(raw.body)
@@ -167,17 +168,21 @@ class ApifyProvider : GatewayProviderAdapter {
         apiKey: String,
         username: String,
         resultsType: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        limit: Int = 0
     ): ProviderCallOutcome<List<InstagramPostItem>> {
         val clean = RelayGatewayClient.sanitizeUsername(username)
+        val safeLimit = if (limit <= 0) 500 else limit.coerceIn(1, 2_000)
+        val timeoutSec = if (safeLimit >= 200) 150 else 90
         val run = runActor(
             client, slot, apiKey,
             mapOf(
                 "directUrls" to listOf("https://www.instagram.com/$clean/"),
                 "resultsType" to resultsType,
-                "resultsLimit" to 24
+                "resultsLimit" to safeLimit
             ),
-            globalBaseUrl
+            globalBaseUrl,
+            timeoutSec = timeoutSec
         )
         if (run.status != GatewayCallStatus.SUCCESS) {
             return ProviderCallOutcome(
@@ -250,44 +255,55 @@ class ApifyProvider : GatewayProviderAdapter {
         slot: GatewayKeySlot,
         apiKey: String,
         username: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String?,
+        limit: Int
     ): ProviderCallOutcome<List<InstagramPostItem>> =
-        fetchMedia(client, slot, apiKey, username, "posts", globalBaseUrl)
+        fetchMedia(client, slot, apiKey, username, "posts", globalBaseUrl, limit)
 
     override fun fetchReels(
         client: OkHttpClient,
         slot: GatewayKeySlot,
         apiKey: String,
         username: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String?,
+        limit: Int
     ): ProviderCallOutcome<List<InstagramPostItem>> =
-        fetchMedia(client, slot, apiKey, username, "reels", globalBaseUrl)
+        fetchMedia(client, slot, apiKey, username, "reels", globalBaseUrl, limit)
 
     override fun fetchTaggedPosts(
         client: OkHttpClient,
         slot: GatewayKeySlot,
         apiKey: String,
         username: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String?,
+        limit: Int
     ): ProviderCallOutcome<List<InstagramPostItem>> =
-        fetchMedia(client, slot, apiKey, username, "mentions", globalBaseUrl)
+        fetchMedia(client, slot, apiKey, username, "mentions", globalBaseUrl, limit)
 
     override fun fetchComments(
         client: OkHttpClient,
         slot: GatewayKeySlot,
         apiKey: String,
         shortcode: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String?,
+        limit: Int
     ): ProviderCallOutcome<List<InstagramCommentItem>> {
         val clean = shortcode.trim().substringBefore('/').substringBefore('?')
+        val safeLimit = if (limit <= 0) 2_000 else limit.coerceIn(1, 5_000)
+        val timeoutSec = if (safeLimit >= 200) 150 else 90
         val run = runActor(
             client, slot, apiKey,
             mapOf(
                 "directUrls" to listOf("https://www.instagram.com/p/$clean/"),
                 "resultsType" to "comments",
-                "resultsLimit" to 50
+                "resultsLimit" to safeLimit
             ),
-            globalBaseUrl
+            globalBaseUrl,
+            timeoutSec = timeoutSec
         )
         if (run.status != GatewayCallStatus.SUCCESS) {
             return ProviderCallOutcome(
@@ -324,7 +340,7 @@ class ApifyProvider : GatewayProviderAdapter {
                 )
             )
         }
-        val likelyTruncated = out.size == 15
+        val likelyTruncated = out.size == 15 && safeLimit > 15
         val status = when {
             out.isEmpty() -> GatewayCallStatus.EMPTY
             likelyTruncated -> GatewayCallStatus.PARTIAL

@@ -1066,7 +1066,7 @@ pub async fn import_backup(
             if let Some(v) = s.get("max_posts_sync_limit").and_then(|x| x.as_i64()) {
                 let _ = state
                     .db
-                    .set_setting("max_posts_sync_limit", &v.clamp(0, 500).to_string());
+                    .set_setting("max_posts_sync_limit", &v.clamp(0, 5_000).to_string());
                 settings_applied += 1;
             }
             if let Some(v) = s.get("yt_dlp_quality").and_then(|x| x.as_str()) {

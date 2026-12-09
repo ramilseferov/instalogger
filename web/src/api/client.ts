@@ -490,7 +490,7 @@ export const api = {
     shortcode: string,
     limit?: number
   ): Promise<PostCommentsSyncResponse> {
-    const qs = limit && limit > 0 ? `?limit=${encodeURIComponent(String(limit))}` : '';
+    const qs = limit !== undefined && limit >= 0 ? `?limit=${encodeURIComponent(String(limit))}` : '';
     const res = await fetch(
       `${BASE_URL}/targets/${encodeURIComponent(targetId)}/posts/${encodeURIComponent(shortcode)}/comments/sync${qs}`,
       { method: 'POST' }

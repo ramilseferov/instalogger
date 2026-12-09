@@ -458,7 +458,7 @@ def action_archive_blitz(target: str, output_dir: str, session_path: Optional[st
     avatar_rel = sync_profile_avatar(profile, client.session)
     profile["profile_pic_path"] = avatar_rel
 
-    effective_limit = 500 if limit <= 0 else max(1, min(limit, 500))
+    effective_limit = 5000 if limit <= 0 else max(1, min(limit, 5000))
     timeline_obj = user_data.get("edge_owner_to_timeline_media") or {}
     media_edges = list(timeline_obj.get("edges") or [])
     initial_end_cursor = (timeline_obj.get("page_info") or {}).get("end_cursor")

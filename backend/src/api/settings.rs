@@ -243,7 +243,7 @@ pub async fn update_settings(
         let _ = state.db.set_setting("download_workers", &w.clamp(1, 10).to_string());
     }
     if let Some(lim) = payload.max_posts_sync_limit {
-        let _ = state.db.set_setting("max_posts_sync_limit", &lim.clamp(0, 500).to_string());
+        let _ = state.db.set_setting("max_posts_sync_limit", &lim.clamp(0, 5_000).to_string());
     }
     if let Some(v) = payload.yt_dlp_enabled {
         let _ = state.db.set_setting("yt_dlp_enabled", &v.to_string());
@@ -294,7 +294,8 @@ pub async fn update_settings(
         let _ = state.db.set_setting("comment_archive_concurrency", &v.clamp(1, 6).to_string());
     }
     if let Some(v) = payload.comment_archive_max_per_post {
-        let _ = state.db.set_setting("comment_archive_max_per_post", &v.clamp(20, 5000).to_string());
+        let safe = if v <= 0 { 0 } else { v.clamp(1, 50_000) };
+        let _ = state.db.set_setting("comment_archive_max_per_post", &safe.to_string());
     }
     state.scheduler.downloads.notify_settings_changed();
 

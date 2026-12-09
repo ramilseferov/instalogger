@@ -54,7 +54,8 @@ class ExtractoProvider : GatewayProviderAdapter {
         tool: String,
         payload: Map<String, Any>,
         globalBaseUrl: String,
-        maxWaitMs: Long = 60_000L
+        maxWaitMs: Long = 90_000L,
+        maxItems: Int = 100
     ): ProviderCallOutcome<JsonArray> {
         val started = SystemClock.elapsedRealtime()
         val wrappedBody = mapOf("input" to payload)
@@ -103,7 +104,7 @@ class ExtractoProvider : GatewayProviderAdapter {
         val deadline = started + maxWaitMs
         var finalStatus = (runObj.jStr("status") ?: "queued").lowercase(Locale.ROOT)
         var runErrorDetail: String? = null
-        val terminalSuccess = setOf("ok", "partial", "completed", "succeeded", "done")
+        val terminalSuccess = setOf("ok", "partial", "completed", "succeeded", "done", "ready", "finished")
         val terminalFailure = setOf("failed", "error", "cancelled", "canceled")
         val terminalAll = terminalSuccess + terminalFailure
         while (finalStatus !in terminalAll) {
@@ -159,37 +160,70 @@ class ExtractoProvider : GatewayProviderAdapter {
             )
         }
 
-        val (resRaw, resParsed) = request(
-            client = client,
-            slot = slot,
-            apiKey = apiKey,
-            method = "GET",
-            path = "/parser-runs/$runId/results",
-            params = mapOf("limit" to "100"),
-            globalBaseUrl = globalBaseUrl
-        )
-        val totalMs = (SystemClock.elapsedRealtime() - started).coerceAtLeast(1L)
-        if (resRaw.networkError != null || resRaw.code !in 200..299 || resParsed == null) {
-            return ProviderHttpHelper.classifyFailure(resRaw, resParsed, JsonArray())
-        }
-        val items = when {
-            resParsed.isJsonArray -> resParsed.asJsonArray
-            resParsed.isJsonObject -> {
-                val o = resParsed.asJsonObject
-                o.jObj("meta")?.let { rm ->
-                    rm.jLong("credits_used")?.let { creditsUsed = it.toInt().coerceAtLeast(0) }
-                    rm.jLong("credits_remaining")?.let { creditsRem = it.toInt().coerceAtLeast(0) }
+        val accumulated = JsonArray()
+        val seenCursors = HashSet<String>()
+        var cursor: String? = null
+        var lastHttpCode = 200
+        var partialResults = finalStatus == "partial"
+        val maxResultPages = if (maxItems <= 0) 250 else ((maxItems + 99) / 100 + 2).coerceIn(1, 250)
+
+        for (page in 0 until maxResultPages) {
+            val resParams = LinkedHashMap<String, String>()
+            resParams["limit"] = "100"
+            if (!cursor.isNullOrBlank()) resParams["cursor"] = cursor
+
+            val (resRaw, resParsed) = request(
+                client = client,
+                slot = slot,
+                apiKey = apiKey,
+                method = "GET",
+                path = "/parser-runs/$runId/results",
+                params = resParams,
+                globalBaseUrl = globalBaseUrl
+            )
+            if (resRaw.networkError != null || resRaw.code !in 200..299 || resParsed == null) {
+                if (accumulated.size() > 0) {
+                    partialResults = true
+                    break
                 }
-                o.jArr("results") ?: o.jArr("items") ?: o.jArr("data") ?: JsonArray()
+                return ProviderHttpHelper.classifyFailure(resRaw, resParsed, JsonArray())
             }
-            else -> JsonArray()
+            lastHttpCode = resRaw.code
+            var nextCursor: String? = null
+            val pageItems = when {
+                resParsed.isJsonArray -> resParsed.asJsonArray
+                resParsed.isJsonObject -> {
+                    val o = resParsed.asJsonObject
+                    o.jObj("meta")?.let { rm ->
+                        rm.jLong("credits_used")?.let { creditsUsed = maxOf(creditsUsed, it.toInt().coerceAtLeast(0)) }
+                        rm.jLong("credits_remaining")?.let { creditsRem = it.toInt().coerceAtLeast(0) }
+                    }
+                    nextCursor = o.jStr("next_cursor")
+                        ?: o.jStr("nextCursor")
+                        ?: o.jObj("pagination")?.jStr("next_cursor")
+                        ?: o.jObj("pagination")?.jStr("nextCursor")
+                        ?: o.jObj("meta")?.jStr("next_cursor")
+                        ?: o.jObj("meta")?.jStr("nextCursor")
+                    o.jArr("results") ?: o.jArr("items") ?: o.jArr("data") ?: JsonArray()
+                }
+                else -> JsonArray()
+            }
+            for (el in pageItems) {
+                accumulated.add(el)
+                if (maxItems > 0 && accumulated.size() >= maxItems) break
+            }
+            if (maxItems > 0 && accumulated.size() >= maxItems) break
+            if (pageItems.size() == 0 || nextCursor.isNullOrBlank() || !seenCursors.add(nextCursor)) break
+            cursor = nextCursor
         }
+
+        val totalMs = (SystemClock.elapsedRealtime() - started).coerceAtLeast(1L)
         return ProviderCallOutcome(
-            status = GatewayCallStatus.SUCCESS,
-            data = items,
-            httpCode = resRaw.code,
+            status = if (partialResults && accumulated.size() > 0) GatewayCallStatus.PARTIAL else GatewayCallStatus.SUCCESS,
+            data = accumulated,
+            httpCode = lastHttpCode,
             latencyMs = totalMs,
-            creditsUsed = if (creditsUsed > 0) creditsUsed else if (items.size() > 0) 1 else 0,
+            creditsUsed = if (creditsUsed > 0) creditsUsed else if (accumulated.size() > 0) 1 else 0,
             remoteRemaining = creditsRem
         )
     }
@@ -354,20 +388,33 @@ class ExtractoProvider : GatewayProviderAdapter {
         slot: GatewayKeySlot,
         apiKey: String,
         username: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String?,
+        limit: Int
     ): ProviderCallOutcome<List<InstagramPostItem>> {
         val clean = RelayGatewayClient.sanitizeUsername(username)
+        val safeLimit = if (limit <= 0) 500 else limit.coerceIn(1, 2_000)
+        val waitMs = when {
+            safeLimit >= 200 -> 240_000L
+            safeLimit >= 50 -> 150_000L
+            else -> 90_000L
+        }
         val run = runParser(
-            client, slot, apiKey, "instagram-posts",
-            mapOf(
+            client = client,
+            slot = slot,
+            apiKey = apiKey,
+            tool = "instagram-posts",
+            payload = mapOf(
                 "directUrls" to listOf("https://www.instagram.com/$clean/"),
                 "resultsType" to "posts",
-                "resultsLimit" to 24,
+                "resultsLimit" to safeLimit,
                 "addParentData" to false
             ),
-            globalBaseUrl
+            globalBaseUrl = globalBaseUrl,
+            maxWaitMs = waitMs,
+            maxItems = safeLimit
         )
-        if (run.status != GatewayCallStatus.SUCCESS) {
+        if (!run.status.hasUsableData) {
             return ProviderCallOutcome(
                 status = run.status,
                 data = emptyList(),
@@ -405,8 +452,13 @@ class ExtractoProvider : GatewayProviderAdapter {
                 )
             )
         }
+        val status = when {
+            out.isEmpty() -> GatewayCallStatus.EMPTY
+            run.status == GatewayCallStatus.PARTIAL -> GatewayCallStatus.PARTIAL
+            else -> GatewayCallStatus.SUCCESS
+        }
         return ProviderCallOutcome(
-            status = if (out.isEmpty()) GatewayCallStatus.EMPTY else GatewayCallStatus.SUCCESS,
+            status = status,
             data = out,
             httpCode = run.httpCode,
             latencyMs = run.latencyMs,
@@ -420,15 +472,29 @@ class ExtractoProvider : GatewayProviderAdapter {
         slot: GatewayKeySlot,
         apiKey: String,
         shortcode: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String?,
+        limit: Int
     ): ProviderCallOutcome<List<InstagramCommentItem>> {
         val clean = shortcode.trim().substringBefore('/').substringBefore('?')
+        val requestedMax = if (limit <= 0 || limit >= 10_000) 0 else limit.coerceIn(1, 10_000)
+        val waitMs = when {
+            requestedMax == 0 || requestedMax >= 500 -> 240_000L
+            requestedMax >= 150 -> 150_000L
+            else -> 90_000L
+        }
+        val maxItems = if (requestedMax == 0) 25_000 else requestedMax
         val run = runParser(
-            client, slot, apiKey, "instagram-comments-scraper",
-            mapOf("shortcodes" to listOf(clean), "maxCommentsPerPost" to 100),
-            globalBaseUrl
+            client = client,
+            slot = slot,
+            apiKey = apiKey,
+            tool = "instagram-comments-scraper",
+            payload = mapOf("shortcodes" to listOf(clean), "maxCommentsPerPost" to requestedMax),
+            globalBaseUrl = globalBaseUrl,
+            maxWaitMs = waitMs,
+            maxItems = maxItems
         )
-        if (run.status != GatewayCallStatus.SUCCESS) {
+        if (!run.status.hasUsableData) {
             return ProviderCallOutcome(
                 status = run.status,
                 data = emptyList(),
@@ -444,11 +510,9 @@ class ExtractoProvider : GatewayProviderAdapter {
         }
         val out = mutableListOf<InstagramCommentItem>()
         val seen = HashSet<String>()
-        for (el in run.data) {
-            if (!el.isJsonObject) continue
-            val c = el.asJsonObject
-            val cid = c.jStr("id") ?: c.jStr("commentId") ?: c.jStr("pk") ?: continue
-            if (!seen.add(cid)) continue
+        fun appendComment(c: com.google.gson.JsonObject, fallbackParentId: String?) {
+            val cid = c.jStr("id") ?: c.jStr("commentId") ?: c.jStr("pk") ?: return
+            if (!seen.add(cid)) return
             val gifUrl = ProviderHttpHelper.sanitizeMediaUrl(c.jStr("gifUrl") ?: c.jStr("gif_url")).ifBlank { null }
             val gifId = c.jStr("gifId") ?: c.jStr("gif_id")
             val mediaKey = if (gifUrl != null) {
@@ -457,7 +521,7 @@ class ExtractoProvider : GatewayProviderAdapter {
             out.add(
                 InstagramCommentItem(
                     id = cid,
-                    parentCommentId = null,
+                    parentCommentId = c.jStr("parentCommentId") ?: c.jStr("parent_comment_id") ?: fallbackParentId,
                     authorUsername = c.jStr("ownerUsername") ?: c.jStr("username") ?: "instagram_user",
                     authorId = c.jStr("ownerId") ?: c.jStr("userId"),
                     authorFullName = (c.jStr("ownerFullName") ?: c.jStr("fullName") ?: "").cleanDisplayText(),
@@ -476,9 +540,20 @@ class ExtractoProvider : GatewayProviderAdapter {
                     mediaTitle = c.jStr("gifTitle")
                 )
             )
+            c.jArr("replies")?.forEach { replyEl ->
+                if (replyEl.isJsonObject) appendComment(replyEl.asJsonObject, cid)
+            }
+        }
+        for (el in run.data) {
+            if (el.isJsonObject) appendComment(el.asJsonObject, null)
+        }
+        val status = when {
+            out.isEmpty() -> GatewayCallStatus.EMPTY
+            run.status == GatewayCallStatus.PARTIAL -> GatewayCallStatus.PARTIAL
+            else -> GatewayCallStatus.SUCCESS
         }
         return ProviderCallOutcome(
-            status = if (out.isEmpty()) GatewayCallStatus.EMPTY else GatewayCallStatus.SUCCESS,
+            status = status,
             data = out,
             httpCode = run.httpCode,
             latencyMs = run.latencyMs,

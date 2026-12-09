@@ -12,7 +12,7 @@ interface PostCommentsModalProps {
   onClose: () => void;
 }
 
-const SYNC_LIMITS = [200, 500, 1000, 2000];
+const SYNC_LIMITS = [200, 500, 1000, 2500, 0];
 
 export const PostCommentsModal: React.FC<PostCommentsModalProps> = ({
   isOpen,
@@ -24,7 +24,7 @@ export const PostCommentsModal: React.FC<PostCommentsModalProps> = ({
   const [comments, setComments] = useState<PostComment[]>([]);
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [syncLimit, setSyncLimit] = useState<number>(500);
+  const [syncLimit, setSyncLimit] = useState<number>(0);
   const [syncMeta, setSyncMeta] = useState<{
     source?: string | null;
     diagnostics?: string[];
@@ -159,7 +159,7 @@ export const PostCommentsModal: React.FC<PostCommentsModalProps> = ({
             >
               {SYNC_LIMITS.map((n) => (
                 <option key={n} value={n}>
-                  max {n}
+                  {n === 0 ? 'MAX' : `max ${n}`}
                 </option>
               ))}
             </select>

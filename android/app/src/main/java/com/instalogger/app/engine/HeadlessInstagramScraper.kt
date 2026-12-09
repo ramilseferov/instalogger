@@ -1040,7 +1040,7 @@ class HeadlessInstagramScraper(context: Context) {
         onBatch: (List<InstagramPostItem>) -> Unit = {}
     ): HeadlessScrapeResult {
         val cleanUser = username.trim().trimStart('@').lowercase()
-        val safeTarget = if (maxPosts <= 0) 1000 else maxPosts.coerceIn(12, 2000)
+        val safeTarget = if (maxPosts <= 0) 2000 else maxPosts.coerceIn(12, 5000)
         AppLogger.i(TAG, "WebView infinite-scroll pagination start: @$cleanUser (targetMax=$safeTarget)")
         return postScrapeMutex.withLock {
             cookieMutex.withLock {
@@ -1297,7 +1297,6 @@ class HeadlessInstagramScraper(context: Context) {
         }
     }
 
-    // Headless WebView Post/Reel Comments & Threaded Replies Network Interceptor.
     suspend fun scrapePostComments(
         shortcode: String,
         cookieString: String?,
@@ -1306,10 +1305,16 @@ class HeadlessInstagramScraper(context: Context) {
     ): List<InstagramCommentItem> {
         val cleanCode = shortcode.trim().substringBefore('/').substringBefore('?')
         if (cleanCode.isBlank()) return emptyList()
+        val effectiveMax = if (maxComments <= 0) 20_000 else maxComments.coerceIn(1, 50_000)
+        val dynamicTimeoutMs = when {
+            effectiveMax >= 1_000 -> 180_000L
+            effectiveMax >= 300 -> 110_000L
+            else -> 55_000L
+        }
         return commentSemaphore.withPermit {
             cookieMutex.withLock {
-                withTimeoutOrNull(COMMENTS_TIMEOUT_MS) {
-                    scrapePostCommentsOnce(cleanCode, cookieString, maxComments, onBatch)
+                withTimeoutOrNull(dynamicTimeoutMs) {
+                    scrapePostCommentsOnce(cleanCode, cookieString, effectiveMax, dynamicTimeoutMs, onBatch)
                 } ?: emptyList()
             }
         }
@@ -1320,6 +1325,7 @@ class HeadlessInstagramScraper(context: Context) {
         shortcode: String,
         cookieString: String?,
         maxComments: Int,
+        timeoutMs: Long,
         onBatch: ((List<InstagramCommentItem>) -> Unit)?
     ): List<InstagramCommentItem> = suspendCancellableCoroutine { cont ->
         val finished = AtomicBoolean(false)
@@ -1600,6 +1606,9 @@ class HeadlessInstagramScraper(context: Context) {
                     }
                 }
 
+                val deadlineRunnable = Runnable { finish("timeout") }
+                scheduledCallbacks.add(deadlineRunnable)
+                mainHandler.postDelayed(deadlineRunnable, (timeoutMs - 1_500L).coerceAtLeast(10_000L))
                 wv.loadUrl("https://www.instagram.com/p/$shortcode/")
             } catch (e: Exception) {
                 AppLogger.e(TAG, "WebView comments init failed for $shortcode", e)

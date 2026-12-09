@@ -82,7 +82,9 @@ interface GatewayProviderAdapter {
         slot: GatewayKeySlot,
         apiKey: String,
         username: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String? = null,
+        limit: Int = 0
     ): ProviderCallOutcome<List<InstagramPostItem>> = unsupported(emptyList(), "posts")
 
     fun fetchReels(
@@ -90,7 +92,9 @@ interface GatewayProviderAdapter {
         slot: GatewayKeySlot,
         apiKey: String,
         username: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String? = null,
+        limit: Int = 0
     ): ProviderCallOutcome<List<InstagramPostItem>> = unsupported(emptyList(), "reels")
 
     fun fetchStories(
@@ -122,7 +126,9 @@ interface GatewayProviderAdapter {
         slot: GatewayKeySlot,
         apiKey: String,
         shortcode: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String? = null,
+        limit: Int = 0
     ): ProviderCallOutcome<List<InstagramCommentItem>> = unsupported(emptyList(), "comments")
 
     fun fetchTaggedPosts(
@@ -130,7 +136,9 @@ interface GatewayProviderAdapter {
         slot: GatewayKeySlot,
         apiKey: String,
         username: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String? = null,
+        limit: Int = 0
     ): ProviderCallOutcome<List<InstagramPostItem>> = unsupported(emptyList(), "tagged_posts")
 
     fun fetchFollowers(

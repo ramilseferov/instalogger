@@ -38,6 +38,21 @@ def _has_next_page(container: Optional[Dict[str, Any]]) -> bool:
     return bool(container.get("hasNextPage") or container.get("has_next_page") or container.get("more_available"))
 
 
+def _extract_next_cursor(container: Optional[Dict[str, Any]], prev_cursor: Optional[str] = None) -> Optional[str]:
+    if not isinstance(container, dict):
+        return None
+    for sub in (container.get("pageInfo"), container.get("page_info"), container.get("pagination"), container):
+        if not isinstance(sub, dict):
+            continue
+        for key in ("endCursor", "end_cursor", "nextCursor", "next_cursor", "nextPageToken", "next_max_id", "cursor"):
+            val = sub.get(key)
+            if isinstance(val, str) and val.strip():
+                cand = val.strip()
+                if cand != prev_cursor:
+                    return cand
+    return None
+
+
 class ScraperApiAdapter(BaseProviderAdapter):
     provider_id = "scraperapi"
     default_base_url = DEFAULT_SCRAPERAPI_BASE_URL
@@ -215,9 +230,11 @@ class ScraperApiAdapter(BaseProviderAdapter):
                     "height": int(obj.get("height") or 0),
                 },
             })
-        more = _has_next_page(container)
+        next_cur = _extract_next_cursor(container, prev_cursor=cursor)
+        more = (_has_next_page(container) or bool(next_cur)) and bool(next_cur)
         resp.data = items
         resp.has_next_page = more
+        resp.next_cursor = next_cur
         resp.status = "EMPTY" if not items else ("PARTIAL" if more else "SUCCESS")
         return resp
 
@@ -272,10 +289,18 @@ class ScraperApiAdapter(BaseProviderAdapter):
         return self._parse_stories(*self._post(slot, "highlightStories", {"highlightId": full_id}, global_base_url=global_base_url))
 
     def _fetch_media_edges(
-        self, slot: Dict[str, Any], endpoint: str, username: str, global_base_url: str = ""
+        self,
+        slot: Dict[str, Any],
+        endpoint: str,
+        username: str,
+        cursor: Optional[str] = None,
+        global_base_url: str = "",
     ) -> AdapterResponse:
         clean = username.strip().lstrip("@").lower()
-        ok, resp, root = self._post(slot, endpoint, {"username": clean}, global_base_url=global_base_url)
+        payload: Dict[str, Any] = {"username": clean}
+        if cursor:
+            payload["endCursor"] = cursor
+        ok, resp, root = self._post(slot, endpoint, payload, global_base_url=global_base_url)
         if not ok:
             return resp
         container = _unwrap_result(root)
@@ -319,9 +344,11 @@ class ScraperApiAdapter(BaseProviderAdapter):
                     "owner": {"username": clean},
                 }
             })
-        more = _has_next_page(container)
+        next_cur = _extract_next_cursor(container, prev_cursor=cursor)
+        more = (_has_next_page(container) or bool(next_cur)) and bool(next_cur)
         resp.data = edges
         resp.has_next_page = more
+        resp.next_cursor = next_cur
         resp.status = "EMPTY" if not edges else ("PARTIAL" if more else "SUCCESS")
         return resp
 
@@ -334,7 +361,7 @@ class ScraperApiAdapter(BaseProviderAdapter):
         global_base_url: str = "",
         newer_than: Optional[str] = None,
     ) -> AdapterResponse:
-        return self._fetch_media_edges(slot, "posts", username, global_base_url=global_base_url)
+        return self._fetch_media_edges(slot, "posts", username, cursor=cursor, global_base_url=global_base_url)
 
     def fetch_reels(
         self,
@@ -344,12 +371,12 @@ class ScraperApiAdapter(BaseProviderAdapter):
         limit: int = 24,
         global_base_url: str = "",
     ) -> AdapterResponse:
-        return self._fetch_media_edges(slot, "reels", username, global_base_url=global_base_url)
+        return self._fetch_media_edges(slot, "reels", username, cursor=cursor, global_base_url=global_base_url)
 
     def fetch_tagged_posts(
-        self, slot: Dict[str, Any], username: str, limit: int = 24, global_base_url: str = ""
+        self, slot: Dict[str, Any], username: str, cursor: Optional[str] = None, limit: int = 24, global_base_url: str = ""
     ) -> AdapterResponse:
-        return self._fetch_media_edges(slot, "taggedPosts", username, global_base_url=global_base_url)
+        return self._fetch_media_edges(slot, "taggedPosts", username, cursor=cursor, global_base_url=global_base_url)
 
     def _fetch_users(
         self, slot: Dict[str, Any], endpoint: str, payload: Dict[str, Any], global_base_url: str = ""
@@ -405,7 +432,10 @@ class ScraperApiAdapter(BaseProviderAdapter):
         global_base_url: str = "",
     ) -> AdapterResponse:
         clean = shortcode.strip().split("/")[0].split("?")[0]
-        ok, resp, root = self._post(slot, "comments", {"shortcode": clean}, global_base_url=global_base_url)
+        payload: Dict[str, Any] = {"shortcode": clean}
+        if cursor:
+            payload["endCursor"] = cursor
+        ok, resp, root = self._post(slot, "comments", payload, global_base_url=global_base_url)
         if not ok:
             return resp
         container = _unwrap_result(root)
@@ -443,8 +473,10 @@ class ScraperApiAdapter(BaseProviderAdapter):
                 "like_count": int(c.get("likesCount") or c.get("likeCount") or c.get("comment_like_count") or 0),
                 "reply_count": int(c.get("repliesCount") or c.get("replyCount") or c.get("child_comment_count") or 0),
             })
-        more = _has_next_page(container)
+        next_cur = _extract_next_cursor(container, prev_cursor=cursor)
+        more = (_has_next_page(container) or bool(next_cur)) and bool(next_cur)
         resp.data = items
         resp.has_next_page = more
+        resp.next_cursor = next_cur
         resp.status = "EMPTY" if not items else ("PARTIAL" if more else "SUCCESS")
         return resp

@@ -910,6 +910,57 @@ def _is_graphql_rate_limited(status_code: int, body_text: str) -> bool:
     return False
 
 
+def _extract_comments_page_info(obj: Any) -> Tuple[bool, Optional[str]]:
+    primary_keys = (
+        "xdt_api__v1__media__media_id__comments__connection",
+        "edge_media_to_parent_comment",
+        "edge_media_to_comment",
+    )
+
+    def _inspect_conn(conn: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+        pi = conn.get("page_info") or conn.get("pageInfo")
+        has_next = False
+        end_cursor: Optional[str] = None
+        if isinstance(pi, dict):
+            has_next = bool(pi.get("has_next_page") or pi.get("hasNextPage"))
+            raw_c = pi.get("end_cursor") or pi.get("endCursor")
+            if isinstance(raw_c, str) and raw_c.strip():
+                end_cursor = raw_c.strip()
+        if not has_next:
+            has_next = bool(conn.get("has_more_comments") or conn.get("has_more_headload_comments"))
+        if not end_cursor:
+            raw_c = conn.get("next_min_id") or conn.get("next_max_id")
+            if isinstance(raw_c, str) and raw_c.strip():
+                end_cursor = raw_c.strip()
+        return (bool(has_next and end_cursor), end_cursor if has_next else None)
+
+    def _walk(node: Any) -> Tuple[bool, Optional[str]]:
+        if isinstance(node, dict):
+            for k in primary_keys:
+                sub = node.get(k)
+                if isinstance(sub, dict):
+                    hn, cur = _inspect_conn(sub)
+                    if hn and cur:
+                        return True, cur
+            for k, v in node.items():
+                if isinstance(v, dict) and "comment" in k.lower() and "child" not in k.lower() and "threaded" not in k.lower():
+                    hn, cur = _inspect_conn(v)
+                    if hn and cur:
+                        return True, cur
+            for v in node.values():
+                hn, cur = _walk(v)
+                if hn and cur:
+                    return True, cur
+        elif isinstance(node, list):
+            for item in node:
+                hn, cur = _walk(item)
+                if hn and cur:
+                    return True, cur
+        return False, None
+
+    return _walk(obj)
+
+
 def _run_polaris_graphql_tier(
     session: Any,
     *,
@@ -923,7 +974,7 @@ def _run_polaris_graphql_tier(
     has_session: bool,
     diagnostics: List[str],
     label: str = "T2_gql_post",
-) -> Tuple[bool, bool]:
+) -> Tuple[bool, bool, bool]:
     try:
         from doc_id_registry import get_doc_ids
     except ImportError:
@@ -941,6 +992,11 @@ def _run_polaris_graphql_tier(
         "hoisted_reply_id": None,
     }
     doc_candidates: List[Tuple[str, str, Dict[str, Any]]] = []
+    if media_id:
+        for doc_id in get_doc_ids("post_comments", extra_doc_ids):
+            doc_candidates.append(
+                (doc_id, "PolarisPostCommentsQuery", {"media_id": media_id, "first": min(50, max_comments), "sort_order": "popular"})
+            )
     for doc_id in get_doc_ids("post_root", extra_doc_ids):
         if doc_id == "29317772057850588":
             doc_candidates.append((doc_id, "PolarisPostRootQuery", root_vars))
@@ -948,106 +1004,130 @@ def _run_polaris_graphql_tier(
             doc_candidates.append((doc_id, "PolarisPostActionLoadPostQueryShortcodeQuery", shortcode_vars))
         else:
             doc_candidates.append((doc_id, "PolarisPostActionLoadPostQueryQuery", shortcode_vars))
-    if media_id:
-        for doc_id in get_doc_ids("post_comments", extra_doc_ids):
-            doc_candidates.append(
-                (doc_id, "PolarisPostCommentsQuery", {"media_id": media_id, "first": min(50, max_comments), "sort_order": "popular"})
-            )
 
     tried = set()
     rate_limited = False
+    saw_explicit_end = False
+    max_gql_pages = max(1, min((max_comments + 11) // 12, 200))
     session_cookies_dict = {k: str(v) for k, v in session.cookies.items()}
-    for doc_id, friendly_name, vars_obj in doc_candidates:
-        if records:
+    for doc_id, friendly_name, base_vars in doc_candidates:
+        if saw_explicit_end or len(records) >= max_comments or rate_limited:
             break
-        key = (doc_id, json.dumps(vars_obj, sort_keys=True))
+        key = (doc_id, json.dumps(base_vars, sort_keys=True))
         if key in tried:
             continue
         tried.add(key)
-        try:
-            post_headers = dict(session.headers)
-            post_headers.update({
-                "Content-Type": "application/x-www-form-urlencoded",
-                "X-FB-LSD": lsd_token,
-                "X-FB-Friendly-Name": friendly_name,
-                "X-BLOKS-VERSION-ID": "5f56efad68e1edec7801f630b5c122704ec5378adbee6609a448f105f34a9c73",
-                "Sec-Ch-Ua": '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
-                "Sec-Ch-Ua-Mobile": "?0",
-                "Sec-Ch-Ua-Platform": '"Windows"',
-            })
-            if session_cookies_dict.get("csrftoken"):
-                post_headers["X-CSRFToken"] = session_cookies_dict["csrftoken"]
-            form_data = {
-                "av": "0",
-                "__d": "www",
-                "__user": "0",
-                "__a": "1",
-                "lsd": lsd_token,
-                "fb_api_caller_class": "RelayModern",
-                "fb_api_req_friendly_name": friendly_name,
-                "doc_id": doc_id,
-                "variables": json.dumps(vars_obj, separators=(",", ":")),
-                "server_timestamps": "true",
-            }
-            status_code = 0
-            raw_text = ""
-            if not has_session:
-                status_code, raw_text, new_cookies = _curl_http2_request(
-                    "https://www.instagram.com/graphql/query",
-                    method="POST",
-                    headers=post_headers,
-                    form_data=form_data,
-                    cookies=session_cookies_dict,
-                    timeout=15,
-                )
-                if new_cookies:
-                    session_cookies_dict.update(new_cookies)
-            if status_code == 0 or (status_code != 200 and has_session):
-                resp = session.post(
-                    "https://www.instagram.com/graphql/query",
-                    data=form_data,
-                    headers=post_headers,
-                    timeout=15,
-                )
-                status_code = resp.status_code
-                raw_text = resp.text or ""
-            body_text = re.sub(r"^\s*for\s*\(\s*;\s*;\s*\)\s*;\s*", "", raw_text).lstrip()
-            if _is_graphql_rate_limited(status_code, body_text):
-                rate_limited = True
-                diagnostics.append(f"{label}({doc_id}):rate_limited_{status_code}")
-                try:
-                    from net_transport import emit_rate_limit_signal
-                except ImportError:
-                    from engine.net_transport import emit_rate_limit_signal  # type: ignore
-                emit_rate_limit_signal(f"comments_gql:http_{status_code}")
-                break
-            if status_code == 200 and body_text.startswith("{"):
-                parsed_json = json.loads(body_text)
-                if isinstance(parsed_json, dict) and parsed_json.get("error"):
-                    diagnostics.append(f"{label}({doc_id}):err_{parsed_json.get('error')}")
-                    continue
-                before = len(records)
-                _walk_and_collect_comments(
-                    parsed_json,
-                    shortcode=clean_code,
-                    media_id=media_id,
-                    records=records,
-                    seen_ids=seen_ids,
-                    max_comments=max_comments,
-                    collection_status="complete" if has_session else "partial",
-                )
-                delta = len(records) - before
-                if delta > 0:
-                    diagnostics.append(f"{label}({doc_id}):ok({delta})")
-                    emit_engine_log("I", "CommentsPy", f"{clean_code} {label}({doc_id}) OK: {delta} comments")
+
+        after_cursor: Optional[str] = None
+        seen_cursors = set()
+        doc_pages = 0
+        doc_added = 0
+
+        while doc_pages < max_gql_pages and len(records) < max_comments and not rate_limited:
+            doc_pages += 1
+            vars_obj = dict(base_vars)
+            if after_cursor:
+                vars_obj["after"] = after_cursor
+            try:
+                post_headers = dict(session.headers)
+                post_headers.update({
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "X-FB-LSD": lsd_token,
+                    "X-FB-Friendly-Name": friendly_name,
+                    "X-BLOKS-VERSION-ID": "5f56efad68e1edec7801f630b5c122704ec5378adbee6609a448f105f34a9c73",
+                    "Sec-Ch-Ua": '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+                    "Sec-Ch-Ua-Mobile": "?0",
+                    "Sec-Ch-Ua-Platform": '"Windows"',
+                })
+                if session_cookies_dict.get("csrftoken"):
+                    post_headers["X-CSRFToken"] = session_cookies_dict["csrftoken"]
+                form_data = {
+                    "av": "0",
+                    "__d": "www",
+                    "__user": "0",
+                    "__a": "1",
+                    "lsd": lsd_token,
+                    "fb_api_caller_class": "RelayModern",
+                    "fb_api_req_friendly_name": friendly_name,
+                    "doc_id": doc_id,
+                    "variables": json.dumps(vars_obj, separators=(",", ":")),
+                    "server_timestamps": "true",
+                }
+                status_code = 0
+                raw_text = ""
+                if not has_session:
+                    status_code, raw_text, new_cookies = _curl_http2_request(
+                        "https://www.instagram.com/graphql/query",
+                        method="POST",
+                        headers=post_headers,
+                        form_data=form_data,
+                        cookies=session_cookies_dict,
+                        timeout=15,
+                    )
+                    if new_cookies:
+                        session_cookies_dict.update(new_cookies)
+                if status_code == 0 or (status_code != 200 and has_session):
+                    resp = session.post(
+                        "https://www.instagram.com/graphql/query",
+                        data=form_data,
+                        headers=post_headers,
+                        timeout=15,
+                    )
+                    status_code = resp.status_code
+                    raw_text = resp.text or ""
+                body_text = re.sub(r"^\s*for\s*\(\s*;\s*;\s*\)\s*;\s*", "", raw_text).lstrip()
+                if _is_graphql_rate_limited(status_code, body_text):
+                    rate_limited = True
+                    diagnostics.append(f"{label}({doc_id}):rate_limited_{status_code}")
+                    try:
+                        from net_transport import emit_rate_limit_signal
+                    except ImportError:
+                        from engine.net_transport import emit_rate_limit_signal  # type: ignore
+                    emit_rate_limit_signal(f"comments_gql:http_{status_code}")
+                    break
+                if status_code == 200 and body_text.startswith("{"):
+                    parsed_json = json.loads(body_text)
+                    if isinstance(parsed_json, dict) and parsed_json.get("error"):
+                        if doc_pages == 1:
+                            diagnostics.append(f"{label}({doc_id}):err_{parsed_json.get('error')}")
+                        break
+                    before = len(records)
+                    _walk_and_collect_comments(
+                        parsed_json,
+                        shortcode=clean_code,
+                        media_id=media_id,
+                        records=records,
+                        seen_ids=seen_ids,
+                        max_comments=max_comments,
+                        collection_status="complete" if has_session else "partial",
+                    )
+                    delta = len(records) - before
+                    doc_added += delta
+                    has_next, end_cursor = _extract_comments_page_info(parsed_json)
+                    if delta > 0 and has_next and end_cursor and end_cursor not in seen_cursors:
+                        seen_cursors.add(end_cursor)
+                        after_cursor = end_cursor
+                        time.sleep(0.25)
+                        continue
+                    if not has_next and friendly_name == "PolarisPostCommentsQuery" and doc_added > 0:
+                        saw_explicit_end = True
+                    if doc_pages == 1 and doc_added == 0:
+                        diagnostics.append(f"{label}({doc_id}):200_empty")
+                    break
                 else:
-                    diagnostics.append(f"{label}({doc_id}):200_empty")
-            else:
-                diagnostics.append(f"{label}({doc_id}):http_{status_code}")
-        except Exception as exc:
-            diagnostics.append(f"{label}({doc_id}):err_{type(exc).__name__}")
-            emit_engine_log("D", "CommentsPy", f"{clean_code} {label}({doc_id}) error: {exc}")
-    return (len(records) > 0, rate_limited)
+                    if doc_pages == 1:
+                        diagnostics.append(f"{label}({doc_id}):http_{status_code}")
+                    break
+            except Exception as exc:
+                if doc_pages == 1:
+                    diagnostics.append(f"{label}({doc_id}):err_{type(exc).__name__}")
+                emit_engine_log("D", "CommentsPy", f"{clean_code} {label}({doc_id}) error: {exc}")
+                break
+
+        if doc_added > 0:
+            diagnostics.append(f"{label}({doc_id}):ok({doc_added},p={doc_pages})")
+            emit_engine_log("I", "CommentsPy", f"{clean_code} {label}({doc_id}) OK: {doc_added} comments across {doc_pages} page(s)")
+    return (len(records) > 0, rate_limited, saw_explicit_end)
 
 
 def _run_playwright_fallback(
@@ -1165,6 +1245,8 @@ def extract_comments_with_meta(
     if not clean_code:
         return {"comments": [], "source": "none", "diagnostics": ["empty_shortcode"], "error_message": "Empty shortcode"}
 
+    max_comments = 20000 if (not max_comments or int(max_comments) <= 0) else max(1, min(int(max_comments), 50000))
+
     media_id = shortcode_to_media_id(clean_code) or ""
     _sid = str((cookies or {}).get("sessionid") or "").strip()
     has_session = len(_sid) >= 8 and _sid.lower() not in ("deleted", "null", "none", "undefined")
@@ -1233,20 +1315,21 @@ def extract_comments_with_meta(
         records.append(rec)
         return True
 
-    def _apply_gateway_comments(tier_label: str) -> Optional[Dict[str, Any]]:
+    def _apply_gateway_comments(tier_label: str, allow_partial_return: bool = False) -> Optional[Dict[str, Any]]:
         nonlocal source, saw_explicit_end, saw_rate_limit
         gw = get_relay_gateway()
-        st, gw_items, gw_meta = gw.fetch_comments(clean_code)
+        st, gw_items, gw_meta = gw.fetch_comments(clean_code, limit=max_comments)
         diagnostics.append(f"{tier_label}:{st}({len(gw_items)})")
         if st == "RATE_LIMITED":
             saw_rate_limit = True
             return None
         if st not in ("SUCCESS", "EMPTY", "PARTIAL"):
             return None
-        source = "cloud_gateway"
-        if not gw_meta.get("has_next_page"):
+        prov_lbl = gw_meta.get("provider") or "cloud_gateway"
+        source = f"cloud_gateway:{prov_lbl}" if source == "none" else f"{source}+cloud_gateway:{prov_lbl}"
+        if not gw_meta.get("has_next_page") and st != "PARTIAL":
             saw_explicit_end = True
-        col_status = "partial" if gw_meta.get("has_next_page") else "complete"
+        col_status = "partial" if (gw_meta.get("has_next_page") or st == "PARTIAL") else "complete"
         for item in gw_items:
             add_record(
                 CommentRecord(
@@ -1272,21 +1355,22 @@ def extract_comments_with_meta(
                     media_title=item.get("media_title"),
                 )
             )
-        prov_lbl = gw_meta.get("provider") or "cloud_gateway"
-        emit_engine_log("I", "CommentsPy", f"{clean_code} DONE via {prov_lbl}: {len(records)} comments ({st})")
-        return {"comments": records, "source": f"cloud_gateway:{prov_lbl}", "diagnostics": diagnostics, "error_message": None}
+        if allow_partial_return or st in ("SUCCESS", "EMPTY") or len(records) >= max_comments:
+            emit_engine_log("I", "CommentsPy", f"{clean_code} DONE via {prov_lbl}: {len(records)} comments ({st})")
+            return {"comments": records, "source": source, "diagnostics": diagnostics, "error_message": None}
+        return None
 
     gw = get_relay_gateway()
     if gw.should_try_first("comments", has_session):
-        gw_out = _apply_gateway_comments("T0_gateway")
+        gw_out = _apply_gateway_comments("T0_gateway", allow_partial_return=False)
         if gw_out is not None:
             return gw_out
 
-    # Tier 1: REST v1 comments + child_comments (runs both with session AND with guest cookies)
-    if media_id:
+    if media_id and len(records) < max_comments:
         min_id: Optional[str] = None
+        seen_rest_cursors = set()
         parents_needing_replies: List[str] = []
-        max_pages = 15 if has_session else 6
+        max_pages = max(1, min((max_comments + 14) // 15, 400 if has_session else 120))
         t1_last_code = 0
         for _ in range(max_pages):
             if len(records) >= max_comments:
@@ -1341,21 +1425,23 @@ def extract_comments_with_meta(
                             parents_needing_replies.append(rec.comment_id)
                 next_min = payload.get("next_min_id") or payload.get("next_max_id")
                 has_more = payload.get("has_more_comments")
-                if has_more is False or not next_min or next_min == min_id:
-                    saw_explicit_end = True
+                if has_more is False or not next_min or str(next_min) in seen_rest_cursors:
+                    if has_more is False or not next_min:
+                        saw_explicit_end = True
                     break
+                seen_rest_cursors.add(str(next_min))
                 min_id = str(next_min)
                 time.sleep(0.25)
             except Exception as exc:
                 emit_engine_log("W", "CommentsPy", f"{clean_code} T1_rest error: {exc}")
                 break
 
-        # Child replies pagination via REST v1
-        for parent_cid in parents_needing_replies[:25]:
-            if len(records) >= max_comments:
+        for parent_cid in list(dict.fromkeys(parents_needing_replies)):
+            if len(records) >= max_comments or saw_rate_limit:
                 break
             child_cursor: Optional[str] = None
-            for _ in range(4):
+            seen_child_cursors = set()
+            for _ in range(50):
                 if len(records) >= max_comments:
                     break
                 child_url = f"https://www.instagram.com/api/v1/media/{media_id}/comments/{parent_cid}/child_comments/"
@@ -1363,6 +1449,9 @@ def extract_comments_with_meta(
                     child_url += f"?max_id={requests.utils.quote(child_cursor, safe='')}"
                 try:
                     cresp = session.get(child_url, timeout=12)
+                    if cresp.status_code == 429:
+                        saw_rate_limit = True
+                        break
                     if cresp.status_code != 200 or not cresp.text.lstrip().startswith("{"):
                         break
                     cpayload = cresp.json()
@@ -1376,22 +1465,22 @@ def extract_comments_with_meta(
                             )
                         )
                     next_c = cpayload.get("next_max_child_cursor") or cpayload.get("next_min_child_cursor")
-                    if not next_c or next_c == child_cursor:
+                    if not next_c or str(next_c) in seen_child_cursors:
                         break
+                    seen_child_cursors.add(str(next_c))
                     child_cursor = str(next_c)
                     time.sleep(0.2)
                 except Exception:
                     break
         diagnostics.append(f"T1_rest:{'ok(' + str(len(records)) + ')' if records else 'http_' + str(t1_last_code)}")
 
-    if records:
-        source = "rest_v1"
+    if records and (saw_explicit_end or len(records) >= max_comments):
+        source = "rest_v1" if source == "none" else f"{source}+rest_v1"
         emit_engine_log("I", "CommentsPy", f"{clean_code} DONE via {source}: {len(records)} comments")
         return {"comments": records, "source": source, "diagnostics": diagnostics, "error_message": None}
 
-    # Tier 2: Public Polaris GraphQL POST (/graphql/query with RelayModern + X-FB-LSD)
-    if lsd_token:
-        ok_t2, rl_t2 = _run_polaris_graphql_tier(
+    if lsd_token and not saw_rate_limit and (not records or (not saw_explicit_end and len(records) < max_comments)):
+        ok_t2, rl_t2, end_t2 = _run_polaris_graphql_tier(
             session,
             clean_code=clean_code,
             media_id=media_id,
@@ -1405,164 +1494,187 @@ def extract_comments_with_meta(
             label="T2_gql_post",
         )
         saw_rate_limit = saw_rate_limit or rl_t2
+        saw_explicit_end = saw_explicit_end or end_t2
         if ok_t2:
-            source = "graphql_post"
-            return {"comments": records, "source": source, "diagnostics": diagnostics, "error_message": None}
-    else:
+            source = "graphql_post" if source == "none" else f"{source}+graphql_post"
+            if saw_explicit_end or len(records) >= max_comments:
+                return {"comments": records, "source": source, "diagnostics": diagnostics, "error_message": None}
+    elif not records:
         diagnostics.append("T2_gql_post:skipped_no_lsd")
 
-    # Tier 3: Paginated Public GraphQL GET (query_hash) + child replies query_hash
     gql_hashes = [
         "bc3296d1ce80a24b1b6e40b1e72903f5",
         "9f8827793ef34641b2fb195d4d41151c",
         "2b0673e0dc4580674a88d426fe00ea90",
     ]
     t3_last_code = 0
-    for qhash in gql_hashes:
-        if records or saw_rate_limit:
-            break
-        after_cursor: Optional[str] = None
-        parent_ids_for_replies: List[str] = []
-        for _ in range(6):
-            if len(records) >= max_comments or saw_rate_limit:
+    max_t3_pages = max(1, min((max_comments + 23) // 24, 200))
+    if not saw_rate_limit and (not records or (not saw_explicit_end and len(records) < max_comments)):
+        for qhash in gql_hashes:
+            if saw_explicit_end or len(records) >= max_comments or saw_rate_limit:
                 break
-            var_dict: Dict[str, Any] = {"shortcode": clean_code, "first": min(50, max_comments)}
-            if after_cursor:
-                var_dict["after"] = after_cursor
-            gql_url = (
-                f"https://www.instagram.com/graphql/query/?query_hash={qhash}"
-                f"&variables={requests.utils.quote(json.dumps(var_dict, separators=(',', ':')), safe='')}"
-            )
-            try:
-                if not has_session:
-                    c_dict = {k: str(v) for k, v in session.cookies.items() if v}
-                    st_code, raw_txt, new_ck = _curl_http2_request(
-                        gql_url,
-                        method="GET",
-                        headers=dict(session.headers),
-                        cookies=c_dict,
-                        timeout=15,
-                    )
-                    for ck, cv in new_ck.items():
-                        if cv:
-                            session.cookies.set(ck, str(cv), domain=".instagram.com")
-                else:
-                    resp = session.get(gql_url, timeout=15)
-                    st_code = resp.status_code
-                    raw_txt = resp.text or ""
-                t3_last_code = st_code
-                if _is_graphql_rate_limited(st_code, raw_txt):
-                    saw_rate_limit = True
+            after_cursor: Optional[str] = None
+            seen_t3_cursors = set()
+            parent_ids_for_replies: List[str] = []
+            for _ in range(max_t3_pages):
+                if len(records) >= max_comments or saw_rate_limit:
                     break
-                if st_code != 200 or not raw_txt.lstrip().startswith("{"):
-                    break
-                data = json.loads(raw_txt)
-                sm = (data.get("data") or {}).get("shortcode_media") or {}
-                conn = sm.get("edge_media_to_parent_comment") or sm.get("edge_media_to_comment") or {}
-                edges = conn.get("edges") or []
-                if not edges:
-                    before = len(records)
-                    _walk_and_collect_comments(
-                        data,
-                        shortcode=clean_code,
-                        media_id=media_id,
-                        records=records,
-                        seen_ids=seen_ids,
-                        max_comments=max_comments,
-                        collection_status="partial",
-                    )
-                    if len(records) == before:
+                var_dict: Dict[str, Any] = {"shortcode": clean_code, "first": min(50, max_comments)}
+                if after_cursor:
+                    var_dict["after"] = after_cursor
+                gql_url = (
+                    f"https://www.instagram.com/graphql/query/?query_hash={qhash}"
+                    f"&variables={requests.utils.quote(json.dumps(var_dict, separators=(',', ':')), safe='')}"
+                )
+                try:
+                    if not has_session:
+                        c_dict = {k: str(v) for k, v in session.cookies.items() if v}
+                        st_code, raw_txt, new_ck = _curl_http2_request(
+                            gql_url,
+                            method="GET",
+                            headers=dict(session.headers),
+                            cookies=c_dict,
+                            timeout=15,
+                        )
+                        for ck, cv in new_ck.items():
+                            if cv:
+                                session.cookies.set(ck, str(cv), domain=".instagram.com")
+                    else:
+                        resp = session.get(gql_url, timeout=15)
+                        st_code = resp.status_code
+                        raw_txt = resp.text or ""
+                    t3_last_code = st_code
+                    if _is_graphql_rate_limited(st_code, raw_txt):
+                        saw_rate_limit = True
                         break
+                    if st_code != 200 or not raw_txt.lstrip().startswith("{"):
+                        break
+                    data = json.loads(raw_txt)
+                    sm = (data.get("data") or {}).get("shortcode_media") or {}
+                    conn = sm.get("edge_media_to_parent_comment") or sm.get("edge_media_to_comment") or {}
+                    edges = conn.get("edges") or []
+                    if not edges:
+                        before = len(records)
+                        _walk_and_collect_comments(
+                            data,
+                            shortcode=clean_code,
+                            media_id=media_id,
+                            records=records,
+                            seen_ids=seen_ids,
+                            max_comments=max_comments,
+                            collection_status="partial",
+                        )
+                        if len(records) == before:
+                            break
+                        break
+                    for edge in edges:
+                        node = edge.get("node") if isinstance(edge, dict) else None
+                        if not isinstance(node, dict):
+                            continue
+                        rec = _parse_comment_dict(
+                            node, shortcode=clean_code, media_id=media_id, fallback_parent_id=None, collection_status="complete"
+                        )
+                        if rec:
+                            add_record(rec)
+                            threaded = node.get("edge_threaded_comments") or {}
+                            inline_edges = threaded.get("edges") or []
+                            for ce in inline_edges:
+                                cnode = ce.get("node") if isinstance(ce, dict) else None
+                                if isinstance(cnode, dict):
+                                    add_record(
+                                        _parse_comment_dict(
+                                            cnode, shortcode=clean_code, media_id=media_id, fallback_parent_id=rec.comment_id, collection_status="complete"
+                                        )
+                                    )
+                            if rec.reply_count > len(inline_edges):
+                                parent_ids_for_replies.append(rec.comment_id)
+                    page_info = conn.get("page_info") or {}
+                    end_cur = str(page_info.get("end_cursor") or "").strip()
+                    if not page_info.get("has_next_page") or not end_cur or end_cur in seen_t3_cursors:
+                        if not page_info.get("has_next_page") or not end_cur:
+                            saw_explicit_end = True
+                        break
+                    seen_t3_cursors.add(end_cur)
+                    after_cursor = end_cur
+                    time.sleep(0.25)
+                except Exception as exc:
+                    emit_engine_log("D", "CommentsPy", f"{clean_code} T3_gql_get({qhash}) error: {exc}")
                     break
-                for edge in edges:
-                    node = edge.get("node") if isinstance(edge, dict) else None
-                    if not isinstance(node, dict):
-                        continue
-                    rec = _parse_comment_dict(
-                        node, shortcode=clean_code, media_id=media_id, fallback_parent_id=None, collection_status="complete"
-                    )
-                    if rec:
-                        add_record(rec)
-                        threaded = node.get("edge_threaded_comments") or {}
-                        inline_edges = threaded.get("edges") or []
-                        for ce in inline_edges:
+
+            for parent_cid in list(dict.fromkeys(parent_ids_for_replies)):
+                if len(records) >= max_comments or saw_rate_limit:
+                    break
+                child_after: Optional[str] = None
+                seen_child_after = set()
+                for _ in range(30):
+                    if len(records) >= max_comments or saw_rate_limit:
+                        break
+                    try:
+                        c_var_obj: Dict[str, Any] = {"comment_id": parent_cid, "first": 24}
+                        if child_after:
+                            c_var_obj["after"] = child_after
+                        c_vars = json.dumps(c_var_obj, separators=(",", ":"))
+                        c_url = (
+                            "https://www.instagram.com/graphql/query/?query_hash=51fdd02b67508306ad4484ff574a0b62"
+                            f"&variables={requests.utils.quote(c_vars, safe='')}"
+                        )
+                        cresp = session.get(c_url, timeout=12)
+                        if cresp.status_code == 429:
+                            saw_rate_limit = True
+                            break
+                        if cresp.status_code != 200 or not cresp.text.lstrip().startswith("{"):
+                            break
+                        child_conn = (cresp.json().get("data") or {}).get("comment", {}).get("edge_threaded_comments", {})
+                        c_edges = child_conn.get("edges", [])
+                        for ce in c_edges:
                             cnode = ce.get("node") if isinstance(ce, dict) else None
                             if isinstance(cnode, dict):
                                 add_record(
                                     _parse_comment_dict(
-                                        cnode, shortcode=clean_code, media_id=media_id, fallback_parent_id=rec.comment_id, collection_status="complete"
+                                        cnode, shortcode=clean_code, media_id=media_id, fallback_parent_id=parent_cid, collection_status="complete"
                                     )
                                 )
-                        if rec.reply_count > len(inline_edges):
-                            parent_ids_for_replies.append(rec.comment_id)
-                page_info = conn.get("page_info") or {}
-                if not page_info.get("has_next_page") or not page_info.get("end_cursor"):
-                    saw_explicit_end = True
-                    break
-                after_cursor = str(page_info["end_cursor"])
-                time.sleep(0.25)
-            except Exception as exc:
-                emit_engine_log("D", "CommentsPy", f"{clean_code} T3_gql_get({qhash}) error: {exc}")
-                break
-
-        for parent_cid in parent_ids_for_replies[:15]:
-            if len(records) >= max_comments:
-                break
-            try:
-                c_vars = json.dumps({"comment_id": parent_cid, "first": 24}, separators=(",", ":"))
-                c_url = (
-                    "https://www.instagram.com/graphql/query/?query_hash=51fdd02b67508306ad4484ff574a0b62"
-                    f"&variables={requests.utils.quote(c_vars, safe='')}"
-                )
-                cresp = session.get(c_url, timeout=12)
-                if cresp.status_code == 200 and cresp.text.lstrip().startswith("{"):
-                    c_edges = (
-                        (cresp.json().get("data") or {})
-                        .get("comment", {})
-                        .get("edge_threaded_comments", {})
-                        .get("edges", [])
-                    )
-                    for ce in c_edges:
-                        cnode = ce.get("node") if isinstance(ce, dict) else None
-                        if isinstance(cnode, dict):
-                            add_record(
-                                _parse_comment_dict(
-                                    cnode, shortcode=clean_code, media_id=media_id, fallback_parent_id=parent_cid, collection_status="complete"
-                                )
-                            )
-            except Exception:
-                continue
+                        c_pi = child_conn.get("page_info") or {}
+                        c_cur = str(c_pi.get("end_cursor") or "").strip()
+                        if not c_pi.get("has_next_page") or not c_cur or c_cur in seen_child_after:
+                            break
+                        seen_child_after.add(c_cur)
+                        child_after = c_cur
+                        time.sleep(0.2)
+                    except Exception:
+                        break
 
     diagnostics.append(f"T3_gql_get:{'ok(' + str(len(records)) + ')' if records else 'http_' + str(t3_last_code)}")
-    if records:
+    if records and (saw_explicit_end or len(records) >= max_comments):
         if not saw_explicit_end and not has_session:
             for r in records:
                 r.collection_status = "partial"
-        source = "graphql_get"
+        source = "graphql_get" if source == "none" else f"{source}+graphql_get"
         emit_engine_log("I", "CommentsPy", f"{clean_code} DONE via {source}: {len(records)} comments")
         return {"comments": records, "source": source, "diagnostics": diagnostics, "error_message": None}
 
-    # Tier 4A: Public JSON /p/<code>/?__a=1&__d=dis
-    try:
-        resp = session.get(f"https://www.instagram.com/p/{clean_code}/?__a=1&__d=dis", timeout=15)
-        if resp.status_code == 200 and resp.text.lstrip().startswith("{"):
-            _walk_and_collect_comments(
-                resp.json(),
-                shortcode=clean_code,
-                media_id=media_id,
-                records=records,
-                seen_ids=seen_ids,
-                max_comments=max_comments,
-                collection_status="partial",
-            )
-            diagnostics.append(f"T4A_json:{'ok(' + str(len(records)) + ')' if records else '200_empty'}")
-        else:
-            diagnostics.append(f"T4A_json:http_{resp.status_code}")
-    except Exception as exc:
-        diagnostics.append(f"T4A_json:err_{type(exc).__name__}")
+    if not records:
+        try:
+            resp = session.get(f"https://www.instagram.com/p/{clean_code}/?__a=1&__d=dis", timeout=15)
+            if resp.status_code == 200 and resp.text.lstrip().startswith("{"):
+                _walk_and_collect_comments(
+                    resp.json(),
+                    shortcode=clean_code,
+                    media_id=media_id,
+                    records=records,
+                    seen_ids=seen_ids,
+                    max_comments=max_comments,
+                    collection_status="partial",
+                )
+                if records:
+                    source = "public_json"
+                diagnostics.append(f"T4A_json:{'ok(' + str(len(records)) + ')' if records else '200_empty'}")
+            else:
+                diagnostics.append(f"T4A_json:http_{resp.status_code}")
+        except Exception as exc:
+            diagnostics.append(f"T4A_json:err_{type(exc).__name__}")
 
-    if records:
-        source = "public_json"
+    if records and len(records) >= max_comments:
         return {"comments": records, "source": source, "diagnostics": diagnostics, "error_message": None}
 
     # Tier 4B: Public Embed Captioned (/p/<code>/embed/captioned/) with curl HTTP/2 fallback
@@ -1593,44 +1705,29 @@ def extract_comments_with_meta(
             return None
         return None
 
-    try:
-        embed_url = f"https://www.instagram.com/p/{clean_code}/embed/captioned/"
-        html = None
-        http_code_4b = 0
+    if not records:
         try:
-            resp = session.get(
-                embed_url,
-                headers=_guest_doc_headers(referer="https://www.instagram.com/"),
-                timeout=15,
-            )
-            http_code_4b = resp.status_code
-            if resp.status_code == 200 and resp.text and "/accounts/login" not in (resp.url or ""):
-                html = resp.text
-        except Exception as exc:
-            emit_engine_log("D", "CommentsPy", f"{clean_code} T4B requests err: {exc}")
-        if not html:
-            html = _curl_fetch_comment_html(embed_url)
-        if html:
-            for m in re.finditer(r'window\.__additionalDataLoaded\([^,]+,\s*(\{.*?\})\s*\);', html, re.S):
-                try:
-                    _walk_and_collect_comments(
-                        json.loads(m.group(1)),
-                        shortcode=clean_code,
-                        media_id=media_id,
-                        records=records,
-                        seen_ids=seen_ids,
-                        max_comments=max_comments,
-                        collection_status="partial",
-                    )
-                except Exception:
-                    continue
-            if not records:
-                # Parse Instagram modern double-escaped "contextJSON":"{\"context\":...}" embedded payload
-                for ctx_m in re.finditer(r'"contextJSON"\s*:\s*"((?:\\.|[^"\\])*)"', html):
+            embed_url = f"https://www.instagram.com/p/{clean_code}/embed/captioned/"
+            html = None
+            http_code_4b = 0
+            try:
+                resp = session.get(
+                    embed_url,
+                    headers=_guest_doc_headers(referer="https://www.instagram.com/"),
+                    timeout=15,
+                )
+                http_code_4b = resp.status_code
+                if resp.status_code == 200 and resp.text and "/accounts/login" not in (resp.url or ""):
+                    html = resp.text
+            except Exception as exc:
+                emit_engine_log("D", "CommentsPy", f"{clean_code} T4B requests err: {exc}")
+            if not html:
+                html = _curl_fetch_comment_html(embed_url)
+            if html:
+                for m in re.finditer(r'window\.__additionalDataLoaded\([^,]+,\s*(\{.*?\})\s*\);', html, re.S):
                     try:
-                        unescaped = json.loads(f'"{ctx_m.group(1)}"')
                         _walk_and_collect_comments(
-                            json.loads(unescaped),
+                            json.loads(m.group(1)),
                             shortcode=clean_code,
                             media_id=media_id,
                             records=records,
@@ -1640,12 +1737,114 @@ def extract_comments_with_meta(
                         )
                     except Exception:
                         continue
-            if not records:
-                m_gql = re.search(r'"gql_data"\s*:\s*(\{.*?"shortcode_media".*?\})\s*,\s*"[a-z_]+"', html, re.S)
-                if m_gql:
+                if not records:
+                    for ctx_m in re.finditer(r'"contextJSON"\s*:\s*"((?:\\.|[^"\\])*)"', html):
+                        try:
+                            unescaped = json.loads(f'"{ctx_m.group(1)}"')
+                            _walk_and_collect_comments(
+                                json.loads(unescaped),
+                                shortcode=clean_code,
+                                media_id=media_id,
+                                records=records,
+                                seen_ids=seen_ids,
+                                max_comments=max_comments,
+                                collection_status="partial",
+                            )
+                        except Exception:
+                            continue
+                if not records:
+                    m_gql = re.search(r'"gql_data"\s*:\s*(\{.*?"shortcode_media".*?\})\s*,\s*"[a-z_]+"', html, re.S)
+                    if m_gql:
+                        try:
+                            _walk_and_collect_comments(
+                                json.loads(m_gql.group(1)),
+                                shortcode=clean_code,
+                                media_id=media_id,
+                                records=records,
+                                seen_ids=seen_ids,
+                                max_comments=max_comments,
+                                collection_status="partial",
+                            )
+                        except Exception:
+                            pass
+                if not records:
+                    import html as _html_mod
+                    for idx_c, cm in enumerate(
+                        re.finditer(
+                            r'class="[^"]*CaptionComment[^"]*"[^>]*>.*?class="[^"]*CaptionUsername[^"]*"[^>]*>([^<]+)<.*?</span>\s*([^<]+)',
+                            html,
+                            re.S,
+                        )
+                    ):
+                        u_name = _html_mod.unescape(cm.group(1)).strip().lstrip("@")
+                        c_text = _html_mod.unescape(cm.group(2)).strip()
+                        if u_name and c_text:
+                            add_record(
+                                CommentRecord(
+                                    comment_id=f"embed_{clean_code}_{idx_c}_{abs(hash((u_name, c_text))) % 1000000}",
+                                    shortcode=clean_code,
+                                    media_id=media_id,
+                                    parent_comment_id=None,
+                                    author_username=u_name,
+                                    author_id="",
+                                    author_full_name="",
+                                    is_verified=False,
+                                    text=c_text,
+                                    created_at=_iso_from_ts(datetime.now(tz=timezone.utc)),
+                                    like_count=0,
+                                    reply_count=0,
+                                    collection_status="partial",
+                                )
+                            )
+                if records:
+                    source = "embed_captioned"
+                diagnostics.append(f"T4B_embed:{'ok(' + str(len(records)) + ')' if records else '200_empty'}")
+            else:
+                diagnostics.append(f"T4B_embed:http_{http_code_4b}")
+        except Exception as exc:
+            diagnostics.append(f"T4B_embed:err_{type(exc).__name__}")
+
+    if records and len(records) >= max_comments:
+        return {"comments": records, "source": source, "diagnostics": diagnostics, "error_message": None}
+
+    if not records:
+        try:
+            ssr_url = f"https://www.instagram.com/p/{clean_code}/"
+            html = None
+            http_code_5 = 0
+            saw_login_redir = False
+            try:
+                resp = session.get(
+                    ssr_url,
+                    headers=_guest_doc_headers(referer="https://www.instagram.com/"),
+                    timeout=15,
+                )
+                http_code_5 = resp.status_code
+                if "/accounts/login" in (resp.url or ""):
+                    saw_login_redir = True
+                elif resp.status_code == 200 and resp.text:
+                    html = resp.text
+            except Exception as exc:
+                emit_engine_log("D", "CommentsPy", f"{clean_code} T5 requests err: {exc}")
+            if not html:
+                curl_ssr = _curl_fetch_comment_html(ssr_url)
+                if curl_ssr and "accounts/login" not in curl_ssr[:1500]:
+                    html = curl_ssr
+            if html:
+                fresh_lsd = _extract_lsd_from_html(html)
+                fresh_docs = _extract_polaris_doc_ids_from_html(html)
+                for script_body in re.findall(r'<script[^>]*type="application/json"[^>]*>(.*?)</script>', html, re.S):
+                    if (
+                        "comments__connection" not in script_body
+                        and "edge_media_to_parent_comment" not in script_body
+                        and "edge_media_preview_comment" not in script_body
+                        and "xdt_shortcode_media" not in script_body
+                        and "comment_like_count" not in script_body
+                    ):
+                        continue
                     try:
                         _walk_and_collect_comments(
-                            json.loads(m_gql.group(1)),
+                            json.loads(script_body),
                             shortcode=clean_code,
                             media_id=media_id,
                             records=records,
@@ -1654,134 +1853,47 @@ def extract_comments_with_meta(
                             collection_status="partial",
                         )
                     except Exception:
-                        pass
-            if not records:
-                # Fallback: parse visible embed CaptionComments HTML rows when JSON payload omits them
-                import html as _html_mod
-                for idx_c, cm in enumerate(
-                    re.finditer(
-                        r'class="[^"]*CaptionComment[^"]*"[^>]*>.*?class="[^"]*CaptionUsername[^"]*"[^>]*>([^<]+)<.*?</span>\s*([^<]+)',
-                        html,
-                        re.S,
-                    )
-                ):
-                    u_name = _html_mod.unescape(cm.group(1)).strip().lstrip("@")
-                    c_text = _html_mod.unescape(cm.group(2)).strip()
-                    if u_name and c_text:
-                        add_record(
-                            CommentRecord(
-                                comment_id=f"embed_{clean_code}_{idx_c}_{abs(hash((u_name, c_text))) % 1000000}",
-                                shortcode=clean_code,
-                                media_id=media_id,
-                                parent_comment_id=None,
-                                author_username=u_name,
-                                author_id="",
-                                author_full_name="",
-                                is_verified=False,
-                                text=c_text,
-                                created_at=_iso_from_ts(datetime.now(tz=timezone.utc)),
-                                like_count=0,
-                                reply_count=0,
-                                collection_status="partial",
-                            )
-                        )
-            diagnostics.append(f"T4B_embed:{'ok(' + str(len(records)) + ')' if records else '200_empty'}")
-        else:
-            diagnostics.append(f"T4B_embed:http_{http_code_4b}")
-    except Exception as exc:
-        diagnostics.append(f"T4B_embed:err_{type(exc).__name__}")
-
-    if records:
-        source = "embed_captioned"
-        return {"comments": records, "source": source, "diagnostics": diagnostics, "error_message": None}
-
-    # Tier 5: Desktop SSR HTML (/p/<code>/) Relay JSON scripts + curl fallback + opportunistic Polaris retry
-    try:
-        ssr_url = f"https://www.instagram.com/p/{clean_code}/"
-        html = None
-        http_code_5 = 0
-        saw_login_redir = False
-        try:
-            resp = session.get(
-                ssr_url,
-                headers=_guest_doc_headers(referer="https://www.instagram.com/"),
-                timeout=15,
-            )
-            http_code_5 = resp.status_code
-            if "/accounts/login" in (resp.url or ""):
-                saw_login_redir = True
-            elif resp.status_code == 200 and resp.text:
-                html = resp.text
-        except Exception as exc:
-            emit_engine_log("D", "CommentsPy", f"{clean_code} T5 requests err: {exc}")
-        if not html:
-            curl_ssr = _curl_fetch_comment_html(ssr_url)
-            if curl_ssr and "accounts/login" not in curl_ssr[:1500]:
-                html = curl_ssr
-        if html:
-            fresh_lsd = _extract_lsd_from_html(html)
-            fresh_docs = _extract_polaris_doc_ids_from_html(html)
-            for script_body in re.findall(r'<script[^>]*type="application/json"[^>]*>(.*?)</script>', html, re.S):
-                if (
-                    "comments__connection" not in script_body
-                    and "edge_media_to_parent_comment" not in script_body
-                    and "edge_media_preview_comment" not in script_body
-                    and "xdt_shortcode_media" not in script_body
-                    and "comment_like_count" not in script_body
-                ):
-                    continue
-                try:
-                    _walk_and_collect_comments(
-                        json.loads(script_body),
-                        shortcode=clean_code,
-                        media_id=media_id,
-                        records=records,
-                        seen_ids=seen_ids,
-                        max_comments=max_comments,
-                        collection_status="partial",
-                    )
-                except Exception:
-                    continue
-            if records:
-                source = "desktop_ssr"
-                diagnostics.append(f"T5_ssr:ok({len(records)})")
-            else:
-                if "PolarisErrorRoot" in html or "httpErrorPage" in html:
-                    saw_rate_limit = True
-                    diagnostics.append("T5_ssr:ip_guest_gate")
+                        continue
+                if records:
+                    source = "desktop_ssr"
+                    diagnostics.append(f"T5_ssr:ok({len(records)})")
                 else:
-                    diagnostics.append(f"T5_ssr:200_empty(len={len(html)})")
-                if not saw_rate_limit and fresh_lsd and (fresh_lsd != lsd_token or fresh_docs):
-                    ok_retry, rl_retry = _run_polaris_graphql_tier(
-                        session,
-                        clean_code=clean_code,
-                        media_id=media_id,
-                        lsd_token=fresh_lsd,
-                        extra_doc_ids=fresh_docs,
-                        records=records,
-                        seen_ids=seen_ids,
-                        max_comments=max_comments,
-                        has_session=has_session,
-                        diagnostics=diagnostics,
-                        label="T5_retry_gql",
-                    )
-                    saw_rate_limit = saw_rate_limit or rl_retry
-                    if ok_retry:
-                        source = "graphql_post"
-        elif saw_login_redir:
-            diagnostics.append("T5_ssr:login_redirect")
-            emit_engine_log("W", "CommentsPy", f"{clean_code} T5_ssr redirected to /accounts/login")
-        else:
-            diagnostics.append(f"T5_ssr:http_{http_code_5}")
-    except Exception as exc:
-        diagnostics.append(f"T5_ssr:err_{type(exc).__name__}")
+                    if "PolarisErrorRoot" in html or "httpErrorPage" in html:
+                        saw_rate_limit = True
+                        diagnostics.append("T5_ssr:ip_guest_gate")
+                    else:
+                        diagnostics.append(f"T5_ssr:200_empty(len={len(html)})")
+                    if not saw_rate_limit and fresh_lsd and (fresh_lsd != lsd_token or fresh_docs):
+                        ok_retry, rl_retry, end_retry = _run_polaris_graphql_tier(
+                            session,
+                            clean_code=clean_code,
+                            media_id=media_id,
+                            lsd_token=fresh_lsd,
+                            extra_doc_ids=fresh_docs,
+                            records=records,
+                            seen_ids=seen_ids,
+                            max_comments=max_comments,
+                            has_session=has_session,
+                            diagnostics=diagnostics,
+                            label="T5_retry_gql",
+                        )
+                        saw_rate_limit = saw_rate_limit or rl_retry
+                        saw_explicit_end = saw_explicit_end or end_retry
+                        if ok_retry:
+                            source = "graphql_post" if source == "none" else f"{source}+graphql_post"
+            elif saw_login_redir:
+                diagnostics.append("T5_ssr:login_redirect")
+                emit_engine_log("W", "CommentsPy", f"{clean_code} T5_ssr redirected to /accounts/login")
+            else:
+                diagnostics.append(f"T5_ssr:http_{http_code_5}")
+        except Exception as exc:
+            diagnostics.append(f"T5_ssr:err_{type(exc).__name__}")
 
-    if records:
+    if records and (saw_explicit_end or len(records) >= max_comments):
         emit_engine_log("I", "CommentsPy", f"{clean_code} DONE via {source}: {len(records)} comments")
         return {"comments": records, "source": source, "diagnostics": diagnostics, "error_message": None}
 
-    # Tier 6: Optional Playwright headless Chromium fallback (if installed)
-    if _run_playwright_fallback(
+    if (not records or (not saw_explicit_end and len(records) < min(max_comments, 25))) and _run_playwright_fallback(
         clean_code=clean_code,
         media_id=media_id,
         cookies=cookies if has_session else None,
@@ -1790,13 +1902,23 @@ def extract_comments_with_meta(
         max_comments=max_comments,
         diagnostics=diagnostics,
     ):
-        source = "playwright"
-        return {"comments": records, "source": source, "diagnostics": diagnostics, "error_message": None}
+        source = "playwright" if source == "none" else f"{source}+playwright"
+        if len(records) >= max_comments:
+            return {"comments": records, "source": source, "diagnostics": diagnostics, "error_message": None}
 
-    if not records and not gw.should_try_first("comments", has_session) and gw.should_try_as_fallback("comments"):
-        gw_out = _apply_gateway_comments("T7_gateway")
+    if (
+        (not records or (not saw_explicit_end and len(records) < min(max_comments, 25)))
+        and "cloud_gateway" not in source
+        and not gw.should_try_first("comments", has_session)
+        and gw.should_try_as_fallback("comments")
+    ):
+        gw_out = _apply_gateway_comments("T7_gateway", allow_partial_return=True)
         if gw_out is not None:
             return gw_out
+
+    if records:
+        emit_engine_log("I", "CommentsPy", f"{clean_code} DONE via {source}: {len(records)} comments")
+        return {"comments": records, "source": source, "diagnostics": diagnostics, "error_message": None}
 
     diag_str = " | ".join(diagnostics)
     error_message: Optional[str] = None

@@ -83,15 +83,20 @@ class HasDataProvider : GatewayProviderAdapter {
         apiKey: String,
         path: String,
         username: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String? = null
     ): ProviderCallOutcome<List<InstagramPostItem>> {
         val clean = RelayGatewayClient.sanitizeUsername(username)
-        val (raw, obj) = get(client, slot, apiKey, path, mapOf("handle" to clean), globalBaseUrl)
+        val params = LinkedHashMap<String, String>()
+        params["handle"] = clean
+        if (!cursor.isNullOrBlank()) params["nextPageToken"] = cursor
+        val (raw, obj) = get(client, slot, apiKey, path, params, globalBaseUrl)
         if (raw.networkError != null || raw.code !in 200..299 || obj == null) {
             return ProviderHttpHelper.classifyFailure(raw, obj, emptyList())
         }
         val arr = obj.jArr("posts") ?: obj.jArr("reels") ?: obj.jArr("items") ?: obj.jArr("data")
-        val nextTok = obj.jStr("nextPageToken") ?: obj.jObj("pagination")?.jStr("nextPageToken")
+        val nextTok = (obj.jStr("nextPageToken") ?: obj.jObj("pagination")?.jStr("nextPageToken"))
+            ?.takeIf { it.isNotBlank() && it != cursor }
         val out = mutableListOf<InstagramPostItem>()
         val seen = HashSet<String>()
         arr?.forEach { el ->
@@ -155,37 +160,48 @@ class HasDataProvider : GatewayProviderAdapter {
         slot: GatewayKeySlot,
         apiKey: String,
         username: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String?,
+        limit: Int
     ): ProviderCallOutcome<List<InstagramPostItem>> =
-        fetchMedia(client, slot, apiKey, "/scrape/instagram/posts", username, globalBaseUrl)
+        fetchMedia(client, slot, apiKey, "/scrape/instagram/posts", username, globalBaseUrl, cursor)
 
     override fun fetchReels(
         client: OkHttpClient,
         slot: GatewayKeySlot,
         apiKey: String,
         username: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String?,
+        limit: Int
     ): ProviderCallOutcome<List<InstagramPostItem>> =
-        fetchMedia(client, slot, apiKey, "/scrape/instagram/reels", username, globalBaseUrl)
+        fetchMedia(client, slot, apiKey, "/scrape/instagram/reels", username, globalBaseUrl, cursor)
 
     override fun fetchComments(
         client: OkHttpClient,
         slot: GatewayKeySlot,
         apiKey: String,
         shortcode: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String?,
+        limit: Int
     ): ProviderCallOutcome<List<InstagramCommentItem>> {
         val clean = shortcode.trim().substringBefore('/').substringBefore('?')
+        val params = LinkedHashMap<String, String>()
+        params["url"] = "https://www.instagram.com/p/$clean/"
+        params["includeMusic"] = "false"
+        if (!cursor.isNullOrBlank()) params["nextPageToken"] = cursor
         val (raw, obj) = get(
             client, slot, apiKey, "/scrape/instagram/comments",
-            mapOf("url" to "https://www.instagram.com/p/$clean/", "includeMusic" to "false"),
+            params,
             globalBaseUrl
         )
         if (raw.networkError != null || raw.code !in 200..299 || obj == null) {
             return ProviderHttpHelper.classifyFailure(raw, obj, emptyList())
         }
         val arr = obj.jArr("comments") ?: obj.jArr("items")
-        val nextTok = obj.jStr("nextPageToken") ?: obj.jObj("pagination")?.jStr("nextPageToken")
+        val nextTok = (obj.jStr("nextPageToken") ?: obj.jObj("pagination")?.jStr("nextPageToken"))
+            ?.takeIf { it.isNotBlank() && it != cursor }
         val out = mutableListOf<InstagramCommentItem>()
         val seen = HashSet<String>()
         arr?.forEach { el ->

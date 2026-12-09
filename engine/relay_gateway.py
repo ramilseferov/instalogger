@@ -674,6 +674,7 @@ class RelayGatewayClient:
         empty_data: Any,
         preferred_key_id: Optional[str] = None,
         bypass_cache: bool = False,
+        required_provider: Optional[str] = None,
     ) -> Tuple[str, Any, Dict[str, Any]]:
         if cache_key and not bypass_cache and not preferred_key_id:
             cached = _cache_get(self.db_path, cache_key)
@@ -686,6 +687,8 @@ class RelayGatewayClient:
             return "AUTH_ERROR", empty_data, {"status": "AUTH_ERROR", "http_code": 0, "latency_ms": 0, "error": "No API keys configured"}
 
         candidates = _select_candidate_keys(cfg, capability=capability, preferred_key_id=preferred_key_id)
+        if required_provider:
+            candidates = [c for c in candidates if c.get("provider") == required_provider]
         if not candidates:
             now_epoch = int(time.time())
             capable_slots = [
@@ -937,23 +940,144 @@ class RelayGatewayClient:
             bypass_cache=bypass_cache,
         )
 
+    def _execute_paginated(
+        self,
+        capability: str,
+        cache_key: Optional[str],
+        max_items: int,
+        max_pages: int,
+        item_key: Callable[[Any], str],
+        invoke_page: Callable[[Any, Dict[str, Any], str, Optional[str], int], AdapterResponse],
+        bypass_cache: bool = False,
+    ) -> Tuple[str, List[Any], Dict[str, Any]]:
+        if cache_key and not bypass_cache:
+            cached = _cache_get(self.db_path, cache_key)
+            if cached is not None:
+                return str(cached.get("status") or "SUCCESS"), cached.get("data", []), cached.get("meta") or {}
+
+        collected: List[Any] = []
+        seen_keys = set()
+        seen_cursors = set()
+        cursor: Optional[str] = None
+        pinned_provider: Optional[str] = None
+        total_latency = 0
+        total_credits = 0
+        last_meta: Dict[str, Any] = {}
+        has_more = False
+        interrupted = False
+
+        for page in range(max_pages):
+            remaining = max(1, max_items - len(collected))
+            st, page_items, meta = self._execute_routed(
+                capability=capability,
+                cache_key=None,
+                invoke=lambda ad, sl, gurl, cur=cursor, rem=remaining: invoke_page(ad, sl, gurl, cur, rem),
+                empty_data=[],
+                bypass_cache=True,
+                required_provider=pinned_provider,
+            )
+            total_latency += int(meta.get("latency_ms") or 0)
+            total_credits += int(meta.get("credits_used") or 0)
+            if page == 0 and not pinned_provider:
+                pinned_provider = meta.get("provider")
+            last_meta = dict(meta)
+
+            if st not in ("SUCCESS", "PARTIAL"):
+                if not collected:
+                    if cache_key and st == "EMPTY":
+                        ttl = CACHE_TTL_SECONDS.get(capability, 60)
+                        _cache_put(
+                            self.db_path,
+                            cache_key,
+                            str(pinned_provider or "gateway"),
+                            {"status": st, "data": [], "meta": meta},
+                            ttl,
+                        )
+                    return st, [], meta
+                if st != "EMPTY":
+                    interrupted = True
+                else:
+                    has_more = False
+                break
+
+            added = 0
+            for item in (page_items if isinstance(page_items, list) else []):
+                k = item_key(item)
+                if not k or k in seen_keys:
+                    continue
+                seen_keys.add(k)
+                collected.append(item)
+                added += 1
+                if len(collected) >= max_items:
+                    break
+
+            next_cur = str(meta.get("next_cursor") or "").strip() or None
+            has_more = bool(meta.get("has_next_page"))
+            if len(collected) >= max_items:
+                break
+            if not has_more or not next_cur:
+                if st == "PARTIAL":
+                    interrupted = True
+                break
+            if added == 0 or next_cur in seen_cursors:
+                has_more = False
+                break
+            seen_cursors.add(next_cur)
+            cursor = next_cur
+            if page + 1 >= max_pages:
+                interrupted = True
+
+        final_has_more = bool(has_more and len(collected) < max_items)
+        final_status = "EMPTY" if not collected else ("PARTIAL" if (interrupted or final_has_more) else "SUCCESS")
+        final_meta = dict(last_meta)
+        final_meta.update({
+            "status": final_status,
+            "latency_ms": total_latency,
+            "credits_used": total_credits,
+            "has_next_page": final_has_more,
+            "next_cursor": cursor,
+            "provider": pinned_provider or last_meta.get("provider"),
+        })
+        if cache_key and final_status in ("SUCCESS", "EMPTY", "PARTIAL"):
+            ttl = CACHE_TTL_SECONDS.get(capability, 60)
+            _cache_put(
+                self.db_path,
+                cache_key,
+                str(final_meta.get("provider") or "gateway"),
+                {"status": final_status, "data": collected, "meta": final_meta},
+                ttl,
+            )
+        return final_status, collected, final_meta
+
     def fetch_posts(
         self,
         username: str,
         cursor: Optional[str] = None,
-        limit: int = 24,
+        limit: int = 0,
         bypass_cache: bool = False,
         newer_than: Optional[str] = None,
     ) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
         clean = username.strip().lstrip("@").lower()
-        ck = None if (cursor or newer_than) else f"posts:{clean}:{limit}"
-        return self._execute_routed(
+        effective_limit = 5000 if (not limit or int(limit) <= 0) else max(1, min(int(limit), 5000))
+        if cursor or newer_than:
+            return self._execute_routed(
+                capability="posts",
+                cache_key=None,
+                invoke=lambda ad, sl, gurl: ad.fetch_posts(
+                    sl, clean, cursor=cursor, limit=effective_limit, global_base_url=gurl, newer_than=newer_than
+                ),
+                empty_data=[],
+                bypass_cache=bypass_cache,
+            )
+        return self._execute_paginated(
             capability="posts",
-            cache_key=ck,
-            invoke=lambda ad, sl, gurl: ad.fetch_posts(
-                sl, clean, cursor=cursor, limit=limit, global_base_url=gurl, newer_than=newer_than
+            cache_key=f"posts:{clean}:{effective_limit}",
+            max_items=effective_limit,
+            max_pages=max(1, min((effective_limit + 11) // 12 + 2, 120)),
+            item_key=lambda e: str((e.get("node") or {}).get("shortcode") or (e.get("node") or {}).get("code") or "") if isinstance(e, dict) else "",
+            invoke_page=lambda ad, sl, gurl, cur, rem: ad.fetch_posts(
+                sl, clean, cursor=cur, limit=rem, global_base_url=gurl, newer_than=newer_than
             ),
-            empty_data=[],
             bypass_cache=bypass_cache,
         )
 
@@ -961,16 +1085,26 @@ class RelayGatewayClient:
         self,
         username: str,
         cursor: Optional[str] = None,
-        limit: int = 24,
+        limit: int = 0,
         bypass_cache: bool = False,
     ) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
         clean = username.strip().lstrip("@").lower()
-        ck = None if cursor else f"reels:{clean}:{limit}"
-        return self._execute_routed(
+        effective_limit = 5000 if (not limit or int(limit) <= 0) else max(1, min(int(limit), 5000))
+        if cursor:
+            return self._execute_routed(
+                capability="reels",
+                cache_key=None,
+                invoke=lambda ad, sl, gurl: ad.fetch_reels(sl, clean, cursor=cursor, limit=effective_limit, global_base_url=gurl),
+                empty_data=[],
+                bypass_cache=bypass_cache,
+            )
+        return self._execute_paginated(
             capability="reels",
-            cache_key=ck,
-            invoke=lambda ad, sl, gurl: ad.fetch_reels(sl, clean, cursor=cursor, limit=limit, global_base_url=gurl),
-            empty_data=[],
+            cache_key=f"reels:{clean}:{effective_limit}",
+            max_items=effective_limit,
+            max_pages=max(1, min((effective_limit + 11) // 12 + 2, 120)),
+            item_key=lambda e: str((e.get("node") or {}).get("shortcode") or (e.get("node") or {}).get("code") or "") if isinstance(e, dict) else "",
+            invoke_page=lambda ad, sl, gurl, cur, rem: ad.fetch_reels(sl, clean, cursor=cur, limit=rem, global_base_url=gurl),
             bypass_cache=bypass_cache,
         )
 
@@ -1014,16 +1148,26 @@ class RelayGatewayClient:
         self,
         shortcode: str,
         cursor: Optional[str] = None,
-        limit: int = 100,
+        limit: int = 0,
         bypass_cache: bool = False,
     ) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
         clean = shortcode.strip().split("/")[0].split("?")[0]
-        ck = None if cursor else f"comments:{clean}:{limit}"
-        return self._execute_routed(
+        effective_limit = 20000 if (not limit or int(limit) <= 0) else max(1, min(int(limit), 50000))
+        if cursor:
+            return self._execute_routed(
+                capability="comments",
+                cache_key=None,
+                invoke=lambda ad, sl, gurl: ad.fetch_comments(sl, clean, cursor=cursor, limit=effective_limit, global_base_url=gurl),
+                empty_data=[],
+                bypass_cache=bypass_cache,
+            )
+        return self._execute_paginated(
             capability="comments",
-            cache_key=ck,
-            invoke=lambda ad, sl, gurl: ad.fetch_comments(sl, clean, cursor=cursor, limit=limit, global_base_url=gurl),
-            empty_data=[],
+            cache_key=f"comments:{clean}:{effective_limit}",
+            max_items=effective_limit,
+            max_pages=max(1, min((effective_limit + 11) // 12 + 2, 250)),
+            item_key=lambda c: str(c.get("comment_id") or c.get("id") or "") if isinstance(c, dict) else "",
+            invoke_page=lambda ad, sl, gurl, cur, rem: ad.fetch_comments(sl, clean, cursor=cur, limit=rem, global_base_url=gurl),
             bypass_cache=bypass_cache,
         )
 

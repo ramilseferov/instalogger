@@ -141,6 +141,8 @@ class HasDataAdapter(BaseProviderAdapter):
             return resp
         arr = payload.get("posts") or payload.get("reels") or payload.get("items") or payload.get("data") or []
         next_tok = payload.get("nextPageToken") or (payload.get("pagination") or {}).get("nextPageToken")
+        if next_tok and str(next_tok) == cursor:
+            next_tok = None
         edges: List[Dict[str, Any]] = []
         seen = set()
         for obj in (arr if isinstance(arr, list) else []):
@@ -227,6 +229,8 @@ class HasDataAdapter(BaseProviderAdapter):
 
         arr = payload.get("comments") or payload.get("items") or []
         next_tok = payload.get("nextPageToken") or (payload.get("pagination") or {}).get("nextPageToken")
+        if next_tok and str(next_tok) == cursor:
+            next_tok = None
 
         # Extract carousel slides from first-page post object if provided
         post_slides: List[Dict[str, Any]] = []

@@ -32,11 +32,12 @@ class ApifyAdapter(BaseProviderAdapter):
     ) -> AdapterResponse:
         base = self.resolve_base_url(slot, global_base_url)
         url = f"{base}/acts/apify~instagram-scraper/run-sync-get-dataset-items"
+        actor_timeout = max(30, min(int(timeout_sec) - 10, 150))
         code, raw_body, _headers, latency_ms, net_err = host_pinned_http_request(
             "POST",
             url,
             auth_headers={"Authorization": f"Bearer {slot['api_key']}"},
-            query_params={"timeout": "60", "memory": "512"},
+            query_params={"timeout": str(actor_timeout), "memory": "512"},
             json_body=actor_input,
             timeout_sec=timeout_sec,
             expected_host=self.expected_host(base),
@@ -166,7 +167,8 @@ class ApifyAdapter(BaseProviderAdapter):
         newer_than: Optional[str] = None,
     ) -> AdapterResponse:
         clean = username.strip().lstrip("@").lower()
-        safe_limit = max(1, min(int(limit or 24), 36))
+        safe_limit = 500 if (not limit or int(limit) <= 0) else max(1, min(int(limit), 2000))
+        timeout_sec = 160 if safe_limit >= 200 else 100
         body: Dict[str, Any] = {
             "directUrls": [f"https://www.instagram.com/{clean}/"],
             "resultsType": results_type,
@@ -174,7 +176,7 @@ class ApifyAdapter(BaseProviderAdapter):
         }
         if newer_than:
             body["onlyPostsNewerThan"] = newer_than
-        res = self._run_actor(slot, body, global_base_url=global_base_url)
+        res = self._run_actor(slot, body, global_base_url=global_base_url, timeout_sec=timeout_sec)
         if res.status != "SUCCESS":
             return res
 
@@ -256,7 +258,8 @@ class ApifyAdapter(BaseProviderAdapter):
         global_base_url: str = "",
     ) -> AdapterResponse:
         clean = shortcode.strip().split("/")[0].split("?")[0]
-        safe_limit = max(1, min(int(limit or 50), 50))
+        safe_limit = 2000 if (not limit or int(limit) <= 0) else max(1, min(int(limit), 5000))
+        timeout_sec = 160 if safe_limit >= 200 else 100
         res = self._run_actor(
             slot,
             {
@@ -265,6 +268,7 @@ class ApifyAdapter(BaseProviderAdapter):
                 "resultsLimit": safe_limit,
             },
             global_base_url=global_base_url,
+            timeout_sec=timeout_sec,
         )
         if res.status != "SUCCESS":
             return res

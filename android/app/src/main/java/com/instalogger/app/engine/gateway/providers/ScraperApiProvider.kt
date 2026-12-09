@@ -126,7 +126,8 @@ class ScraperApiProvider(
             latencyMs = parsed.latencyMs,
             errorMessage = parsed.errorMessage,
             creditsUsed = rawOutcome.creditsUsed,
-            hasNextPage = parsed.hasNextPage
+            hasNextPage = parsed.hasNextPage,
+            nextCursor = parsed.nextCursor
         )
     }
 
@@ -245,11 +246,16 @@ class ScraperApiProvider(
         slot: GatewayKeySlot,
         apiKey: String,
         username: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String?,
+        limit: Int
     ): ProviderCallOutcome<List<InstagramPostItem>> {
         val clean = RelayGatewayClient.sanitizeUsername(username)
+        val payload = LinkedHashMap<String, Any>()
+        payload["username"] = clean
+        if (!cursor.isNullOrBlank()) payload["endCursor"] = cursor
         return adapt(
-            post(client, slot, apiKey, "posts", mapOf("username" to clean), globalBaseUrl),
+            post(client, slot, apiKey, "posts", payload, globalBaseUrl),
             emptyList()
         ) { root, lat, code -> RelayGatewayClient.parsePostsEnvelope(root, lat, code) }
     }
@@ -259,11 +265,16 @@ class ScraperApiProvider(
         slot: GatewayKeySlot,
         apiKey: String,
         username: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String?,
+        limit: Int
     ): ProviderCallOutcome<List<InstagramPostItem>> {
         val clean = RelayGatewayClient.sanitizeUsername(username)
+        val payload = LinkedHashMap<String, Any>()
+        payload["username"] = clean
+        if (!cursor.isNullOrBlank()) payload["endCursor"] = cursor
         return adapt(
-            post(client, slot, apiKey, "reels", mapOf("username" to clean), globalBaseUrl),
+            post(client, slot, apiKey, "reels", payload, globalBaseUrl),
             emptyList()
         ) { root, lat, code -> RelayGatewayClient.parsePostsEnvelope(root, lat, code) }
     }
@@ -273,11 +284,16 @@ class ScraperApiProvider(
         slot: GatewayKeySlot,
         apiKey: String,
         username: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String?,
+        limit: Int
     ): ProviderCallOutcome<List<InstagramPostItem>> {
         val clean = RelayGatewayClient.sanitizeUsername(username)
+        val payload = LinkedHashMap<String, Any>()
+        payload["username"] = clean
+        if (!cursor.isNullOrBlank()) payload["endCursor"] = cursor
         return adapt(
-            post(client, slot, apiKey, "taggedPosts", mapOf("username" to clean), globalBaseUrl),
+            post(client, slot, apiKey, "taggedPosts", payload, globalBaseUrl),
             emptyList()
         ) { root, lat, code -> RelayGatewayClient.parsePostsEnvelope(root, lat, code) }
     }
@@ -315,11 +331,16 @@ class ScraperApiProvider(
         slot: GatewayKeySlot,
         apiKey: String,
         shortcode: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String?,
+        limit: Int
     ): ProviderCallOutcome<List<InstagramCommentItem>> {
         val clean = shortcode.trim()
+        val payload = LinkedHashMap<String, Any>()
+        payload["shortcode"] = clean
+        if (!cursor.isNullOrBlank()) payload["endCursor"] = cursor
         return adapt(
-            post(client, slot, apiKey, "comments", mapOf("shortcode" to clean), globalBaseUrl),
+            post(client, slot, apiKey, "comments", payload, globalBaseUrl),
             emptyList()
         ) { root, lat, code -> RelayGatewayClient.parseCommentsEnvelope(root, lat, code) }
     }

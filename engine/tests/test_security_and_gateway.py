@@ -489,6 +489,133 @@ class MultiProviderGatewayTests(unittest.TestCase):
         self.assertEqual(data, [])
         self.assertIn("supports 'highlights'", meta.get("error", ""))
 
+    def test_extracto_results_cursor_pagination_and_unlimited_comments(self):
+        import json
+        from engine.gateway_providers.extracto import ExtractoAdapter
+
+        adapter = ExtractoAdapter()
+        slot = {"id": "k_ext", "api_key": "ext_secret", "provider": "extracto", "plan": "custom"}
+
+        with mock.patch("engine.gateway_providers.extracto.host_pinned_http_request") as m_req, \
+             mock.patch("engine.gateway_providers.extracto.time.sleep", return_value=None):
+            m_req.side_effect = [
+                (200, json.dumps({"run": {"id": "run_99", "status": "queued"}}), {}, 40, None),
+                (200, json.dumps({"run": {"id": "run_99", "status": "completed", "credits_used": 3}}), {}, 30, None),
+                (
+                    200,
+                    json.dumps({
+                        "results": [
+                            {
+                                "id": f"c_{i}",
+                                "ownerUsername": f"u_{i}",
+                                "text": f"msg {i}",
+                                "replies": [{"id": f"r_{i}", "ownerUsername": "rep", "text": "reply"}] if i == 0 else [],
+                            }
+                            for i in range(12)
+                        ],
+                        "next_cursor": "cur_page_2",
+                    }),
+                    {},
+                    45,
+                    None,
+                ),
+                (
+                    200,
+                    json.dumps({
+                        "results": [{"id": f"c_{i}", "ownerUsername": f"u_{i}", "text": f"msg {i}"} for i in range(12, 20)],
+                        "next_cursor": None,
+                    }),
+                    {},
+                    40,
+                    None,
+                ),
+            ]
+            res = adapter.fetch_comments(slot, "DEMO_CODE", limit=0)
+            self.assertEqual(res.status, "SUCCESS")
+            self.assertEqual(len(res.data), 21)
+            queue_body = m_req.call_args_list[0].kwargs.get("json_body") or {}
+            self.assertEqual(queue_body["input"]["maxCommentsPerPost"], 0)
+            second_res_params = m_req.call_args_list[3].kwargs.get("query_params") or {}
+            self.assertEqual(second_res_params.get("cursor"), "cur_page_2")
+
+    def test_gateway_paginates_comments_and_posts_across_cursors(self):
+        import json
+        from engine.relay_gateway import RelayGatewayClient
+
+        db_path = self._make_temp_db([
+            {"id": "k_scr", "label": "Scraper", "api_key": "scr_1111", "provider": "scraperapi", "plan": "free"},
+        ])
+        client = RelayGatewayClient(db_path=db_path)
+
+        with mock.patch("engine.gateway_providers.scraperapi.host_pinned_http_request") as m_scr, \
+             mock.patch("engine.relay_gateway._pace_key", return_value=None):
+            m_scr.side_effect = [
+                (
+                    200,
+                    json.dumps({
+                        "result": {
+                            "items": [{"id": f"cm_{i}", "text": f"hi {i}", "user": {"username": "alice"}} for i in range(12)],
+                            "pageInfo": {"hasNextPage": True, "endCursor": "cursor_2"},
+                        }
+                    }),
+                    {},
+                    40,
+                    None,
+                ),
+                (
+                    200,
+                    json.dumps({
+                        "result": {
+                            "items": [{"id": f"cm_{i}", "text": f"hi {i}", "user": {"username": "bob"}} for i in range(12, 22)],
+                            "pageInfo": {"hasNextPage": False},
+                        }
+                    }),
+                    {},
+                    40,
+                    None,
+                ),
+            ]
+            st, items, meta = client.fetch_comments("POST_PAG", limit=0)
+            self.assertEqual(st, "SUCCESS")
+            self.assertEqual(len(items), 22)
+            self.assertFalse(meta.get("has_next_page"))
+            second_payload = m_scr.call_args_list[1].kwargs.get("json_body") or {}
+            self.assertEqual(second_payload.get("endCursor"), "cursor_2")
+
+            m_scr.reset_mock()
+            m_scr.side_effect = [
+                (
+                    200,
+                    json.dumps({
+                        "result": {
+                            "items": [{"id": f"p_{i}", "shortcode": f"SC_{i}", "type": "image", "url": "https://scontent.cdninstagram.com/a.jpg"} for i in range(12)],
+                            "pageInfo": {"hasNextPage": True, "endCursor": "posts_p2"},
+                        }
+                    }),
+                    {},
+                    40,
+                    None,
+                ),
+                (
+                    200,
+                    json.dumps({
+                        "result": {
+                            "items": [{"id": f"p_{i}", "shortcode": f"SC_{i}", "type": "image", "url": "https://scontent.cdninstagram.com/a.jpg"} for i in range(12, 25)],
+                            "pageInfo": {"hasNextPage": False},
+                        }
+                    }),
+                    {},
+                    40,
+                    None,
+                ),
+            ]
+            pst, pitems, pmeta = client.fetch_posts("sample_creator", limit=0)
+            self.assertEqual(pst, "SUCCESS")
+            self.assertEqual(len(pitems), 25)
+            self.assertFalse(pmeta.get("has_next_page"))
+            second_post_payload = m_scr.call_args_list[1].kwargs.get("json_body") or {}
+            self.assertEqual(second_post_payload.get("endCursor"), "posts_p2")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -611,7 +611,7 @@ export const CommentsAnalyzerSection: React.FC<CommentsAnalyzerSectionProps> = (
   const handleSyncSinglePost = async (shortcode: string) => {
     setSyncingPost(shortcode);
     try {
-      const res = await api.syncPostCommentsDetailed(targetId, shortcode, 1000);
+      const res = await api.syncPostCommentsDetailed(targetId, shortcode);
       await onReloadComments();
       onToast?.(
         res.error_message && res.fetched === 0 ? 'err' : 'ok',

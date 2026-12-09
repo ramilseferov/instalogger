@@ -164,10 +164,15 @@ class ApiShProvider : GatewayProviderAdapter {
         apiKey: String,
         path: String,
         username: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String? = null
     ): ProviderCallOutcome<List<InstagramPostItem>> {
         val clean = RelayGatewayClient.sanitizeUsername(username)
-        val res = get(client, slot, apiKey, path, mapOf("username" to clean, "raw" to "0"), globalBaseUrl)
+        val params = LinkedHashMap<String, String>()
+        params["username"] = clean
+        params["raw"] = "0"
+        if (!cursor.isNullOrBlank()) params["cursor"] = cursor
+        val res = get(client, slot, apiKey, path, params, globalBaseUrl)
         if (!res.ok || res.parsed == null) {
             return ProviderHttpHelper.classifyFailure(res.raw, res.parsed, emptyList())
         }
@@ -180,8 +185,13 @@ class ApiShProvider : GatewayProviderAdapter {
             res.parsed.isJsonArray -> res.parsed.asJsonArray
             else -> null
         }
-        val nextCur = container?.jStr("next_cursor") ?: container?.jStr("cursor") ?: container?.jStr("end_cursor")
-        val hasMore = (container?.jBool("has_more") == true || container?.jBool("has_next_page") == true || !nextCur.isNullOrBlank())
+        val rawNextCur = container?.jStr("next_cursor")
+            ?: container?.jStr("end_cursor")
+            ?: container?.jObj("pagination")?.jStr("next_cursor")
+            ?: container?.jObj("page_info")?.jStr("end_cursor")
+            ?: container?.jStr("cursor")
+        val nextCur = rawNextCur?.takeIf { it.isNotBlank() && it != cursor }
+        val hasMore = (container?.jBool("has_more") == true || container?.jBool("has_next_page") == true || !nextCur.isNullOrBlank()) && !nextCur.isNullOrBlank()
 
         val out = mutableListOf<InstagramPostItem>()
         val seen = HashSet<String>()
@@ -269,18 +279,22 @@ class ApiShProvider : GatewayProviderAdapter {
         slot: GatewayKeySlot,
         apiKey: String,
         username: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String?,
+        limit: Int
     ): ProviderCallOutcome<List<InstagramPostItem>> =
-        parseMediaList(client, slot, apiKey, "/instagram/v1/user/posts", username, globalBaseUrl)
+        parseMediaList(client, slot, apiKey, "/instagram/v1/user/posts", username, globalBaseUrl, cursor)
 
     override fun fetchReels(
         client: OkHttpClient,
         slot: GatewayKeySlot,
         apiKey: String,
         username: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String?,
+        limit: Int
     ): ProviderCallOutcome<List<InstagramPostItem>> =
-        parseMediaList(client, slot, apiKey, "/instagram/v1/user/reels", username, globalBaseUrl)
+        parseMediaList(client, slot, apiKey, "/instagram/v1/user/reels", username, globalBaseUrl, cursor)
 
     override fun fetchHighlights(
         client: OkHttpClient,
@@ -393,12 +407,18 @@ class ApiShProvider : GatewayProviderAdapter {
         slot: GatewayKeySlot,
         apiKey: String,
         shortcode: String,
-        globalBaseUrl: String
+        globalBaseUrl: String,
+        cursor: String?,
+        limit: Int
     ): ProviderCallOutcome<List<InstagramCommentItem>> {
         val clean = shortcode.trim().substringBefore('/').substringBefore('?')
+        val params = LinkedHashMap<String, String>()
+        params["url"] = "https://www.instagram.com/p/$clean/"
+        params["raw"] = "0"
+        if (!cursor.isNullOrBlank()) params["cursor"] = cursor
         val res = get(
             client, slot, apiKey, "/instagram/v1/comments",
-            mapOf("url" to "https://www.instagram.com/p/$clean/", "raw" to "0"),
+            params,
             globalBaseUrl
         )
         if (!res.ok || res.parsed == null) {
@@ -413,8 +433,13 @@ class ApiShProvider : GatewayProviderAdapter {
             res.parsed.isJsonArray -> res.parsed.asJsonArray
             else -> null
         }
-        val nextCur = container?.jStr("next_cursor") ?: container?.jStr("cursor") ?: container?.jStr("end_cursor")
-        val hasMore = (container?.jBool("has_more") == true || container?.jBool("has_next_page") == true || !nextCur.isNullOrBlank())
+        val rawNextCur = container?.jStr("next_cursor")
+            ?: container?.jStr("end_cursor")
+            ?: container?.jObj("pagination")?.jStr("next_cursor")
+            ?: container?.jObj("page_info")?.jStr("end_cursor")
+            ?: container?.jStr("cursor")
+        val nextCur = rawNextCur?.takeIf { it.isNotBlank() && it != cursor }
+        val hasMore = (container?.jBool("has_more") == true || container?.jBool("has_next_page") == true || !nextCur.isNullOrBlank()) && !nextCur.isNullOrBlank()
 
         val out = mutableListOf<InstagramCommentItem>()
         val seen = HashSet<String>()

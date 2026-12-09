@@ -450,3 +450,48 @@ async fn multi_provider_gateway_auto_detect_ssrf_and_coverage() {
     assert_eq!(ssrf_req.status(), StatusCode::BAD_REQUEST);
 }
 
+#[tokio::test]
+async fn settings_preserves_unlimited_zero_and_high_post_limits() {
+    let db = Database::init(":memory:").unwrap();
+    let notify = Arc::new(Notifier::new(db.clone()));
+    let worker = Arc::new(WorkerBridge::new("engine/worker.py".into()));
+    let (scheduler, _) = Scheduler::new(db.clone(), notify, worker);
+    let app = create_router(db.clone(), Arc::new(scheduler));
+
+    let upd = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/settings")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"comment_archive_max_per_post":0,"max_posts_sync_limit":2500,"comment_archive_concurrency":4}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(upd.status(), StatusCode::OK);
+
+    let get_res = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/settings")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_res.status(), StatusCode::OK);
+    let bytes = http_body_util::BodyExt::collect(get_res.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["settings"]["comment_archive_max_per_post"], 0);
+    assert_eq!(v["settings"]["max_posts_sync_limit"], 2500);
+    assert_eq!(v["settings"]["comment_archive_concurrency"], 4);
+}
+

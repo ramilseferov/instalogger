@@ -3779,9 +3779,10 @@ class ProfileInspector(
     // evaluates Comment Trackers (USER / POST / KEYWORD), and persists lossless sidecar JSON.
     suspend fun syncPostComments(
         post: PostEntity,
-        maxComments: Int = 600,
+        maxComments: Int = 0,
         isRepostContext: Boolean = false
     ): CommentFetchResult {
+        val effectiveMaxComments = if (maxComments <= 0) 20_000 else maxComments.coerceIn(1, 50_000)
         val cleanCode = post.id.trim()
         val rawCleanUser = post.username.trim().trimStart('@').lowercase()
         val effectiveRepostContext = isRepostContext || rawCleanUser == "__repost_cache__"
@@ -3842,7 +3843,7 @@ class ProfileInspector(
                 val result = instagramEngine.fetchPostComments(
                     shortcode = cleanCode,
                     cookieString = cookie,
-                    maxComments = maxComments,
+                    maxComments = effectiveMaxComments,
                     reportedTotalCount = post.commentCount,
                     pageDelayMs = pageDelay,
                     profileGatewayPolicy = targetGwPolicy
@@ -4153,7 +4154,7 @@ class ProfileInspector(
 
     suspend fun syncCommentsForPostsBatch(
         posts: List<PostEntity>,
-        maxPerPost: Int = 500,
+        maxPerPost: Int = 0,
         onProgress: (done: Int, total: Int, currentShortcode: String) -> Unit = { _, _, _ -> }
     ): Pair<Int, Int> {
         var scannedPosts = 0
@@ -4206,8 +4207,9 @@ class ProfileInspector(
             }
         }
 
+        val configuredMax = getSettingsManager().commentArchiveMaxPerPost.value
         for (post in postsToScan.values.take(6)) {
-            val res = syncPostComments(post, maxComments = 400)
+            val res = syncPostComments(post, maxComments = configuredMax)
             if (res.rateLimited) break
             kotlinx.coroutines.delay(650L)
         }

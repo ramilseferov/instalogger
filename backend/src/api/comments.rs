@@ -8,8 +8,10 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 use crate::api::AppState;
 use crate::models::PostComment;
@@ -28,6 +30,17 @@ pub struct SyncCommentsQuery {
 pub struct BatchArchivePayload {
     pub limit_per_post: Option<usize>,
     pub max_posts: Option<usize>,
+    pub shortcodes: Option<Vec<String>>,
+    pub concurrency: Option<usize>,
+}
+
+pub(crate) fn resolve_comment_limit(requested: Option<usize>, default_setting: usize) -> usize {
+    let raw = requested.unwrap_or(default_setting);
+    if raw == 0 {
+        20_000
+    } else {
+        raw.clamp(1, 50_000)
+    }
 }
 
 #[derive(Deserialize)]
@@ -315,8 +328,8 @@ pub async fn sync_post_comments(
         .ok()
         .flatten()
         .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(500);
-    let limit = query.limit.unwrap_or(default_limit).clamp(10, 5000);
+        .unwrap_or(0);
+    let limit = resolve_comment_limit(query.limit, default_limit);
 
     match run_single_post_comment_sync(&state, &target, &shortcode, limit).await
     {
@@ -380,31 +393,72 @@ pub async fn archive_all_target_comments(
         .ok()
         .flatten()
         .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(500);
-    let limit_per_post = req
-        .as_ref()
-        .and_then(|r| r.limit_per_post)
-        .unwrap_or(default_limit)
-        .clamp(20, 5000);
-    let max_posts = req.as_ref().and_then(|r| r.max_posts).unwrap_or(100).clamp(1, 500);
-
-    let all_media = state
+        .unwrap_or(0);
+    let default_concurrency = state
         .db
-        .list_media_by_target(&target.id, None)
-        .unwrap_or_default();
+        .get_setting("comment_archive_concurrency")
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(2);
+    let limit_per_post = resolve_comment_limit(
+        req.as_ref().and_then(|r| r.limit_per_post),
+        default_limit,
+    );
+    let concurrency = req
+        .as_ref()
+        .and_then(|r| r.concurrency)
+        .unwrap_or(default_concurrency)
+        .clamp(1, 6);
+    let max_posts = match req.as_ref().and_then(|r| r.max_posts) {
+        Some(0) | None => 5_000,
+        Some(n) => n.clamp(1, 5_000),
+    };
+
     let mut seen_shortcodes = std::collections::HashSet::new();
-    let shortcodes: Vec<String> = all_media
-        .into_iter()
-        .filter(|m| m.media_type == "post" || m.media_type == "reel")
-        .map(|m| {
-            m.id.strip_prefix("post_")
-                .or_else(|| m.id.strip_prefix("reel_"))
-                .unwrap_or(&m.id)
-                .to_string()
-        })
-        .filter(|sc| !sc.is_empty() && seen_shortcodes.insert(sc.clone()))
-        .take(max_posts)
-        .collect();
+    let shortcodes: Vec<String> = if let Some(explicit) = req
+        .as_ref()
+        .and_then(|r| r.shortcodes.as_ref())
+        .filter(|list| !list.is_empty())
+    {
+        explicit
+            .iter()
+            .map(|raw| {
+                let trimmed = raw.trim();
+                trimmed
+                    .strip_prefix("post_")
+                    .or_else(|| trimmed.strip_prefix("reel_"))
+                    .unwrap_or(trimmed)
+                    .split('/')
+                    .next()
+                    .unwrap_or("")
+                    .split('?')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string()
+            })
+            .filter(|sc| !sc.is_empty() && seen_shortcodes.insert(sc.clone()))
+            .take(max_posts)
+            .collect()
+    } else {
+        let all_media = state
+            .db
+            .list_media_by_target(&target.id, None)
+            .unwrap_or_default();
+        all_media
+            .into_iter()
+            .filter(|m| m.media_type == "post" || m.media_type == "reel")
+            .map(|m| {
+                m.id.strip_prefix("post_")
+                    .or_else(|| m.id.strip_prefix("reel_"))
+                    .unwrap_or(&m.id)
+                    .to_string()
+            })
+            .filter(|sc| !sc.is_empty() && seen_shortcodes.insert(sc.clone()))
+            .take(max_posts)
+            .collect()
+    };
 
     let total_posts = shortcodes.len();
     let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -447,89 +501,123 @@ pub async fn archive_all_target_comments(
         crate::api::dev_logs::push_dev_log(
             "I",
             "CommentsBatch",
-            &format!("Starting batch comment archive for @{} ({} posts, limit={})", tuser, total_posts, limit_per_post),
+            &format!(
+                "Starting batch comment archive for @{} ({} posts, limit={}, concurrency={})",
+                tuser, total_posts, limit_per_post, concurrency
+            ),
         );
-        let mut consecutive_blocks = 0u32;
+        let sem = Arc::new(Semaphore::new(concurrency));
+        let consecutive_blocks = Arc::new(AtomicU32::new(0));
+        let blocked_abort = Arc::new(AtomicBool::new(false));
+        let mut join_set = JoinSet::new();
+
         for sc in shortcodes {
-            if cancel_flag.load(Ordering::Relaxed) {
+            if cancel_flag.load(Ordering::Relaxed) || blocked_abort.load(Ordering::Relaxed) {
+                break;
+            }
+            let permit = match sem.clone().acquire_owned().await {
+                Ok(p) => p,
+                Err(_) => break,
+            };
+            if cancel_flag.load(Ordering::Relaxed) || blocked_abort.load(Ordering::Relaxed) {
+                drop(permit);
+                break;
+            }
+            let state_task = state_bg.clone();
+            let target_task = target_bg.clone();
+            let tid_task = tid.clone();
+            let tuser_task = tuser.clone();
+            let cancel_task = cancel_flag.clone();
+            let blocks_task = consecutive_blocks.clone();
+            let abort_task = blocked_abort.clone();
+
+            join_set.spawn(async move {
+                let _permit = permit;
+                if cancel_task.load(Ordering::Relaxed) || abort_task.load(Ordering::Relaxed) {
+                    return;
+                }
                 if let Ok(mut map) = batch_jobs().lock() {
-                    if let Some(entry) = map.get_mut(&tid) {
-                        entry.status.running = false;
-                        entry.status.cancelled = true;
-                        entry.status.current_shortcode = None;
+                    if let Some(entry) = map.get_mut(&tid_task) {
+                        entry.status.current_shortcode = Some(sc.clone());
                         entry.status.updated_at = Utc::now().to_rfc3339();
                     }
                 }
-                crate::api::dev_logs::push_dev_log("W", "CommentsBatch", &format!("Batch comment archive cancelled for @{}", tuser));
-                return;
-            }
-            if let Ok(mut map) = batch_jobs().lock() {
-                if let Some(entry) = map.get_mut(&tid) {
-                    entry.status.current_shortcode = Some(sc.clone());
-                    entry.status.updated_at = Utc::now().to_rfc3339();
-                }
-            }
-            let mut hit_block = false;
-            match run_single_post_comment_sync(&state_bg, &target_bg, &sc, limit_per_post).await {
-                Ok((stored, _, _, err_opt, _, _)) => {
-                    if stored.is_empty() {
-                        if let Some(ref em) = err_opt {
-                            let low = em.to_ascii_lowercase();
-                            if low.contains("rate limit") || low.contains("blocked anonymous") || low.contains("ip_guest_gate") {
-                                hit_block = true;
+                let mut hit_block = false;
+                match run_single_post_comment_sync(&state_task, &target_task, &sc, limit_per_post).await {
+                    Ok((stored, _, _, err_opt, _, _)) => {
+                        if stored.is_empty() {
+                            if let Some(ref em) = err_opt {
+                                let low = em.to_ascii_lowercase();
+                                if low.contains("rate limit")
+                                    || low.contains("blocked anonymous")
+                                    || low.contains("ip_guest_gate")
+                                {
+                                    hit_block = true;
+                                }
+                            }
+                        }
+                        if let Ok(mut map) = batch_jobs().lock() {
+                            if let Some(entry) = map.get_mut(&tid_task) {
+                                entry.status.processed_posts += 1;
+                                if err_opt.is_some() && stored.is_empty() {
+                                    entry.status.failed_posts += 1;
+                                    entry.status.last_error = err_opt;
+                                } else {
+                                    entry.status.succeeded_posts += 1;
+                                    entry.status.total_comments_collected += stored.len();
+                                }
+                                entry.status.updated_at = Utc::now().to_rfc3339();
                             }
                         }
                     }
-                    if let Ok(mut map) = batch_jobs().lock() {
-                        if let Some(entry) = map.get_mut(&tid) {
-                            entry.status.processed_posts += 1;
-                            if err_opt.is_some() && stored.is_empty() {
+                    Err(e) => {
+                        hit_block = true;
+                        if let Ok(mut map) = batch_jobs().lock() {
+                            if let Some(entry) = map.get_mut(&tid_task) {
+                                entry.status.processed_posts += 1;
                                 entry.status.failed_posts += 1;
-                                entry.status.last_error = err_opt;
-                            } else {
-                                entry.status.succeeded_posts += 1;
-                                entry.status.total_comments_collected += stored.len();
+                                entry.status.last_error = Some(e);
+                                entry.status.updated_at = Utc::now().to_rfc3339();
                             }
-                            entry.status.updated_at = Utc::now().to_rfc3339();
                         }
                     }
                 }
-                Err(e) => {
-                    hit_block = true;
-                    if let Ok(mut map) = batch_jobs().lock() {
-                        if let Some(entry) = map.get_mut(&tid) {
-                            entry.status.processed_posts += 1;
-                            entry.status.failed_posts += 1;
-                            entry.status.last_error = Some(e);
-                            entry.status.updated_at = Utc::now().to_rfc3339();
-                        }
+                if hit_block {
+                    let prev = blocks_task.fetch_add(1, Ordering::Relaxed) + 1;
+                    if prev >= 3 && !abort_task.swap(true, Ordering::Relaxed) {
+                        crate::api::dev_logs::push_dev_log(
+                            "W",
+                            "CommentsBatch",
+                            &format!("Stopped batch comment archive for @{} after repeated Instagram guest/rate-limit blocks", tuser_task),
+                        );
+                    } else {
+                        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                     }
+                } else {
+                    blocks_task.store(0, Ordering::Relaxed);
+                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
                 }
-            }
-            if hit_block {
-                consecutive_blocks += 1;
-                if consecutive_blocks >= 2 {
-                    crate::api::dev_logs::push_dev_log(
-                        "W",
-                        "CommentsBatch",
-                        &format!("Stopped batch comment archive for @{} after repeated Instagram guest/rate-limit blocks", tuser),
-                    );
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-            } else {
-                consecutive_blocks = 0;
-                tokio::time::sleep(std::time::Duration::from_millis(900)).await;
-            }
+            });
         }
+
+        while join_set.join_next().await.is_some() {}
+
+        let was_cancelled = cancel_flag.load(Ordering::Relaxed);
         if let Ok(mut map) = batch_jobs().lock() {
             if let Some(entry) = map.get_mut(&tid) {
                 entry.status.running = false;
+                if was_cancelled {
+                    entry.status.cancelled = true;
+                }
                 entry.status.current_shortcode = None;
                 entry.status.updated_at = Utc::now().to_rfc3339();
             }
         }
-        crate::api::dev_logs::push_dev_log("I", "CommentsBatch", &format!("Finished batch comment archive for @{}", tuser));
+        if was_cancelled {
+            crate::api::dev_logs::push_dev_log("W", "CommentsBatch", &format!("Batch comment archive cancelled for @{}", tuser));
+        } else {
+            crate::api::dev_logs::push_dev_log("I", "CommentsBatch", &format!("Finished batch comment archive for @{}", tuser));
+        }
     });
 
     (

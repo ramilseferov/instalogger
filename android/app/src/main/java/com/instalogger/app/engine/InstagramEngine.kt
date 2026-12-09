@@ -4107,8 +4107,8 @@ class InstagramEngine(
 
         val targetLimit = when {
             maxPosts > 0 -> maxPosts
-            expectedTotal > 0L -> expectedTotal.coerceAtMost(2000L).toInt()
-            else -> 1000
+            expectedTotal > 0L -> expectedTotal.coerceAtMost(5_000L).toInt()
+            else -> 2_000
         }
         val allByCode = linkedMapOf<String, InstagramPostItem>()
         var sawRateLimit = false
@@ -4151,22 +4151,31 @@ class InstagramEngine(
         val gwDecision = gw?.manager?.explainDecision(GatewayFeature.POSTS, profileGatewayPolicy) ?: "off"
         AppLogger.i(TAG, "fetchAllPostsPaginated(@$cleanUser) start: targetLimit=$targetLimit expected=$expectedTotal hasSession=$hasRealSession gw=$gwDecision")
 
-        // Stage 0: Cloud API Gateway posts (ONLY when PRIORITY mode & POSTS feature enabled; avoids extra /reels credit burn unless /posts empty)
         if (!isPrivate && gw != null && gw.manager.shouldTryFirst(GatewayFeature.POSTS, hasRealSession, profileGatewayPolicy)) {
-            val postsRes = gw.fetchPosts(cleanUser)
+            val postsRes = gw.fetchPosts(cleanUser, maxPosts = targetLimit) { page ->
+                runBlocking { emitNew(page) }
+            }
             if (postsRes.status.hasUsableData) {
                 emitNew(postsRes.data)
             }
             if (allByCode.isEmpty() && postsRes.status != GatewayCallStatus.RATE_LIMITED && postsRes.status != GatewayCallStatus.AUTH_ERROR) {
-                val reelsRes = gw.fetchReels(cleanUser)
+                val reelsRes = gw.fetchReels(cleanUser, maxPosts = targetLimit) { page ->
+                    runBlocking { emitNew(page) }
+                }
                 if (reelsRes.status.hasUsableData) {
                     emitNew(reelsRes.data)
                 }
             }
-            if (allByCode.isNotEmpty() || postsRes.status == GatewayCallStatus.EMPTY) {
+            val gwSufficient = postsRes.status == GatewayCallStatus.EMPTY ||
+                (!postsRes.hasNextPage && postsRes.status == GatewayCallStatus.SUCCESS) ||
+                allByCode.size >= targetLimit ||
+                (expectedTotal > 0L && allByCode.size.toLong() >= expectedTotal)
+            if (allByCode.isNotEmpty() && gwSufficient) {
                 val complete = !postsRes.hasNextPage && !truncatedByLimit && (maxPosts == 0)
                 AppLogger.i(TAG, "fetchAllPostsPaginated(@$cleanUser) T0-CloudGateway OK (${allByCode.size} items, complete=$complete)")
                 return PostFetchResult.Success(allByCode.values.toList(), isCompleteFeed = complete)
+            } else if (postsRes.status == GatewayCallStatus.EMPTY && allByCode.isEmpty()) {
+                return PostFetchResult.Success(emptyList(), isCompleteFeed = true)
             }
         }
 
@@ -4210,7 +4219,7 @@ class InstagramEngine(
 
             var nextMaxId: String? = null
             var pageNum = 0
-            val maxPages = ((targetLimit + 32) / 33).coerceIn(1, 65)
+            val maxPages = ((targetLimit + 32) / 33).coerceIn(1, 160)
 
             while (pageNum < maxPages && allByCode.size < targetLimit) {
                 pageNum++
@@ -4364,16 +4373,26 @@ class InstagramEngine(
             }
         }
 
-        // Stage 4: Fallback to Cloud API Gateway when empty OR when SSR returned fewer/stale items than expectedTotal sessionless
         val needsGatewayPostsSupplement = allByCode.isEmpty() ||
-            (!hasRealSession && expectedTotal > 0L && allByCode.size.toLong() < expectedTotal)
+            (!hasRealSession && (allByCode.size < targetLimit) && (expectedTotal == 0L || allByCode.size.toLong() < expectedTotal))
         if (needsGatewayPostsSupplement && !isPrivate && gw != null &&
             !gw.manager.shouldTryFirst(GatewayFeature.POSTS, hasRealSession, profileGatewayPolicy) &&
             gw.manager.shouldTryAsFallback(GatewayFeature.POSTS, profileGatewayPolicy)
         ) {
-            val postsRes = gw.fetchPosts(cleanUser, bypassCache = expectedTotal > allByCode.size.toLong())
+            val postsRes = gw.fetchPosts(
+                username = cleanUser,
+                bypassCache = expectedTotal > allByCode.size.toLong(),
+                maxPosts = targetLimit
+            ) { page ->
+                runBlocking { emitNew(page) }
+            }
             if (postsRes.status.hasUsableData) {
                 emitNew(postsRes.data)
+            } else if (postsRes.status == GatewayCallStatus.EMPTY && allByCode.isEmpty()) {
+                val reelsRes = gw.fetchReels(cleanUser, bypassCache = true, maxPosts = targetLimit) { page ->
+                    runBlocking { emitNew(page) }
+                }
+                if (reelsRes.status.hasUsableData) emitNew(reelsRes.data)
             }
             if (allByCode.isNotEmpty() && postsRes.status.hasUsableData) {
                 AppLogger.i(TAG, "fetchAllPostsPaginated(@$cleanUser) Stage4-CloudGateway-Fallback OK (merged total=${allByCode.size} items)")
@@ -4696,6 +4715,7 @@ class InstagramEngine(
         if (cleanCode.isBlank()) {
             return CommentFetchResult(emptyList(), errorMessage = "Empty shortcode")
         }
+        val effectiveMax = if (maxComments <= 0) 20_000 else maxComments.coerceIn(1, 50_000)
         val mediaId = com.instalogger.app.engine.comments.CommentTreeEngine.shortcodeToMediaId(cleanCode)
         val hasSession = !cookieString.isNullOrBlank()
         val byId = LinkedHashMap<String, InstagramCommentItem>()
@@ -4707,7 +4727,7 @@ class InstagramEngine(
         suspend fun mergeBatch(items: List<InstagramCommentItem>) {
             val fresh = mutableListOf<InstagramCommentItem>()
             for (item in items) {
-                if (byId.size >= maxComments && !byId.containsKey(item.id)) {
+                if (byId.size >= effectiveMax && !byId.containsKey(item.id)) {
                     wasTruncated = true
                     break
                 }
@@ -4761,43 +4781,49 @@ class InstagramEngine(
         val effectiveApiCookie = if (hasSession) cookieString!! else guestCookies
 
         val gw = relayGatewayClient
-        AppLogger.i(TAG, "fetchPostComments($cleanCode, mediaId=$mediaId) start (hasSession=$hasSession, hasGuest=${!guestCookies.isNullOrBlank()}, hasLsd=${!guestLsd.isNullOrBlank()}, max=$maxComments)")
+        AppLogger.i(TAG, "fetchPostComments($cleanCode, mediaId=$mediaId) start (hasSession=$hasSession, hasGuest=${!guestCookies.isNullOrBlank()}, hasLsd=${!guestLsd.isNullOrBlank()}, max=$effectiveMax)")
 
-        // Tier 0: Cloud API Gateway comments (ONLY when effective mode is PRIORITY & COMMENTS feature enabled)
         if (gw != null && gw.manager.shouldTryFirst(GatewayFeature.COMMENTS, hasSession, profileGatewayPolicy)) {
-            val gwRes = gw.fetchComments(cleanCode)
+            val gwRes = gw.fetchComments(cleanCode, maxComments = effectiveMax) { batch ->
+                runBlocking { mergeBatch(batch) }
+            }
             if (gwRes.status.hasUsableData || gwRes.status == GatewayCallStatus.EMPTY) {
                 source = "cloud_gateway"
                 if (gwRes.data.isNotEmpty()) {
                     mergeBatch(gwRes.data)
                 }
-                if (!gwRes.hasNextPage) sawExplicitEnd = true
+                if (!gwRes.hasNextPage && gwRes.status != GatewayCallStatus.PARTIAL) sawExplicitEnd = true
                 diagnostics.add("T0_gateway:${gwRes.status.name}(${gwRes.data.size})")
-                val finalList = byId.values.toList()
-                val partial = gwRes.hasNextPage || wasTruncated || (reportedTotalCount > 0 && finalList.size < reportedTotalCount)
-                AppLogger.i(TAG, "fetchPostComments($cleanCode) CloudGateway OK (${finalList.size} comments, partial=$partial)")
-                return CommentFetchResult(
-                    comments = finalList,
-                    mediaId = mediaId,
-                    collectionStatus = if (partial) "partial" else "complete",
-                    source = source,
-                    rateLimited = false,
-                    errorMessage = null
-                )
+                val gwComplete = gwRes.status == GatewayCallStatus.EMPTY ||
+                    (gwRes.status == GatewayCallStatus.SUCCESS && !gwRes.hasNextPage) ||
+                    byId.size >= effectiveMax
+                if (gwComplete) {
+                    val finalList = byId.values.toList()
+                    val partial = gwRes.hasNextPage || wasTruncated || (reportedTotalCount > 0 && finalList.size < reportedTotalCount)
+                    AppLogger.i(TAG, "fetchPostComments($cleanCode) CloudGateway OK (${finalList.size} comments, partial=$partial)")
+                    return CommentFetchResult(
+                        comments = finalList,
+                        mediaId = mediaId,
+                        collectionStatus = if (partial) "partial" else "complete",
+                        source = source,
+                        rateLimited = false,
+                        errorMessage = null
+                    )
+                }
             } else {
                 diagnostics.add("T0_gateway:${gwRes.status.name}")
                 if (gwRes.status == GatewayCallStatus.RATE_LIMITED) sawRateLimit = true
             }
         }
 
-        // Tier 1: v1 REST Comments + Child Replies pagination (runs authenticated AND with guest cookies when sessionless)
-        if (!effectiveApiCookie.isNullOrBlank() && !mediaId.isNullOrBlank()) {
+        if (!effectiveApiCookie.isNullOrBlank() && !mediaId.isNullOrBlank() && byId.size < effectiveMax) {
             var nextMinId: String? = null
             var page = 0
-            val maxPages = if (hasSession) ((maxComments + 19) / 20).coerceIn(1, 35) else ((maxComments + 19) / 20).coerceIn(1, 8)
+            val maxPages = ((effectiveMax + 14) / 15).coerceIn(1, if (hasSession) 400 else 120)
             val parentsNeedingReplies = mutableListOf<InstagramCommentItem>()
+            val seenRestCursors = HashSet<String>()
 
-            while (page < maxPages && byId.size < maxComments) {
+            while (page < maxPages && byId.size < effectiveMax) {
                 page++
                 val cursorParam = if (!nextMinId.isNullOrBlank()) {
                     "&min_id=${URLEncoder.encode(nextMinId, "UTF-8")}"
@@ -4859,8 +4885,8 @@ class InstagramEngine(
                             ?: false
                         val cursor = root.get("next_min_id")?.takeIf { !it.isJsonNull }?.asString
                             ?: root.get("next_max_id")?.takeIf { !it.isJsonNull }?.asString
-                        if (!hasMore || cursor.isNullOrBlank()) {
-                            sawExplicitEnd = true
+                        if (!hasMore || cursor.isNullOrBlank() || !seenRestCursors.add(cursor)) {
+                            sawExplicitEnd = !hasMore || cursor.isNullOrBlank()
                             shouldStop = true
                         } else {
                             nextMinId = cursor
@@ -4877,15 +4903,15 @@ class InstagramEngine(
                 }
             }
 
-            // Fetch full threaded replies for parent comments that have unexpanded child comments
             for (parent in parentsNeedingReplies) {
-                if (byId.size >= maxComments || sawRateLimit) {
+                if (byId.size >= effectiveMax || sawRateLimit) {
                     wasTruncated = true
                     break
                 }
                 var childCursor: String? = null
+                val seenChildCursors = HashSet<String>()
                 var childPage = 0
-                while (childPage < 10 && byId.size < maxComments) {
+                while (childPage < 50 && byId.size < effectiveMax) {
                     childPage++
                     val cursorQ = if (!childCursor.isNullOrBlank()) {
                         "?max_id=${URLEncoder.encode(childCursor, "UTF-8")}"
@@ -4931,7 +4957,7 @@ class InstagramEngine(
                                 ?: false
                             val nextChild = root.get("next_max_child_cursor")?.takeIf { !it.isJsonNull }?.asString
                                 ?: root.get("next_min_child_cursor")?.takeIf { !it.isJsonNull }?.asString
-                            if (!hasMoreChild || nextChild.isNullOrBlank()) {
+                            if (!hasMoreChild || nextChild.isNullOrBlank() || !seenChildCursors.add(nextChild)) {
                                 stopChildren = true
                             } else {
                                 childCursor = nextChild
@@ -4949,115 +4975,152 @@ class InstagramEngine(
 
         suspend fun runPolarisGraphqlPost(activeLsd: String, extraDocIds: List<String>, label: String) {
             val shortcodeVars = """{"shortcode":"$cleanCode","fetch_tagged_user_count":null,"hoisted_comment_id":null,"hoisted_reply_id":null}"""
+            val pageSize = minOf(50, effectiveMax)
             val docQueries = buildList {
+                if (!mediaId.isNullOrBlank()) {
+                    for (dynDoc in extraDocIds.distinct()) {
+                        add(Triple(dynDoc, "PolarisPostCommentsQuery", """{"media_id":"$mediaId","first":$pageSize,"sort_order":"popular"}"""))
+                    }
+                    add(Triple("7666785636679494", "PolarisPostCommentsQuery", """{"media_id":"$mediaId","first":$pageSize,"sort_order":"popular"}"""))
+                    add(Triple("7845112025596672", "PolarisPostCommentsQuery", """{"media_id":"$mediaId","first":$pageSize}"""))
+                }
                 for (dynDoc in extraDocIds.distinct()) {
                     add(Triple(dynDoc, "PolarisPostActionLoadPostQueryQuery", shortcodeVars))
-                    if (!mediaId.isNullOrBlank()) {
-                        add(Triple(dynDoc, "PolarisPostCommentsQuery", """{"media_id":"$mediaId","first":${minOf(50, maxComments)},"sort_order":"popular"}"""))
-                    }
                 }
                 add(Triple("8845758582119845", "PolarisPostActionLoadPostQueryQuery", shortcodeVars))
                 add(Triple("9496392173716084", "PolarisPostRootQuery", shortcodeVars))
                 add(Triple("24852649951017035", "PolarisPostActionLoadPostQueryQuery", shortcodeVars))
-                if (!mediaId.isNullOrBlank()) {
-                    add(Triple("7666785636679494", "PolarisPostCommentsQuery", """{"media_id":"$mediaId","first":${minOf(50, maxComments)},"sort_order":"popular"}"""))
-                    add(Triple("7845112025596672", "PolarisPostCommentsQuery", """{"media_id":"$mediaId","first":${minOf(50, maxComments)}}"""))
-                }
             }.distinctBy { "${it.first}:${it.third}" }
 
-            for ((docId, friendlyName, varsJson) in docQueries) {
-                if (byId.isNotEmpty()) break
-                try {
-                    val formBody = FormBody.Builder()
-                        .add("av", "0")
-                        .add("__d", "www")
-                        .add("__user", "0")
-                        .add("__a", "1")
-                        .add("lsd", activeLsd)
-                        .add("fb_api_caller_class", "RelayModern")
-                        .add("fb_api_req_friendly_name", friendlyName)
-                        .add("doc_id", docId)
-                        .add("variables", varsJson)
-                        .add("server_timestamps", "true")
-                        .build()
-                    val reqBuilder = Request.Builder()
-                        .url("https://www.instagram.com/graphql/query")
-                        .post(formBody)
-                        .header("X-FB-LSD", activeLsd)
-                        .header("X-FB-Friendly-Name", friendlyName)
-                        .header("X-BLOKS-VERSION-ID", "5f56efad68e1edec7801f630b5c122704ec5378adbee6609a448f105f34a9c73")
-                        .header("Sec-Ch-Ua", "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"")
-                        .header("Sec-Ch-Ua-Mobile", "?0")
-                        .header("Sec-Ch-Ua-Platform", "\"Windows\"")
-                    if (!effectiveApiCookie.isNullOrBlank()) {
-                        applyAuthenticatedApiHeaders(reqBuilder, effectiveApiCookie, "https://www.instagram.com/p/$cleanCode/")
+            val maxGqlPostPages = ((effectiveMax + 11) / 12).coerceIn(1, 200)
+
+            for ((docId, friendlyName, baseVarsJson) in docQueries) {
+                if (sawExplicitEnd || byId.size >= effectiveMax || sawRateLimit) break
+                var afterCursor: String? = null
+                val seenPostCursors = HashSet<String>()
+                var docPages = 0
+                var docTotalParsed = 0
+
+                while (docPages < maxGqlPostPages && byId.size < effectiveMax && !sawRateLimit) {
+                    docPages++
+                    val varsJson = if (afterCursor.isNullOrBlank()) {
+                        baseVarsJson
                     } else {
-                        reqBuilder
-                            .header("User-Agent", DESKTOP_CHROME_UA)
-                            .header("X-IG-App-ID", APP_ID)
-                            .header("X-ASBD-ID", ASBD_ID)
-                            .header("Origin", "https://www.instagram.com")
-                            .header("Referer", "https://www.instagram.com/p/$cleanCode/")
-                            .header("Accept", "*/*")
-                            .header("Sec-Fetch-Dest", "empty")
-                            .header("Sec-Fetch-Mode", "cors")
-                            .header("Sec-Fetch-Site", "same-origin")
+                        runCatching {
+                            val obj = com.google.gson.JsonParser.parseString(baseVarsJson).asJsonObject
+                            obj.addProperty("after", afterCursor)
+                            obj.toString()
+                        }.getOrDefault(baseVarsJson)
                     }
-                    clientWithRedirects.newCall(reqBuilder.build()).execute().use { resp ->
-                        if (resp.code == 429) {
-                            sawRateLimit = true
-                            diagnostics.add("$label($docId):429")
-                            AppLogger.w(TAG, "fetchPostComments($cleanCode) $label($docId) HTTP 429")
-                            return@use
-                        }
-                        val body = resp.body?.string()?.trimStart().orEmpty()
-                        val cleanedBody = body.removePrefix("for (;;);").trimStart()
-                        if (resp.isSuccessful && cleanedBody.startsWith("{")) {
-                            val parsed = parseCommentsFromGenericJson(cleanedBody)
-                            if (parsed.isNotEmpty()) {
-                                source = "graphql_post"
-                                runBlocking { mergeBatch(parsed) }
-                                diagnostics.add("$label($docId):ok(${parsed.size})")
-                                AppLogger.i(TAG, "fetchPostComments($cleanCode) $label($docId) OK: ${parsed.size} comments")
-                            } else {
-                                diagnostics.add("$label($docId):200_empty")
-                            }
+                    try {
+                        val formBody = FormBody.Builder()
+                            .add("av", "0")
+                            .add("__d", "www")
+                            .add("__user", "0")
+                            .add("__a", "1")
+                            .add("lsd", activeLsd)
+                            .add("fb_api_caller_class", "RelayModern")
+                            .add("fb_api_req_friendly_name", friendlyName)
+                            .add("doc_id", docId)
+                            .add("variables", varsJson)
+                            .add("server_timestamps", "true")
+                            .build()
+                        val reqBuilder = Request.Builder()
+                            .url("https://www.instagram.com/graphql/query")
+                            .post(formBody)
+                            .header("X-FB-LSD", activeLsd)
+                            .header("X-FB-Friendly-Name", friendlyName)
+                            .header("X-BLOKS-VERSION-ID", "5f56efad68e1edec7801f630b5c122704ec5378adbee6609a448f105f34a9c73")
+                            .header("Sec-Ch-Ua", "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"")
+                            .header("Sec-Ch-Ua-Mobile", "?0")
+                            .header("Sec-Ch-Ua-Platform", "\"Windows\"")
+                        if (!effectiveApiCookie.isNullOrBlank()) {
+                            applyAuthenticatedApiHeaders(reqBuilder, effectiveApiCookie, "https://www.instagram.com/p/$cleanCode/")
                         } else {
-                            diagnostics.add("$label($docId):http_${resp.code}")
+                            reqBuilder
+                                .header("User-Agent", DESKTOP_CHROME_UA)
+                                .header("X-IG-App-ID", APP_ID)
+                                .header("X-ASBD-ID", ASBD_ID)
+                                .header("Origin", "https://www.instagram.com")
+                                .header("Referer", "https://www.instagram.com/p/$cleanCode/")
+                                .header("Accept", "*/*")
+                                .header("Sec-Fetch-Dest", "empty")
+                                .header("Sec-Fetch-Mode", "cors")
+                                .header("Sec-Fetch-Site", "same-origin")
                         }
+                        var stopDocLoop = true
+                        clientWithRedirects.newCall(reqBuilder.build()).execute().use { resp ->
+                            if (resp.code == 429) {
+                                sawRateLimit = true
+                                diagnostics.add("$label($docId):429")
+                                AppLogger.w(TAG, "fetchPostComments($cleanCode) $label($docId) HTTP 429")
+                                return@use
+                            }
+                            val body = resp.body?.string()?.trimStart().orEmpty()
+                            val cleanedBody = body.removePrefix("for (;;);").trimStart()
+                            if (resp.isSuccessful && cleanedBody.startsWith("{")) {
+                                val beforeSize = byId.size
+                                val parsed = parseCommentsFromGenericJson(cleanedBody)
+                                val (hasNext, endCursor) = InstagramContentParsers.extractCommentsPageInfo(cleanedBody)
+                                if (parsed.isNotEmpty()) {
+                                    source = "graphql_post"
+                                    runBlocking { mergeBatch(parsed) }
+                                    docTotalParsed += parsed.size
+                                    val addedCount = byId.size - beforeSize
+                                    if (hasNext && !endCursor.isNullOrBlank() && addedCount > 0 && seenPostCursors.add(endCursor)) {
+                                        afterCursor = endCursor
+                                        stopDocLoop = false
+                                    } else if (!hasNext && friendlyName == "PolarisPostCommentsQuery") {
+                                        sawExplicitEnd = true
+                                    }
+                                } else if (docPages == 1) {
+                                    diagnostics.add("$label($docId):200_empty")
+                                }
+                            } else if (docPages == 1) {
+                                diagnostics.add("$label($docId):http_${resp.code}")
+                            }
+                        }
+                        if (stopDocLoop) break
+                        if (pageDelayMs > 0L) kotlinx.coroutines.delay(pageDelayMs)
+                    } catch (e: Exception) {
+                        if (docPages == 1) diagnostics.add("$label($docId):err_${e.javaClass.simpleName}")
+                        AppLogger.d(TAG, "fetchPostComments($cleanCode) $label($docId) error: ${e.message}")
+                        break
                     }
-                } catch (e: Exception) {
-                    diagnostics.add("$label($docId):err_${e.javaClass.simpleName}")
-                    AppLogger.d(TAG, "fetchPostComments($cleanCode) $label($docId) error: ${e.message}")
+                }
+                if (docTotalParsed > 0) {
+                    diagnostics.add("$label($docId):ok($docTotalParsed,p=$docPages)")
+                    AppLogger.i(TAG, "fetchPostComments($cleanCode) $label($docId) OK: $docTotalParsed comments across $docPages page(s)")
                 }
             }
         }
 
-        // Tier 2A: Sessionless / Public Polaris GraphQL POST (/graphql/query with RelayModern + X-FB-LSD + doc_id)
-        if (byId.isEmpty() && !guestLsd.isNullOrBlank()) {
+        if ((byId.isEmpty() || (!sawExplicitEnd && byId.size < effectiveMax)) && !guestLsd.isNullOrBlank() && !sawRateLimit) {
             runPolarisGraphqlPost(guestLsd, guestDocIds, "T2A_gql_post")
         } else if (byId.isEmpty() && !hasSession) {
             diagnostics.add("T2A_gql_post:skipped_no_lsd")
         }
 
-        // Tier 2B: Paginated Public GraphQL GET (query_hash + child replies query_hash)
-        if (byId.isEmpty()) {
+        if ((byId.isEmpty() || (!sawExplicitEnd && byId.size < effectiveMax && source !in setOf("rest_v1", "guest_rest_v1", "cloud_gateway"))) && !sawRateLimit) {
             val gqlHashes = listOf(
                 "bc3296d1ce80a24b1b6e40b1e72903f5",
                 "9f8827793ef34641b2fb195d4d41151c",
                 "2b0673e0dc4580674a88d426fe00ea90"
             )
+            val maxGqlGetPages = ((effectiveMax + 23) / 24).coerceIn(1, 200)
             var t2bLastCode = 0
             for (qHash in gqlHashes) {
-                if (byId.isNotEmpty()) break
+                if (sawExplicitEnd || byId.size >= effectiveMax || sawRateLimit) break
                 var afterCursor: String? = null
+                val seenGetCursors = HashSet<String>()
                 val gqlParentsNeedingReplies = mutableListOf<String>()
                 var gqlPage = 0
-                while (gqlPage < 8 && byId.size < maxComments) {
+                var hashGotComments = false
+                while (gqlPage < maxGqlGetPages && byId.size < effectiveMax) {
                     gqlPage++
                     val varsObj = JsonObject().apply {
                         addProperty("shortcode", cleanCode)
-                        addProperty("first", minOf(50, maxComments))
+                        addProperty("first", minOf(50, effectiveMax))
                         if (!afterCursor.isNullOrBlank()) addProperty("after", afterCursor)
                     }
                     val gqlUrl = "https://www.instagram.com/graphql/query/?query_hash=$qHash&variables=${URLEncoder.encode(varsObj.toString(), "UTF-8")}"
@@ -5121,13 +5184,14 @@ class InstagramEngine(
                             }
                             if (pageBatch.isNotEmpty()) {
                                 source = "graphql_get"
+                                hashGotComments = true
                                 runBlocking { mergeBatch(pageBatch) }
                             }
                             val pageInfo = conn.getAsJsonObject("page_info")
                             val hasNext = pageInfo?.get("has_next_page")?.takeIf { !it.isJsonNull }?.asBoolean ?: false
                             val endCursor = pageInfo?.get("end_cursor")?.takeIf { !it.isJsonNull }?.asString
-                            if (!hasNext || endCursor.isNullOrBlank()) {
-                                sawExplicitEnd = true
+                            if (!hasNext || endCursor.isNullOrBlank() || !seenGetCursors.add(endCursor)) {
+                                if (!hasNext || endCursor.isNullOrBlank()) sawExplicitEnd = true
                                 stopGql = true
                             } else {
                                 afterCursor = endCursor
@@ -5141,40 +5205,65 @@ class InstagramEngine(
                     }
                 }
 
-                // Fetch missing threaded child replies via GraphQL child query_hash
-                for (parentCid in gqlParentsNeedingReplies.take(15)) {
-                    if (byId.size >= maxComments || sawRateLimit) break
-                    try {
-                        val cVars = """{"comment_id":"$parentCid","first":24}"""
-                        val cUrl = "https://www.instagram.com/graphql/query/?query_hash=51fdd02b67508306ad4484ff574a0b62&variables=${URLEncoder.encode(cVars, "UTF-8")}"
-                        val reqBuilder = Request.Builder().url(cUrl)
-                        if (!effectiveApiCookie.isNullOrBlank()) {
-                            applyAuthenticatedApiHeaders(reqBuilder, effectiveApiCookie, "https://www.instagram.com/p/$cleanCode/")
-                        } else {
-                            reqBuilder.header("User-Agent", DESKTOP_CHROME_UA).header("X-IG-App-ID", APP_ID)
-                        }
-                        clientWithRedirects.newCall(reqBuilder.build()).execute().use { resp ->
-                            if (resp.isSuccessful) {
-                                val body = resp.body?.string()?.trimStart().orEmpty()
-                                if (body.startsWith("{")) {
-                                    val cEdges = gson.fromJson(body, JsonObject::class.java)
-                                        ?.getAsJsonObject("data")
-                                        ?.getAsJsonObject("comment")
-                                        ?.getAsJsonObject("edge_threaded_comments")
-                                        ?.getAsJsonArray("edges")
-                                    val replies = mutableListOf<InstagramCommentItem>()
-                                    cEdges?.forEach { ce ->
-                                        ce.asJsonObject?.getAsJsonObject("node")?.let {
-                                            parseCommentNode(it, fallbackParentId = parentCid)?.let(replies::add)
+                for (parentCid in gqlParentsNeedingReplies.distinct()) {
+                    if (byId.size >= effectiveMax || sawRateLimit) break
+                    var childAfter: String? = null
+                    val seenChildAfter = HashSet<String>()
+                    var childPage = 0
+                    while (childPage < 30 && byId.size < effectiveMax && !sawRateLimit) {
+                        childPage++
+                        try {
+                            val cVarsObj = JsonObject().apply {
+                                addProperty("comment_id", parentCid)
+                                addProperty("first", 24)
+                                if (!childAfter.isNullOrBlank()) addProperty("after", childAfter)
+                            }
+                            val cUrl = "https://www.instagram.com/graphql/query/?query_hash=51fdd02b67508306ad4484ff574a0b62&variables=${URLEncoder.encode(cVarsObj.toString(), "UTF-8")}"
+                            val reqBuilder = Request.Builder().url(cUrl)
+                            if (!effectiveApiCookie.isNullOrBlank()) {
+                                applyAuthenticatedApiHeaders(reqBuilder, effectiveApiCookie, "https://www.instagram.com/p/$cleanCode/")
+                            } else {
+                                reqBuilder.header("User-Agent", DESKTOP_CHROME_UA).header("X-IG-App-ID", APP_ID)
+                            }
+                            var stopChild = true
+                            clientWithRedirects.newCall(reqBuilder.build()).execute().use { resp ->
+                                if (resp.code == 429) {
+                                    sawRateLimit = true
+                                    return@use
+                                }
+                                if (resp.isSuccessful) {
+                                    val body = resp.body?.string()?.trimStart().orEmpty()
+                                    if (body.startsWith("{")) {
+                                        val childConn = gson.fromJson(body, JsonObject::class.java)
+                                            ?.getAsJsonObject("data")
+                                            ?.getAsJsonObject("comment")
+                                            ?.getAsJsonObject("edge_threaded_comments")
+                                        val cEdges = childConn?.getAsJsonArray("edges")
+                                        val replies = mutableListOf<InstagramCommentItem>()
+                                        cEdges?.forEach { ce ->
+                                            ce.asJsonObject?.getAsJsonObject("node")?.let {
+                                                parseCommentNode(it, fallbackParentId = parentCid)?.let(replies::add)
+                                            }
+                                        }
+                                        if (replies.isNotEmpty()) runBlocking { mergeBatch(replies) }
+                                        val cPageInfo = childConn?.getAsJsonObject("page_info")
+                                        val cHasNext = cPageInfo?.get("has_next_page")?.takeIf { !it.isJsonNull }?.asBoolean ?: false
+                                        val cCursor = cPageInfo?.get("end_cursor")?.takeIf { !it.isJsonNull }?.asString
+                                        if (cHasNext && !cCursor.isNullOrBlank() && seenChildAfter.add(cCursor)) {
+                                            childAfter = cCursor
+                                            stopChild = false
                                         }
                                     }
-                                    if (replies.isNotEmpty()) runBlocking { mergeBatch(replies) }
                                 }
                             }
+                            if (stopChild) break
+                            if (pageDelayMs > 0L) kotlinx.coroutines.delay(pageDelayMs)
+                        } catch (_: Exception) {
+                            break
                         }
-                    } catch (_: Exception) {
                     }
                 }
+                if (hashGotComments && sawExplicitEnd) break
             }
             diagnostics.add("T2B_gql_get:${if (byId.isNotEmpty()) "ok(${byId.size})" else "http_$t2bLastCode"}")
         }
@@ -5291,16 +5380,17 @@ class InstagramEngine(
             }
         }
 
-        // Tier 4: Headless Chromium WebView Comment & Reply Interceptor (Desktop 1366px UA when sessionless)
         val needWebViewFallback = byId.isEmpty() ||
-            (reportedTotalCount > 0 && byId.size < minOf(reportedTotalCount, maxComments) && source != "rest_v1" && source != "graphql_get")
+            (!sawExplicitEnd && byId.size < effectiveMax &&
+                (reportedTotalCount == 0 || byId.size < minOf(reportedTotalCount, effectiveMax)) &&
+                source !in setOf("rest_v1", "guest_rest_v1", "graphql_get", "cloud_gateway"))
         if (needWebViewFallback && headlessScraper != null) {
             try {
                 AppLogger.i(TAG, "fetchPostComments($cleanCode) launching Tier4-WebView fallback (hasSession=$hasSession, current=${byId.size})")
                 val wvComments = headlessScraper.scrapePostComments(
                     shortcode = cleanCode,
                     cookieString = cookieString,
-                    maxComments = maxComments
+                    maxComments = effectiveMax
                 ) { batch ->
                     runBlocking { mergeBatch(batch) }
                 }
@@ -5321,16 +5411,19 @@ class InstagramEngine(
             diagnostics.add("T4_webview:unavailable")
         }
 
-        // Tier 5: Cloud API Gateway fallback when direct tiers yielded 0 comments
-        if (byId.isEmpty() && gw != null &&
+        val needsGatewayCommentsFallback = byId.isEmpty() ||
+            (!sawExplicitEnd && byId.size < minOf(effectiveMax, 25) && !source.contains("cloud_gateway"))
+        if (needsGatewayCommentsFallback && gw != null &&
             !gw.manager.shouldTryFirst(GatewayFeature.COMMENTS, hasSession, profileGatewayPolicy) &&
             gw.manager.shouldTryAsFallback(GatewayFeature.COMMENTS, profileGatewayPolicy)
         ) {
-            val gwRes = gw.fetchComments(cleanCode)
+            val gwRes = gw.fetchComments(cleanCode, maxComments = effectiveMax) { batch ->
+                runBlocking { mergeBatch(batch) }
+            }
             if (gwRes.status.hasUsableData || gwRes.status == GatewayCallStatus.EMPTY) {
-                source = "cloud_gateway"
+                source = if (source == "none") "cloud_gateway" else "$source+cloud_gateway"
                 if (gwRes.data.isNotEmpty()) mergeBatch(gwRes.data)
-                if (!gwRes.hasNextPage) sawExplicitEnd = true
+                if (!gwRes.hasNextPage && gwRes.status != GatewayCallStatus.PARTIAL) sawExplicitEnd = true
                 diagnostics.add("T5_gateway:${gwRes.status.name}(${gwRes.data.size})")
             } else {
                 diagnostics.add("T5_gateway:${gwRes.status.name}")

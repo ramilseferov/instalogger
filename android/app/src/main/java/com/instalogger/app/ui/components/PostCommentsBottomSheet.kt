@@ -158,7 +158,7 @@ fun PostCommentsBottomSheet(
             val res = app.applicationScope.async {
                 app.profileInspector.syncPostComments(
                     post = post,
-                    maxComments = if (maxLimit <= 0) 10_000 else maxLimit,
+                    maxComments = if (maxLimit <= 0) 20_000 else maxLimit,
                     isRepostContext = isRepostContext
                 )
             }.await()

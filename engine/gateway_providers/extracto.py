@@ -64,7 +64,8 @@ class ExtractoAdapter(BaseProviderAdapter):
         tool: str,
         payload: Dict[str, Any],
         global_base_url: str = "",
-        max_wait_sec: float = 60.0,
+        max_wait_sec: float = 90.0,
+        max_items: int = 100,
     ) -> AdapterResponse:
         started = time.monotonic()
         wrapped_body = {"input": payload}
@@ -119,7 +120,7 @@ class ExtractoAdapter(BaseProviderAdapter):
         deadline = started + max_wait_sec
         final_status = str(run_obj.get("status") or "queued").lower()
         run_error_detail = ""
-        terminal_success = ("ok", "partial", "completed", "succeeded", "done")
+        terminal_success = ("ok", "partial", "completed", "succeeded", "done", "ready", "finished")
         terminal_failure = ("failed", "error", "cancelled", "canceled")
         terminal_all = terminal_success + terminal_failure
         while final_status not in terminal_all:
@@ -171,49 +172,86 @@ class ExtractoAdapter(BaseProviderAdapter):
                 remote_remaining=credits_rem,
             )
 
-        res_code, res_json, res_headers, res_raw, _, res_err = self._request(
-            slot,
-            "GET",
-            f"/parser-runs/{run_id}/results",
-            params={"limit": "100"},
-            global_base_url=global_base_url,
-            timeout_sec=30,
-        )
+        accumulated: List[Any] = []
+        seen_cursors = set()
+        cursor: Optional[str] = None
+        last_code = 200
+        partial_results = final_status == "partial"
+        max_result_pages = 250 if max_items <= 0 else max(1, min((max_items + 99) // 100 + 2, 250))
+
+        for _ in range(max_result_pages):
+            res_params: Dict[str, Any] = {"limit": "100"}
+            if cursor:
+                res_params["cursor"] = cursor
+            res_code, res_json, res_headers, res_raw, _, res_err = self._request(
+                slot,
+                "GET",
+                f"/parser-runs/{run_id}/results",
+                params=res_params,
+                global_base_url=global_base_url,
+                timeout_sec=35,
+            )
+            if res_err or not (200 <= res_code <= 299):
+                if accumulated:
+                    partial_results = True
+                    break
+                total_ms = max(1, int((time.monotonic() - started) * 1000))
+                st, msg = classify_http_failure(res_code, res_json, res_err, raw_body=res_raw)
+                return AdapterResponse(
+                    status=st,
+                    http_code=res_code,
+                    latency_ms=total_ms,
+                    error=msg,
+                    retry_after_sec=parse_retry_after_sec(res_headers) if st == "RATE_LIMITED" else 0,
+                )
+
+            last_code = res_code
+            next_cursor: Optional[str] = None
+            if isinstance(res_json, list):
+                page_items = res_json
+            elif isinstance(res_json, dict):
+                page_items = res_json.get("results") or res_json.get("items") or res_json.get("data") or []
+                if not isinstance(page_items, list):
+                    page_items = []
+                r_meta = res_json.get("meta") if isinstance(res_json.get("meta"), dict) else {}
+                r_pag = res_json.get("pagination") if isinstance(res_json.get("pagination"), dict) else {}
+                cu = _opt_int(r_meta.get("credits_used"))
+                cr = _opt_int(r_meta.get("credits_remaining"))
+                if cu is not None:
+                    credits_used = max(credits_used, cu)
+                if cr is not None:
+                    credits_rem = cr
+                raw_next = (
+                    res_json.get("next_cursor")
+                    or res_json.get("nextCursor")
+                    or r_pag.get("next_cursor")
+                    or r_pag.get("nextCursor")
+                    or r_meta.get("next_cursor")
+                    or r_meta.get("nextCursor")
+                )
+                next_cursor = str(raw_next).strip() if raw_next else None
+            else:
+                page_items = []
+
+            for item in page_items:
+                accumulated.append(item)
+                if max_items > 0 and len(accumulated) >= max_items:
+                    break
+
+            if max_items > 0 and len(accumulated) >= max_items:
+                break
+            if not page_items or not next_cursor or next_cursor in seen_cursors:
+                break
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+
         total_ms = max(1, int((time.monotonic() - started) * 1000))
-        if res_err or not (200 <= res_code <= 299):
-            st, msg = classify_http_failure(res_code, res_json, res_err, raw_body=res_raw)
-            return AdapterResponse(
-                status=st,
-                http_code=res_code,
-                latency_ms=total_ms,
-                error=msg,
-                retry_after_sec=parse_retry_after_sec(res_headers) if st == "RATE_LIMITED" else 0,
-            )
-
-        items = (
-            res_json
-            if isinstance(res_json, list)
-            else (
-                res_json.get("results") or res_json.get("items") or res_json.get("data") or []
-                if isinstance(res_json, dict)
-                else []
-            )
-        )
-        if isinstance(res_json, dict):
-            r_meta = res_json.get("meta") if isinstance(res_json.get("meta"), dict) else {}
-            cu = _opt_int(r_meta.get("credits_used"))
-            cr = _opt_int(r_meta.get("credits_remaining"))
-            if cu is not None:
-                credits_used = cu
-            if cr is not None:
-                credits_rem = cr
-
         return AdapterResponse(
-            status="SUCCESS",
-            data=items if isinstance(items, list) else [],
-            http_code=res_code,
+            status="PARTIAL" if (partial_results and accumulated) else "SUCCESS",
+            data=accumulated,
+            http_code=last_code,
             latency_ms=total_ms,
-            credits_used=credits_used if credits_used > 0 else (1 if items else 0),
+            credits_used=credits_used if credits_used > 0 else (1 if accumulated else 0),
             remote_remaining=credits_rem,
         )
 
@@ -344,12 +382,13 @@ class ExtractoAdapter(BaseProviderAdapter):
         slot: Dict[str, Any],
         username: str,
         cursor: Optional[str] = None,
-        limit: int = 24,
+        limit: int = 0,
         global_base_url: str = "",
         newer_than: Optional[str] = None,
     ) -> AdapterResponse:
         clean = username.strip().lstrip("@").lower()
-        safe_limit = max(1, min(int(limit or 24), 36))
+        safe_limit = 500 if (not limit or int(limit) <= 0) else max(1, min(int(limit), 2000))
+        wait_sec = 240.0 if safe_limit >= 200 else (150.0 if safe_limit >= 50 else 90.0)
         res = self._run_parser(
             slot,
             "instagram-posts",
@@ -360,9 +399,12 @@ class ExtractoAdapter(BaseProviderAdapter):
                 "addParentData": False,
             },
             global_base_url=global_base_url,
+            max_wait_sec=wait_sec,
+            max_items=safe_limit,
         )
-        if res.status != "SUCCESS":
+        if res.status not in ("SUCCESS", "PARTIAL"):
             return res
+        was_partial = res.status == "PARTIAL"
         edges: List[Dict[str, Any]] = []
         seen = set()
         for obj in (res.data if isinstance(res.data, list) else []):
@@ -391,7 +433,7 @@ class ExtractoAdapter(BaseProviderAdapter):
                 }
             })
         res.data = edges
-        res.status = "EMPTY" if not edges else "SUCCESS"
+        res.status = "EMPTY" if not edges else ("PARTIAL" if was_partial else "SUCCESS")
         return res
 
     def fetch_comments(
@@ -399,37 +441,42 @@ class ExtractoAdapter(BaseProviderAdapter):
         slot: Dict[str, Any],
         shortcode: str,
         cursor: Optional[str] = None,
-        limit: int = 100,
+        limit: int = 0,
         global_base_url: str = "",
     ) -> AdapterResponse:
         clean = shortcode.strip().split("/")[0].split("?")[0]
-        safe_limit = max(1, min(int(limit or 100), 100))
+        req_max = 0 if (not limit or int(limit) <= 0 or int(limit) >= 10_000) else max(1, min(int(limit), 10_000))
+        wait_sec = 240.0 if (req_max == 0 or req_max >= 500) else (150.0 if req_max >= 150 else 90.0)
+        max_items = 25_000 if req_max == 0 else req_max
         res = self._run_parser(
             slot,
             "instagram-comments-scraper",
-            {"shortcodes": [clean], "maxCommentsPerPost": safe_limit},
+            {"shortcodes": [clean], "maxCommentsPerPost": req_max},
             global_base_url=global_base_url,
+            max_wait_sec=wait_sec,
+            max_items=max_items,
         )
-        if res.status != "SUCCESS":
+        if res.status not in ("SUCCESS", "PARTIAL"):
             return res
+        was_partial = res.status == "PARTIAL"
 
         items: List[Dict[str, Any]] = []
         seen = set()
-        for c in (res.data if isinstance(res.data, list) else []):
-            if not isinstance(c, dict):
-                continue
+
+        def _append_comment(c: Dict[str, Any], fallback_parent: Optional[str]) -> None:
             cid = str(c.get("id") or c.get("commentId") or c.get("pk") or "").strip()
             if not cid or cid in seen:
-                continue
+                return
             seen.add(cid)
             gif_url = sanitize_media_url(c.get("gifUrl") or c.get("gif_url") or "")
             gif_id = str(c.get("gifId") or c.get("gif_id") or "").strip()
             media_key = None
             if gif_url:
                 media_key = f"gif_{gif_id}" if gif_id else f"gif_{hashlib.sha256(gif_url.encode('utf-8')).hexdigest()[:16]}"
+            parent_id = str(c.get("parentCommentId") or c.get("parent_comment_id") or "").strip() or fallback_parent
             items.append({
                 "comment_id": cid,
-                "parent_comment_id": None,
+                "parent_comment_id": parent_id,
                 "author_username": str(c.get("ownerUsername") or c.get("username") or "instagram_user"),
                 "author_id": str(c.get("ownerId") or c.get("userId") or ""),
                 "author_full_name": str(c.get("ownerFullName") or c.get("fullName") or ""),
@@ -446,8 +493,16 @@ class ExtractoAdapter(BaseProviderAdapter):
                 "media_height": int(c.get("gifHeight") or 0),
                 "media_title": str(c.get("gifTitle") or "") or None,
             })
+            for rep in (c.get("replies") or []):
+                if isinstance(rep, dict):
+                    _append_comment(rep, cid)
+
+        for c in (res.data if isinstance(res.data, list) else []):
+            if isinstance(c, dict):
+                _append_comment(c, None)
+
         res.data = items
-        res.status = "EMPTY" if not items else "SUCCESS"
+        res.status = "EMPTY" if not items else ("PARTIAL" if was_partial else "SUCCESS")
         return res
 
 

@@ -567,6 +567,53 @@ class RelayGatewayClientTest {
         assertTrue(fallbackSnippet.contains("Bad Gateway"))
         assertFalse(fallbackSnippet.contains("secret123456"))
     }
+
+    @Test
+    fun parseEnvelopes_andPolarisPageInfo_extractPaginationCursors() {
+        val commentsRoot = JsonParser.parseString(
+            """
+            {
+              "result": {
+                "items": [{"id": "c1", "text": "hello", "user": {"username": "alice"}}],
+                "pageInfo": {"hasNextPage": true, "endCursor": "cur_next_12"}
+              }
+            }
+            """.trimIndent()
+        ).asJsonObject
+        val commentsRes = RelayGatewayClient.parseCommentsEnvelope(commentsRoot)
+        assertEquals(GatewayCallStatus.PARTIAL, commentsRes.status)
+        assertTrue(commentsRes.hasNextPage)
+        assertEquals("cur_next_12", commentsRes.nextCursor)
+
+        val postsRoot = JsonParser.parseString(
+            """
+            {
+              "result": {
+                "items": [{"id": "p1", "shortcode": "ABC123", "type": "image", "url": "https://cdn.example.net/1.jpg"}],
+                "pageInfo": {"hasNextPage": true, "endCursor": "post_cur_2"}
+              }
+            }
+            """.trimIndent()
+        ).asJsonObject
+        val postsRes = RelayGatewayClient.parsePostsEnvelope(postsRoot)
+        assertEquals(GatewayCallStatus.PARTIAL, postsRes.status)
+        assertTrue(postsRes.hasNextPage)
+        assertEquals("post_cur_2", postsRes.nextCursor)
+
+        val polarisBody = """
+            {
+              "data": {
+                "xdt_api__v1__media__media_id__comments__connection": {
+                  "edges": [],
+                  "page_info": {"has_next_page": true, "end_cursor": "polaris_cur_2"}
+                }
+              }
+            }
+        """.trimIndent()
+        val (hasNext, endCursor) = com.instalogger.app.engine.InstagramContentParsers.extractCommentsPageInfo(polarisBody)
+        assertTrue(hasNext)
+        assertEquals("polaris_cur_2", endCursor)
+    }
 }
 
 

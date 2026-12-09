@@ -235,8 +235,16 @@ class ApiShAdapter(BaseProviderAdapter):
         container = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else payload
         if isinstance(container, dict):
             arr = container.get("items") or container.get("posts") or container.get("reels") or container.get("edges") or []
-            next_cursor = container.get("next_cursor") or container.get("cursor") or container.get("end_cursor")
-            has_more = bool(container.get("has_more") or container.get("has_next_page") or next_cursor)
+            pag = container.get("pagination") if isinstance(container.get("pagination"), dict) else {}
+            pi = container.get("page_info") if isinstance(container.get("page_info"), dict) else {}
+            next_cursor = (
+                container.get("next_cursor")
+                or container.get("end_cursor")
+                or pag.get("next_cursor")
+                or pi.get("end_cursor")
+                or container.get("cursor")
+            )
+            has_more = bool((container.get("has_more") or container.get("has_next_page") or next_cursor) and next_cursor)
         elif isinstance(container, list):
             arr = container
             next_cursor = None
@@ -340,6 +348,9 @@ class ApiShAdapter(BaseProviderAdapter):
         if not tr.ok:
             return tr.resp
         edges, has_more, next_cur = self._normalize_media_list(tr.payload, clean)
+        if next_cur and next_cur == cursor:
+            next_cur = None
+            has_more = False
         tr.resp.data = edges[:limit] if limit > 0 else edges
         tr.resp.has_next_page = has_more
         tr.resp.next_cursor = next_cur
@@ -362,6 +373,9 @@ class ApiShAdapter(BaseProviderAdapter):
         if not tr.ok:
             return tr.resp
         edges, has_more, next_cur = self._normalize_media_list(tr.payload, clean)
+        if next_cur and next_cur == cursor:
+            next_cur = None
+            has_more = False
         tr.resp.data = edges[:limit] if limit > 0 else edges
         tr.resp.has_next_page = has_more
         tr.resp.next_cursor = next_cur
@@ -479,12 +493,20 @@ class ApiShAdapter(BaseProviderAdapter):
             if isinstance(container, dict)
             else (container if isinstance(container, list) else [])
         )
+        pag = container.get("pagination") if isinstance(container, dict) and isinstance(container.get("pagination"), dict) else {}
+        pi = container.get("page_info") if isinstance(container, dict) and isinstance(container.get("page_info"), dict) else {}
         next_cursor = (
-            container.get("next_cursor") or container.get("cursor") or container.get("end_cursor")
+            container.get("next_cursor")
+            or container.get("end_cursor")
+            or pag.get("next_cursor")
+            or pi.get("end_cursor")
+            or container.get("cursor")
             if isinstance(container, dict)
             else None
         )
-        has_more = bool(isinstance(container, dict) and (container.get("has_more") or container.get("has_next_page") or next_cursor))
+        if next_cursor and str(next_cursor) == cursor:
+            next_cursor = None
+        has_more = bool(isinstance(container, dict) and (container.get("has_more") or container.get("has_next_page") or next_cursor) and next_cursor)
         items: List[Dict[str, Any]] = []
         seen = set()
         for c in arr:

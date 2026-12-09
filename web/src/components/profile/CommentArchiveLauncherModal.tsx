@@ -32,7 +32,7 @@ const LIMIT_OPTIONS = [
   { value: 500, label: '500' },
   { value: 1000, label: '1,000' },
   { value: 2500, label: '2,500' },
-  { value: 10000, label: 'MAX' },
+  { value: 0, label: 'MAX' },
 ];
 
 export function extractPostShortcode(item: ArchivedMedia): string {
@@ -53,7 +53,7 @@ export const CommentArchiveLauncherModal: React.FC<CommentArchiveLauncherModalPr
 }) => {
   const { language } = useI18n();
   const [concurrency, setConcurrency] = useState<number>(2);
-  const [limitPerPost, setLimitPerPost] = useState<number>(1000);
+  const [limitPerPost, setLimitPerPost] = useState<number>(0);
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [brokenThumbs, setBrokenThumbs] = useState<Record<string, boolean>>({});
@@ -166,8 +166,8 @@ export const CommentArchiveLauncherModal: React.FC<CommentArchiveLauncherModalPr
     setQuery('');
     const initial =
       unscannedShortcodes.length > 0
-        ? unscannedShortcodes.slice(0, 50)
-        : normalizedPosts.slice(0, 25).map((p) => p.shortcode);
+        ? unscannedShortcodes
+        : normalizedPosts.map((p) => p.shortcode);
     setSelected(new Set(initial));
   }, [isOpen, normalizedPosts, unscannedShortcodes]);
 

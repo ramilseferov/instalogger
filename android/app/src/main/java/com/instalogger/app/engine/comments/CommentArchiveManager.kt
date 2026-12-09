@@ -100,7 +100,7 @@ class CommentArchiveManager(
         cancelFlags.remove(key)?.set(true)
 
         val safeConcurrency = concurrency.coerceIn(1, 5)
-        val effectiveMax = if (maxCommentsPerPost <= 0) 10_000 else maxCommentsPerPost.coerceIn(50, 20_000)
+        val effectiveMax = if (maxCommentsPerPost <= 0) 20_000 else maxCommentsPerPost.coerceIn(1, 50_000)
         val cancelFlag = AtomicBoolean(false)
         cancelFlags[key] = cancelFlag
 

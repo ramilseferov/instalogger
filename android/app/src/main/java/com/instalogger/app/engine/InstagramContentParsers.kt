@@ -306,6 +306,74 @@ internal object InstagramContentParsers {
     private fun JsonObject.safeBool(key: String): Boolean? =
         runCatching { get(key)?.takeIf { it.isJsonPrimitive }?.asBoolean }.getOrNull()
 
+    fun extractCommentsPageInfo(jsonBody: String): Pair<Boolean, String?> {
+        var foundHasNext = false
+        var foundCursor: String? = null
+        val primaryConnKeys = setOf(
+            "xdt_api__v1__media__media_id__comments__connection",
+            "edge_media_to_parent_comment",
+            "edge_media_to_comment"
+        )
+
+        fun inspectConn(conn: JsonObject) {
+            val pageInfo = conn.safeObj("page_info") ?: conn.safeObj("pageInfo")
+            val hasNext = pageInfo?.safeBool("has_next_page")
+                ?: pageInfo?.safeBool("hasNextPage")
+                ?: conn.safeBool("has_more_comments")
+                ?: conn.safeBool("has_more_headload_comments")
+                ?: false
+            val cursor = pageInfo?.safeStr("end_cursor")
+                ?: pageInfo?.safeStr("endCursor")
+                ?: conn.safeStr("next_min_id")
+                ?: conn.safeStr("next_max_id")
+            if (hasNext && !cursor.isNullOrBlank()) {
+                foundHasNext = true
+                foundCursor = cursor
+            }
+        }
+
+        fun walk(elem: JsonElement?) {
+            if (elem == null || elem.isJsonNull || foundHasNext) return
+            when {
+                elem.isJsonObject -> {
+                    val obj = elem.asJsonObject
+                    for (k in primaryConnKeys) {
+                        obj.safeObj(k)?.let { inspectConn(it) }
+                        if (foundHasNext) return
+                    }
+                    for ((k, v) in obj.entrySet()) {
+                        if (v != null && v.isJsonObject &&
+                            k.contains("comment", ignoreCase = true) &&
+                            !k.contains("child", ignoreCase = true) &&
+                            !k.contains("threaded", ignoreCase = true)
+                        ) {
+                            inspectConn(v.asJsonObject)
+                            if (foundHasNext) return
+                        }
+                    }
+                    for ((_, v) in obj.entrySet()) {
+                        walk(v)
+                        if (foundHasNext) return
+                    }
+                }
+                elem.isJsonArray -> {
+                    for (item in elem.asJsonArray) {
+                        walk(item)
+                        if (foundHasNext) return
+                    }
+                }
+            }
+        }
+
+        runCatching {
+            val cleaned = jsonBody.removePrefix("for (;;);").trimStart()
+            if (cleaned.startsWith("{") || cleaned.startsWith("[")) {
+                walk(com.google.gson.JsonParser.parseString(cleaned))
+            }
+        }
+        return foundHasNext to foundCursor
+    }
+
     fun parseCommentsFromGenericJson(jsonBody: String): List<InstagramCommentItem> {
         val out = LinkedHashMap<String, InstagramCommentItem>()
         fun collect(node: JsonObject, fallbackParentId: String?) {

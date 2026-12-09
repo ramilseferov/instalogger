@@ -1271,7 +1271,7 @@ class InstagramClient:
         already_seen: Optional[set] = None,
     ) -> List[Dict[str, Any]]:
         clean_user = username.strip().lstrip("@").lower()
-        target_limit = 500 if limit <= 0 else max(1, min(limit, 500))
+        target_limit = 5000 if limit <= 0 else max(1, min(limit, 5000))
         edges: List[Dict[str, Any]] = []
         seen_codes = set(already_seen or set())
 
@@ -1289,20 +1289,20 @@ class InstagramClient:
 
         gw = get_relay_gateway()
         if gw.should_try_first("posts", self.has_session):
-            st, gw_edges, _ = gw.fetch_posts(clean_user)
+            st, gw_edges, gw_meta = gw.fetch_posts(clean_user, limit=target_limit)
             if st in ("SUCCESS", "PARTIAL"):
                 for e in gw_edges:
                     if len(seen_codes) >= target_limit:
                         break
                     add_node(e.get("node") or {})
-                if len(seen_codes) < target_limit:
-                    r_st, r_edges, _ = gw.fetch_reels(clean_user)
+                if len(seen_codes) < target_limit and not edges:
+                    r_st, r_edges, _ = gw.fetch_reels(clean_user, limit=target_limit)
                     if r_st in ("SUCCESS", "PARTIAL"):
                         for e in r_edges:
                             if len(seen_codes) >= target_limit:
                                 break
                             add_node(e.get("node") or {})
-                if edges:
+                if edges and (st == "SUCCESS" or not gw_meta.get("has_next_page") or len(seen_codes) >= target_limit):
                     return edges
             elif st == "EMPTY":
                 return []
@@ -1318,7 +1318,7 @@ class InstagramClient:
 
         if len(seen_codes) < target_limit and (self.has_session or (user_id and str(user_id).isdigit())):
             next_max_id: Optional[str] = None
-            max_pages = max(1, min((target_limit + 32) // 33, 40))
+            max_pages = max(1, min((target_limit + 32) // 33, 160))
             for _page in range(max_pages):
                 if len(seen_codes) >= target_limit:
                     break
@@ -1362,7 +1362,7 @@ class InstagramClient:
 
         if len(seen_codes) < target_limit and user_id and str(user_id).isdigit() and initial_end_cursor:
             cursor: Optional[str] = initial_end_cursor
-            for _page in range(25):
+            for _page in range(max(25, min((target_limit + 49) // 50, 120))):
                 if len(seen_codes) >= target_limit or not cursor:
                     break
                 gql_ok = False
@@ -1463,15 +1463,16 @@ class InstagramClient:
             except Exception as e:
                 logger.debug(f"Instaloader paginated posts fallback failed for @{clean_user}: {e}")
 
-        if not edges and not gw.should_try_first("posts", self.has_session) and gw.should_try_as_fallback("posts"):
-            st, gw_edges, _ = gw.fetch_posts(clean_user)
+        needs_gw_posts_fallback = (not edges) or (not self.has_session and len(seen_codes) < target_limit)
+        if needs_gw_posts_fallback and not gw.should_try_first("posts", self.has_session) and gw.should_try_as_fallback("posts"):
+            st, gw_edges, _ = gw.fetch_posts(clean_user, limit=target_limit)
             if st in ("SUCCESS", "PARTIAL"):
                 for e in gw_edges:
                     if len(seen_codes) >= target_limit:
                         break
                     add_node(e.get("node") or {})
-                if len(seen_codes) < target_limit:
-                    r_st, r_edges, _ = gw.fetch_reels(clean_user)
+                if not edges and len(seen_codes) < target_limit:
+                    r_st, r_edges, _ = gw.fetch_reels(clean_user, limit=target_limit)
                     if r_st in ("SUCCESS", "PARTIAL"):
                         for e in r_edges:
                             if len(seen_codes) >= target_limit:
