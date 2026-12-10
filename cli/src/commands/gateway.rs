@@ -714,12 +714,13 @@ fn print_gateway_overview(ctx: &AppCtx, gw: &GatewaySnapshot) {
     if gw.features.audience {
         scopes.push(t_capability(l, "audience"));
     }
+    let scopes_str = scopes.join(", ");
     ctx.out.kv(
         tr(l, Key::GatewayScopes),
         if scopes.is_empty() {
             tr(l, Key::Off)
         } else {
-            &scopes.join(", ")
+            &scopes_str
         },
     );
     ctx.out.kv(

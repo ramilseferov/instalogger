@@ -553,11 +553,7 @@ fn print_proxies_table(ctx: &AppCtx, st: &NetworkShieldStatus) {
             } else {
                 ""
             };
-            let status_txt = if !p.enabled {
-                tr(l, Key::Disabled).to_string()
-            } else {
-                t_proxy_status(l, &p.status).to_string()
-            };
+            let status_txt = t_proxy_status(l, p.enabled, &p.status).to_string();
             let lat = if p.latency_ms > 0 {
                 format!("{}ms", p.latency_ms)
             } else {
