@@ -1292,4 +1292,9 @@
     <string name="comment_archive_blocked_hint">Vincula una sesión de Instagram o revisa tus claves de Cloud API.</string>
     <string name="comment_archive_notif_blocked_title">Acceso a comentarios bloqueado (@%1$s)</string>
     <string name="comments_select_all_count">Seleccionar todo (%1$d)</string>
+    <string name="gateway_add_key_subtitle">Elige un proveedor, introduce tu clave API y configura los límites.</string>
+    <string name="exit_confirm_title">Salir de InstaLogger</string>
+    <string name="exit_confirm_message">¿Seguro que quieres cerrar la aplicación? La supervisión en segundo plano seguirá activa.</string>
+    <string name="exit_confirm_stay">Quedarse</string>
+    <string name="exit_confirm_exit">Salir</string>
 </resources>

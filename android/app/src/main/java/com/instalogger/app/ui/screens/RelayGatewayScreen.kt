@@ -1,7 +1,5 @@
 package com.instalogger.app.ui.screens
 
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -44,29 +42,24 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -109,9 +102,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -153,17 +143,8 @@ fun RelayGatewayScreen(
 
     val state by app.relayGatewayManager.state.collectAsStateWithLifecycle()
 
-    var showAddKeyForm by remember(state.keys.isEmpty()) { mutableStateOf(state.keys.isEmpty()) }
+    var showAddKeySheet by remember { mutableStateOf(false) }
     var showGetApiKeySheet by remember { mutableStateOf(false) }
-    var keyDraft by remember { mutableStateOf("") }
-    var labelDraft by remember { mutableStateOf("") }
-    var selectedProvider by remember { mutableStateOf(GatewayProviderId.APISH) }
-    var customBaseUrlDraft by remember { mutableStateOf("") }
-    var monthlyLimitDraft by remember { mutableStateOf(GatewayProviderId.APISH.defaultFreeLimit.toString()) }
-    var dailyLimitDraft by remember { mutableStateOf("0") }
-    var limitEditedManually by remember { mutableStateOf(false) }
-    var showKeyText by remember { mutableStateOf(false) }
-    var addKeyError by remember { mutableStateOf<String?>(null) }
 
     var editingKeyId by remember { mutableStateOf<String?>(null) }
     val editingSlot = remember(state.keys, editingKeyId) {
@@ -397,7 +378,7 @@ fun RelayGatewayScreen(
                                     .height(48.dp)
                                     .testTag("gateway_get_api_key_btn")
                             ) {
-                                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(17.dp))
                                 Spacer(Modifier.width(7.dp))
                                 Text(
                                     text = stringResource(R.string.gateway_get_key_btn),
@@ -412,8 +393,7 @@ fun RelayGatewayScreen(
                                 OutlinedButton(
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        showAddKeyForm = !showAddKeyForm
-                                        addKeyError = null
+                                        showAddKeySheet = true
                                     },
                                     shape = RoundedCornerShape(14.dp),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
@@ -492,337 +472,7 @@ fun RelayGatewayScreen(
                             }
                         }
 
-                        // Expandable Add Key Form
-                        AnimatedVisibility(
-                            visible = showAddKeyForm,
-                            enter = fadeIn(tween(180)) + expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
-                            exit = fadeOut(tween(120)) + shrinkVertically()
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(0.9.dp, AccentBlue.copy(alpha = 0.3f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.gateway_provider_label),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        GatewayProviderId.entries.forEach { provider ->
-                                            val sel = selectedProvider == provider
-                                            FilterChip(
-                                                selected = sel,
-                                                onClick = {
-                                                    selectedProvider = provider
-                                                    if (!limitEditedManually) {
-                                                        monthlyLimitDraft = provider.defaultFreeLimit.toString()
-                                                    }
-                                                    addKeyError = null
-                                                },
-                                                label = { Text(provider.displayName, fontSize = 12.sp) },
-                                                colors = FilterChipDefaults.filterChipColors(
-                                                    selectedContainerColor = AccentBlue.copy(alpha = 0.16f),
-                                                    selectedLabelColor = AccentBlue
-                                                ),
-                                                modifier = Modifier.testTag("gateway_provider_${provider.key}")
-                                            )
-                                        }
-                                    }
-
-                                    OutlinedTextField(
-                                        value = labelDraft,
-                                        onValueChange = { labelDraft = it.take(32) },
-                                        modifier = Modifier.fillMaxWidth(),
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(14.dp),
-                                        placeholder = { Text(stringResource(R.string.gateway_pool_label_hint)) }
-                                    )
-
-                                    OutlinedTextField(
-                                        value = keyDraft,
-                                        onValueChange = { nextKey ->
-                                            keyDraft = nextKey
-                                            addKeyError = null
-                                            GatewayProviderId.detectFromApiKey(nextKey)?.let { detected ->
-                                                selectedProvider = detected
-                                                if (!limitEditedManually) {
-                                                    monthlyLimitDraft = detected.defaultFreeLimit.toString()
-                                                }
-                                            }
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("gateway_api_key_input"),
-                                        singleLine = true,
-                                        isError = addKeyError != null,
-                                        supportingText = addKeyError?.let { err -> { Text(err) } },
-                                        shape = RoundedCornerShape(14.dp),
-                                        placeholder = {
-                                            Text(
-                                                text = stringResource(R.string.gateway_key_placeholder),
-                                                fontFamily = FontFamily.Monospace
-                                            )
-                                        },
-                                        visualTransformation = if (showKeyText) VisualTransformation.None else PasswordVisualTransformation(),
-                                        keyboardOptions = KeyboardOptions(
-                                            keyboardType = KeyboardType.Password,
-                                            autoCorrectEnabled = false
-                                        ),
-                                        trailingIcon = {
-                                            IconButton(
-                                                onClick = { showKeyText = !showKeyText },
-                                                modifier = Modifier.testTag("gateway_toggle_key_visibility")
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (showKeyText) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                                    contentDescription = stringResource(R.string.gateway_cd_toggle_key)
-                                                )
-                                            }
-                                        }
-                                    )
-
-                                    AnimatedVisibility(visible = selectedProvider == GatewayProviderId.CUSTOM) {
-                                        OutlinedTextField(
-                                            value = customBaseUrlDraft,
-                                            onValueChange = {
-                                                customBaseUrlDraft = it
-                                                addKeyError = null
-                                            },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("gateway_custom_base_url_input"),
-                                            singleLine = true,
-                                            shape = RoundedCornerShape(14.dp),
-                                            placeholder = {
-                                                Text(
-                                                    text = stringResource(R.string.gateway_endpoint_placeholder),
-                                                    fontFamily = FontFamily.Monospace,
-                                                    fontSize = 12.sp
-                                                )
-                                            }
-                                        )
-                                    }
-
-                                    // Monthly Limit
-                                    Text(
-                                        text = stringResource(R.string.gateway_monthly_limit_label),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-
-                                    val currentLimitNum = monthlyLimitDraft.trim().toIntOrNull()
-                                    val limitPresets = remember(selectedProvider) {
-                                        linkedSetOf(
-                                            selectedProvider.defaultFreeLimit,
-                                            1_000,
-                                            2_500,
-                                            5_000,
-                                            10_000,
-                                            25_000,
-                                            50_000,
-                                            100_000,
-                                            250_000,
-                                            500_000,
-                                            1_000_000
-                                        ).toList().sorted()
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        limitPresets.forEach { preset ->
-                                            FilterChip(
-                                                selected = currentLimitNum == preset,
-                                                onClick = {
-                                                    monthlyLimitDraft = preset.toString()
-                                                    limitEditedManually = preset != selectedProvider.defaultFreeLimit
-                                                    addKeyError = null
-                                                },
-                                                label = { Text(formatCompactLimit(preset), fontSize = 11.5.sp) },
-                                                colors = FilterChipDefaults.filterChipColors(
-                                                    selectedContainerColor = AccentBlue.copy(alpha = 0.16f),
-                                                    selectedLabelColor = AccentBlue
-                                                ),
-                                                modifier = Modifier.testTag("gateway_limit_preset_$preset")
-                                            )
-                                        }
-                                    }
-
-                                    OutlinedTextField(
-                                        value = monthlyLimitDraft,
-                                        onValueChange = { raw ->
-                                            monthlyLimitDraft = raw.filter { it.isDigit() }.take(8)
-                                            limitEditedManually = true
-                                            addKeyError = null
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("gateway_monthly_limit_input"),
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(14.dp),
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        placeholder = { Text(stringResource(R.string.gateway_monthly_limit_hint)) }
-                                    )
-
-                                    // Per-Key Daily Request Limit
-                                    Text(
-                                        text = stringResource(R.string.gateway_key_daily_limit_label),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    val currentDailyNum = dailyLimitDraft.trim().toIntOrNull() ?: 0
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        DAILY_LIMIT_PRESETS.forEach { preset ->
-                                            val chipLabel = if (preset == 0) {
-                                                stringResource(R.string.gateway_daily_cap_unlimited)
-                                            } else {
-                                                "${formatCompactLimit(preset)}/d"
-                                            }
-                                            FilterChip(
-                                                selected = currentDailyNum == preset,
-                                                onClick = {
-                                                    dailyLimitDraft = preset.toString()
-                                                    addKeyError = null
-                                                },
-                                                label = { Text(chipLabel, fontSize = 11.5.sp) },
-                                                colors = FilterChipDefaults.filterChipColors(
-                                                    selectedContainerColor = AccentBlue.copy(alpha = 0.16f),
-                                                    selectedLabelColor = AccentBlue
-                                                ),
-                                                modifier = Modifier.testTag("gateway_add_daily_preset_$preset")
-                                            )
-                                        }
-                                    }
-                                    OutlinedTextField(
-                                        value = dailyLimitDraft,
-                                        onValueChange = { raw ->
-                                            dailyLimitDraft = raw.filter { it.isDigit() }.take(7)
-                                            addKeyError = null
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("gateway_add_daily_limit_input"),
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(14.dp),
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        placeholder = { Text(stringResource(R.string.gateway_key_daily_limit_hint)) }
-                                    )
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
-                                                if (pasted.isNotEmpty()) {
-                                                    keyDraft = pasted
-                                                    GatewayProviderId.detectFromApiKey(pasted)?.let { detected ->
-                                                        selectedProvider = detected
-                                                        if (!limitEditedManually) {
-                                                            monthlyLimitDraft = detected.defaultFreeLimit.toString()
-                                                        }
-                                                    }
-                                                    addKeyError = null
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                }
-                                            },
-                                            shape = RoundedCornerShape(14.dp),
-                                            modifier = Modifier
-                                                .height(48.dp)
-                                                .testTag("gateway_paste_button")
-                                        ) {
-                                            Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(stringResource(R.string.gateway_btn_paste))
-                                        }
-
-                                        Button(
-                                            onClick = {
-                                                val parsedLimit = monthlyLimitDraft.trim().toIntOrNull()
-                                                if (parsedLimit == null || parsedLimit !in 1..10_000_000) {
-                                                    addKeyError = context.getString(R.string.gateway_monthly_limit_error)
-                                                    return@Button
-                                                }
-                                                val parsedDaily = if (dailyLimitDraft.isBlank()) 0 else dailyLimitDraft.trim().toIntOrNull()
-                                                if (parsedDaily == null || parsedDaily !in 0..1_000_000) {
-                                                    addKeyError = context.getString(R.string.gateway_key_daily_limit_error)
-                                                    return@Button
-                                                }
-                                                val resolvedPlan = resolvePlanForLimit(parsedLimit, selectedProvider)
-                                                val res = app.relayGatewayManager.addApiKey(
-                                                    rawKey = keyDraft,
-                                                    label = labelDraft,
-                                                    plan = resolvedPlan,
-                                                    provider = selectedProvider,
-                                                    baseUrl = if (selectedProvider == GatewayProviderId.CUSTOM) {
-                                                        customBaseUrlDraft.trim().ifBlank { null }
-                                                    } else {
-                                                        null
-                                                    },
-                                                    monthlyLimitOverride = parsedLimit,
-                                                    dailyLimit = parsedDaily
-                                                )
-                                                res.fold(
-                                                    onSuccess = {
-                                                        keyDraft = ""
-                                                        labelDraft = ""
-                                                        customBaseUrlDraft = ""
-                                                        limitEditedManually = false
-                                                        monthlyLimitDraft = selectedProvider.defaultFreeLimit.toString()
-                                                        dailyLimitDraft = "0"
-                                                        showKeyText = false
-                                                        addKeyError = null
-                                                        showAddKeyForm = false
-                                                        InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
-                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        scope.launch {
-                                                            snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_added))
-                                                        }
-                                                    },
-                                                    onFailure = { err ->
-                                                        addKeyError = err.message
-                                                    }
-                                                )
-                                            },
-                                            enabled = keyDraft.trim().isNotEmpty(),
-                                            shape = RoundedCornerShape(14.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = AccentBlue),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(48.dp)
-                                                .testTag("gateway_save_key_button")
-                                        ) {
-                                            Text(stringResource(R.string.gateway_pool_add_confirm), fontWeight = FontWeight.SemiBold)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Test Report Banner (calm styling)
+                        // Test Report Banner
                         AnimatedVisibility(
                             visible = testReport != null,
                             enter = fadeIn(tween(200)) + expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
@@ -1240,7 +890,6 @@ fun RelayGatewayScreen(
         }
     }
 
-    // Sleek "API açarı al" Bottom Sheet
     if (showGetApiKeySheet) {
         GetApiKeyBottomSheet(
             onDismiss = { showGetApiKeySheet = false },
@@ -1252,7 +901,35 @@ fun RelayGatewayScreen(
         )
     }
 
-    // Per-Key Full Individual Settings Bottom Sheet
+    if (showAddKeySheet) {
+        AddGatewayKeyBottomSheet(
+            onDismiss = { showAddKeySheet = false },
+            onAddKey = { rawKey, keyLabel, provider, customBaseUrl, parsedLimit, parsedDaily ->
+                val resolvedPlan = resolvePlanForLimit(parsedLimit, provider)
+                val res = app.relayGatewayManager.addApiKey(
+                    rawKey = rawKey,
+                    label = keyLabel,
+                    plan = resolvedPlan,
+                    provider = provider,
+                    baseUrl = customBaseUrl,
+                    monthlyLimitOverride = parsedLimit,
+                    dailyLimit = parsedDaily
+                )
+                res.fold(
+                    onSuccess = {
+                        InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        scope.launch {
+                            snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_added))
+                        }
+                        null
+                    },
+                    onFailure = { err -> err.message ?: "Invalid configuration" }
+                )
+            }
+        )
+    }
+
     editingSlot?.let { targetSlot ->
         EditGatewayKeyBottomSheet(
             slot = targetSlot,
@@ -1292,7 +969,6 @@ fun RelayGatewayScreen(
                 res.fold(
                     onSuccess = {
                         InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
-                        editingKeyId = null
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         scope.launch {
                             snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_updated))

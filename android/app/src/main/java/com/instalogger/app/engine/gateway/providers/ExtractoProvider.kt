@@ -393,7 +393,13 @@ class ExtractoProvider : GatewayProviderAdapter {
         limit: Int
     ): ProviderCallOutcome<List<InstagramPostItem>> {
         val clean = RelayGatewayClient.sanitizeUsername(username)
-        val safeLimit = if (limit <= 0) 500 else limit.coerceIn(1, 2_000)
+        val baseLimit = if (limit <= 0) 500 else limit.coerceIn(1, 2_000)
+        val knownRemaining = slot.remoteRemaining
+        val safeLimit = if (knownRemaining != null && knownRemaining in 1 until baseLimit) {
+            (knownRemaining - 2).coerceAtLeast(1)
+        } else {
+            baseLimit
+        }
         val waitMs = when {
             safeLimit >= 200 -> 240_000L
             safeLimit >= 50 -> 150_000L
@@ -415,15 +421,17 @@ class ExtractoProvider : GatewayProviderAdapter {
             maxItems = safeLimit
         )
         if (!run.status.hasUsableData) {
+            val preserveRemainingCredits =
+                run.status == GatewayCallStatus.QUOTA_EXCEEDED && knownRemaining != null && knownRemaining > 5
             return ProviderCallOutcome(
-                status = run.status,
+                status = if (preserveRemainingCredits) GatewayCallStatus.API_ERROR else run.status,
                 data = emptyList(),
                 httpCode = run.httpCode,
                 latencyMs = run.latencyMs,
                 errorMessage = run.errorMessage,
                 creditsUsed = run.creditsUsed,
                 remoteRemaining = run.remoteRemaining,
-                markQuotaExceeded = run.markQuotaExceeded,
+                markQuotaExceeded = if (preserveRemainingCredits) false else run.markQuotaExceeded,
                 markInvalidKey = run.markInvalidKey,
                 retryAfterMs = run.retryAfterMs
             )
@@ -477,7 +485,13 @@ class ExtractoProvider : GatewayProviderAdapter {
         limit: Int
     ): ProviderCallOutcome<List<InstagramCommentItem>> {
         val clean = shortcode.trim().substringBefore('/').substringBefore('?')
-        val requestedMax = if (limit <= 0 || limit >= 10_000) 0 else limit.coerceIn(1, 10_000)
+        val baseMax = if (limit <= 0 || limit >= 10_000) 0 else limit.coerceIn(1, 10_000)
+        val knownRemaining = slot.remoteRemaining
+        val requestedMax = if (knownRemaining != null && knownRemaining > 0 && (baseMax == 0 || baseMax > knownRemaining)) {
+            (knownRemaining - 2).coerceAtLeast(1)
+        } else {
+            baseMax
+        }
         val waitMs = when {
             requestedMax == 0 || requestedMax >= 500 -> 240_000L
             requestedMax >= 150 -> 150_000L
@@ -495,15 +509,17 @@ class ExtractoProvider : GatewayProviderAdapter {
             maxItems = maxItems
         )
         if (!run.status.hasUsableData) {
+            val preserveRemainingCredits =
+                run.status == GatewayCallStatus.QUOTA_EXCEEDED && knownRemaining != null && knownRemaining > 5
             return ProviderCallOutcome(
-                status = run.status,
+                status = if (preserveRemainingCredits) GatewayCallStatus.API_ERROR else run.status,
                 data = emptyList(),
                 httpCode = run.httpCode,
                 latencyMs = run.latencyMs,
                 errorMessage = run.errorMessage,
                 creditsUsed = run.creditsUsed,
                 remoteRemaining = run.remoteRemaining,
-                markQuotaExceeded = run.markQuotaExceeded,
+                markQuotaExceeded = if (preserveRemainingCredits) false else run.markQuotaExceeded,
                 markInvalidKey = run.markInvalidKey,
                 retryAfterMs = run.retryAfterMs
             )

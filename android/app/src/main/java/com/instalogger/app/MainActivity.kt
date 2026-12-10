@@ -19,10 +19,21 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Dashboard
@@ -33,12 +44,18 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
@@ -53,12 +70,16 @@ import com.instalogger.app.service.BatteryHelper
 import com.instalogger.app.service.InstaLoggerForegroundService
 import com.instalogger.app.ui.animation.MotionSpecs
 import com.instalogger.app.ui.components.AnimatedBottomBar
+import com.instalogger.app.ui.components.AppModalBottomSheet
 import com.instalogger.app.ui.components.LanguageBlurOverlay
+import com.instalogger.app.ui.components.SheetCloseButton
 import com.instalogger.app.ui.components.SplashOverlay
+import com.instalogger.app.ui.components.UniformSheetShape
 import com.instalogger.app.ui.components.UpdateBottomSheet
 import com.instalogger.app.ui.components.languageTransitionBlur
 import com.instalogger.app.ui.screens.*
 import com.instalogger.app.ui.theme.InstaLoggerTheme
+import com.instalogger.app.ui.theme.StatusRed
 import com.instalogger.app.util.AppDisguiseManager
 import com.instalogger.app.util.LanguageManager
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -315,10 +336,13 @@ class MainActivity : FragmentActivity() {
                             }
 
                             val isOnMainTabs = currentNavRoute == null || currentNavRoute == Screen.MainTabs.route
+                            var showExitConfirmSheet by remember { mutableStateOf(false) }
 
-                            // Hardware Back returns from non-home main tabs smoothly to Dashboard
                             BackHandler(enabled = isOnMainTabs && selectedMainTab != Screen.Dashboard) {
                                 selectedTabRoute = Screen.Dashboard.route
+                            }
+                            BackHandler(enabled = isOnMainTabs && selectedMainTab == Screen.Dashboard && !showExitConfirmSheet) {
+                                showExitConfirmSheet = true
                             }
 
                             Box(
@@ -438,6 +462,15 @@ class MainActivity : FragmentActivity() {
 
                                 LanguageBlurOverlay(isBlurActive = isSettingsTransitionActive)
                                 UpdateBottomSheet(updateManager = app.updateManager)
+                                if (showExitConfirmSheet) {
+                                    ExitAppConfirmBottomSheet(
+                                        onDismiss = { showExitConfirmSheet = false },
+                                        onConfirmExit = {
+                                            showExitConfirmSheet = false
+                                            this@MainActivity.finish()
+                                        }
+                                    )
+                                }
                             }
                                 }
                             }
@@ -497,12 +530,103 @@ class MainActivity : FragmentActivity() {
     }
 }
 
-/**
- * Hardware-accelerated (RenderNode / GPU) 120 FPS directional tab host.
- * - Retains visited main tabs in composition so scroll positions and Room subscriptions never reset.
- * - Skips measure/layout/draw/touch completely for hidden tabs (0 background UI cost).
- * - Animates directional horizontal glide + crossfade strictly in the Draw phase via graphicsLayer.
- */
+@Composable
+private fun ExitAppConfirmBottomSheet(
+    onDismiss: () -> Unit,
+    onConfirmExit: () -> Unit
+) {
+    AppModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = UniformSheetShape
+    ) { dismiss ->
+        LanguageManager.ProvideLocalizedContext {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(StatusRed.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
+                            contentDescription = null,
+                            tint = StatusRed,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.exit_confirm_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    SheetCloseButton(
+                        onClick = dismiss,
+                        contentDescription = stringResource(R.string.action_close),
+                        modifier = Modifier.testTag("exit_confirm_close_btn")
+                    )
+                }
+
+                Text(
+                    text = stringResource(R.string.exit_confirm_message),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Spacer(Modifier.height(2.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = dismiss,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("exit_confirm_stay_btn")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.exit_confirm_stay),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Button(
+                        onClick = onConfirmExit,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = StatusRed),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("exit_confirm_exit_btn")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.exit_confirm_exit),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SmoothMainTabHost(
     tabs: List<Screen>,

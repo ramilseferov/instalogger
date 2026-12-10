@@ -1504,4 +1504,9 @@
     <string name="gateway_endpoint_clear">Təmizlə</string>
     <string name="gateway_toast_url_cleared">Xüsusi API ünvanı təmizləndi</string>
     <string name="gateway_status_daily_cap">Gündəlik limit</string>
+    <string name="gateway_add_key_subtitle">Provayder seçin, API açarını daxil edin və limitləri təyin edin.</string>
+    <string name="exit_confirm_title">Tətbiqdən çıxış</string>
+    <string name="exit_confirm_message">Tətbiqi bağlamaq istədiyinizə əminsiniz? Arxa plan izləmə xidməti aktiv qalacaq.</string>
+    <string name="exit_confirm_stay">Qal</string>
+    <string name="exit_confirm_exit">Çıxış</string>
 </resources>

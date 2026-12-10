@@ -30,6 +30,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -40,11 +42,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.GridOn
@@ -52,11 +55,13 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -68,13 +73,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -94,6 +97,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -101,10 +106,15 @@ import com.instalogger.app.R
 import com.instalogger.app.engine.gateway.GatewayKeySlot
 import com.instalogger.app.engine.gateway.GatewayProviderId
 import com.instalogger.app.engine.gateway.GatewayQuotaPlan
+import com.instalogger.app.ui.components.AppModalBottomSheet
+import com.instalogger.app.ui.components.SheetCloseButton
+import com.instalogger.app.ui.components.UniformSheetShape
+import com.instalogger.app.ui.components.rememberUniformSheetMaxHeight
 import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.StatusAmber
 import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.ui.theme.StatusRed
+import com.instalogger.app.util.LanguageManager
 import kotlinx.coroutines.delay
 import java.text.NumberFormat
 import java.util.Locale
@@ -148,7 +158,7 @@ private val CAPABILITY_SPECS = listOf(
     CapabilitySpec("profiles", R.string.gateway_cap_profiles, Icons.Default.Person),
     CapabilitySpec("posts", R.string.gateway_cap_posts, Icons.Default.GridOn),
     CapabilitySpec("reels", R.string.gateway_cap_reels, Icons.Default.Movie),
-    CapabilitySpec("stories", R.string.gateway_cap_stories, Icons.Default.AutoAwesome),
+    CapabilitySpec("stories", R.string.gateway_cap_stories, Icons.Default.PlayCircleOutline),
     CapabilitySpec("highlights", R.string.gateway_cap_highlights, Icons.Default.CollectionsBookmark),
     CapabilitySpec("comments", R.string.gateway_cap_comments, Icons.Default.Forum),
     CapabilitySpec("tagged_posts", R.string.gateway_cap_tagged, Icons.Default.LocalOffer),
@@ -173,15 +183,14 @@ private fun providerAccent(provider: GatewayProviderId): Color = when (provider)
     GatewayProviderId.CUSTOM -> AccentBlue
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GetApiKeyBottomSheet(
     onDismiss: () -> Unit,
     onLinkCopied: (String) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val maxSheetHeight = rememberUniformSheetMaxHeight()
     var copiedProviderKey by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(copiedProviderKey) {
@@ -201,73 +210,68 @@ internal fun GetApiKeyBottomSheet(
         )
     }
 
-    ModalBottomSheet(
+    AppModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = MaterialTheme.colorScheme.surface
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 20.dp)
-        ) {
-            // Sheet Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(AccentBlue.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Key,
-                        contentDescription = null,
-                        tint = AccentBlue,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.gateway_get_key_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = stringResource(R.string.gateway_get_key_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("gateway_get_key_close")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = stringResource(R.string.gateway_action_cancel),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(14.dp))
-
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = UniformSheetShape
+    ) { dismiss ->
+        LanguageManager.ProvideLocalizedContext {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .heightIn(max = maxSheetHeight)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 20.dp)
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(AccentBlue.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Key,
+                            contentDescription = null,
+                            tint = AccentBlue,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.gateway_get_key_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = stringResource(R.string.gateway_get_key_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    SheetCloseButton(
+                        onClick = dismiss,
+                        contentDescription = stringResource(R.string.action_close),
+                        modifier = Modifier.testTag("gateway_get_key_close")
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
                 publicProviders.forEach { provider ->
                     val accent = providerAccent(provider)
                     val isCopied = copiedProviderKey == provider.key
@@ -500,7 +504,7 @@ internal fun GetApiKeyBottomSheet(
                                             .testTag("gateway_open_provider_${provider.key}")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.OpenInNew,
+                                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                             contentDescription = stringResource(R.string.gateway_provider_open_site),
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(19.dp)
@@ -513,11 +517,405 @@ internal fun GetApiKeyBottomSheet(
                 }
                 Spacer(Modifier.height(8.dp))
             }
+            }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AddGatewayKeyBottomSheet(
+    onDismiss: () -> Unit,
+    onAddKey: (
+        rawKey: String,
+        label: String,
+        provider: GatewayProviderId,
+        customBaseUrl: String?,
+        monthlyLimit: Int,
+        dailyLimit: Int
+    ) -> String?
+) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val maxSheetHeight = rememberUniformSheetMaxHeight()
+
+    var keyDraft by remember { mutableStateOf("") }
+    var labelDraft by remember { mutableStateOf("") }
+    var selectedProvider by remember { mutableStateOf(GatewayProviderId.APISH) }
+    var customBaseUrlDraft by remember { mutableStateOf("") }
+    var monthlyLimitDraft by remember { mutableStateOf(GatewayProviderId.APISH.defaultFreeLimit.toString()) }
+    var dailyLimitDraft by remember { mutableStateOf("0") }
+    var limitEditedManually by remember { mutableStateOf(false) }
+    var showKeyText by remember { mutableStateOf(false) }
+    var addKeyError by remember { mutableStateOf<String?>(null) }
+
+    val limitPresets = remember(selectedProvider) {
+        linkedSetOf(
+            selectedProvider.defaultFreeLimit,
+            1_000,
+            2_500,
+            5_000,
+            10_000,
+            25_000,
+            50_000,
+            100_000,
+            250_000,
+            500_000,
+            1_000_000
+        ).toList().sorted()
+    }
+
+    AppModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = UniformSheetShape
+    ) { dismiss ->
+        LanguageManager.ProvideLocalizedContext {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxSheetHeight)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 20.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(AccentBlue.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = null,
+                            tint = AccentBlue,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.gateway_pool_add_btn),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = stringResource(R.string.gateway_add_key_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    SheetCloseButton(
+                        onClick = dismiss,
+                        contentDescription = stringResource(R.string.action_close),
+                        modifier = Modifier.testTag("gateway_add_close_button")
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = stringResource(R.string.gateway_provider_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            GatewayProviderId.entries.forEach { provider ->
+                                FilterChip(
+                                    selected = selectedProvider == provider,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        selectedProvider = provider
+                                        if (!limitEditedManually) {
+                                            monthlyLimitDraft = provider.defaultFreeLimit.toString()
+                                        }
+                                        addKeyError = null
+                                    },
+                                    label = { Text(provider.displayName, fontSize = 12.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = AccentBlue.copy(alpha = 0.16f),
+                                        selectedLabelColor = AccentBlue
+                                    ),
+                                    modifier = Modifier.testTag("gateway_provider_${provider.key}")
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = labelDraft,
+                        onValueChange = { labelDraft = it.take(32) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        label = { Text(stringResource(R.string.gateway_pool_label_hint)) }
+                    )
+
+                    OutlinedTextField(
+                        value = keyDraft,
+                        onValueChange = { nextKey ->
+                            keyDraft = nextKey
+                            addKeyError = null
+                            GatewayProviderId.detectFromApiKey(nextKey)?.let { detected ->
+                                selectedProvider = detected
+                                if (!limitEditedManually) {
+                                    monthlyLimitDraft = detected.defaultFreeLimit.toString()
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("gateway_api_key_input"),
+                        singleLine = true,
+                        isError = addKeyError != null,
+                        supportingText = addKeyError?.let { err -> { Text(err) } },
+                        shape = RoundedCornerShape(14.dp),
+                        placeholder = {
+                            Text(
+                                text = stringResource(R.string.gateway_key_placeholder),
+                                fontFamily = FontFamily.Monospace
+                            )
+                        },
+                        visualTransformation = if (showKeyText) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false
+                        ),
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showKeyText = !showKeyText },
+                                modifier = Modifier.testTag("gateway_toggle_key_visibility")
+                            ) {
+                                Icon(
+                                    imageVector = if (showKeyText) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = stringResource(R.string.gateway_cd_toggle_key)
+                                )
+                            }
+                        }
+                    )
+
+                    AnimatedVisibility(
+                        visible = selectedProvider == GatewayProviderId.CUSTOM,
+                        enter = fadeIn(tween(180)) + expandVertically(),
+                        exit = fadeOut(tween(120)) + shrinkVertically()
+                    ) {
+                        OutlinedTextField(
+                            value = customBaseUrlDraft,
+                            onValueChange = {
+                                customBaseUrlDraft = it
+                                addKeyError = null
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("gateway_custom_base_url_input"),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            label = { Text(stringResource(R.string.gateway_custom_base_url_hint)) },
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.gateway_endpoint_placeholder),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = stringResource(R.string.gateway_monthly_limit_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        val currentLimitNum = monthlyLimitDraft.trim().toIntOrNull()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            limitPresets.forEach { preset ->
+                                FilterChip(
+                                    selected = currentLimitNum == preset,
+                                    onClick = {
+                                        monthlyLimitDraft = preset.toString()
+                                        limitEditedManually = preset != selectedProvider.defaultFreeLimit
+                                        addKeyError = null
+                                    },
+                                    label = { Text(formatCompactLimit(preset), fontSize = 11.5.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = AccentBlue.copy(alpha = 0.16f),
+                                        selectedLabelColor = AccentBlue
+                                    ),
+                                    modifier = Modifier.testTag("gateway_limit_preset_$preset")
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = monthlyLimitDraft,
+                            onValueChange = { raw ->
+                                monthlyLimitDraft = raw.filter { it.isDigit() }.take(8)
+                                limitEditedManually = true
+                                addKeyError = null
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("gateway_monthly_limit_input"),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            placeholder = { Text(stringResource(R.string.gateway_monthly_limit_hint)) }
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = stringResource(R.string.gateway_key_daily_limit_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        val currentDailyNum = dailyLimitDraft.trim().toIntOrNull() ?: 0
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            DAILY_LIMIT_PRESETS.forEach { preset ->
+                                val chipLabel = if (preset == 0) {
+                                    stringResource(R.string.gateway_daily_cap_unlimited)
+                                } else {
+                                    "${formatCompactLimit(preset)}/d"
+                                }
+                                FilterChip(
+                                    selected = currentDailyNum == preset,
+                                    onClick = {
+                                        dailyLimitDraft = preset.toString()
+                                        addKeyError = null
+                                    },
+                                    label = { Text(chipLabel, fontSize = 11.5.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = AccentBlue.copy(alpha = 0.16f),
+                                        selectedLabelColor = AccentBlue
+                                    ),
+                                    modifier = Modifier.testTag("gateway_add_daily_preset_$preset")
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = dailyLimitDraft,
+                            onValueChange = { raw ->
+                                dailyLimitDraft = raw.filter { it.isDigit() }.take(7)
+                                addKeyError = null
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("gateway_add_daily_limit_input"),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            placeholder = { Text(stringResource(R.string.gateway_key_daily_limit_hint)) }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                            if (pasted.isNotEmpty()) {
+                                keyDraft = pasted
+                                GatewayProviderId.detectFromApiKey(pasted)?.let { detected ->
+                                    selectedProvider = detected
+                                    if (!limitEditedManually) {
+                                        monthlyLimitDraft = detected.defaultFreeLimit.toString()
+                                    }
+                                }
+                                addKeyError = null
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("gateway_paste_button")
+                    ) {
+                        Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.gateway_btn_paste))
+                    }
+
+                    Button(
+                        onClick = {
+                            val parsedLimit = monthlyLimitDraft.trim().toIntOrNull()
+                            if (parsedLimit == null || parsedLimit !in 1..10_000_000) {
+                                addKeyError = context.getString(R.string.gateway_monthly_limit_error)
+                                return@Button
+                            }
+                            val parsedDaily = if (dailyLimitDraft.isBlank()) 0 else dailyLimitDraft.trim().toIntOrNull()
+                            if (parsedDaily == null || parsedDaily !in 0..1_000_000) {
+                                addKeyError = context.getString(R.string.gateway_key_daily_limit_error)
+                                return@Button
+                            }
+                            val err = onAddKey(
+                                keyDraft,
+                                labelDraft,
+                                selectedProvider,
+                                if (selectedProvider == GatewayProviderId.CUSTOM) customBaseUrlDraft.trim().ifBlank { null } else null,
+                                parsedLimit,
+                                parsedDaily
+                            )
+                            if (err != null) {
+                                addKeyError = err
+                            } else {
+                                dismiss()
+                            }
+                        },
+                        enabled = keyDraft.trim().isNotEmpty(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentBlue),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("gateway_save_key_button")
+                    ) {
+                        Text(stringResource(R.string.gateway_pool_add_confirm), fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun EditGatewayKeyBottomSheet(
     slot: GatewayKeySlot,
@@ -536,8 +934,8 @@ internal fun EditGatewayKeyBottomSheet(
         priority: Int
     ) -> String?
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val haptic = LocalHapticFeedback.current
+    val maxSheetHeight = rememberUniformSheetMaxHeight()
 
     var label by remember(slot.id) { mutableStateOf(slot.label) }
     var provider by remember(slot.id) { mutableStateOf(slot.provider) }
@@ -565,63 +963,58 @@ internal fun EditGatewayKeyBottomSheet(
         ).toList().sorted()
     }
 
-    ModalBottomSheet(
+    AppModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = MaterialTheme.colorScheme.surface
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 20.dp)
-        ) {
-            // Sheet Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = UniformSheetShape
+    ) { dismiss ->
+        LanguageManager.ProvideLocalizedContext {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxSheetHeight)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 20.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(AccentBlue.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = null,
-                        tint = AccentBlue,
-                        modifier = Modifier.size(21.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(AccentBlue.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = null,
+                            tint = AccentBlue,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.gateway_edit_key_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "${slot.provider.displayName} · ${slot.maskedKey}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    SheetCloseButton(
+                        onClick = dismiss,
+                        contentDescription = stringResource(R.string.action_close)
                     )
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.gateway_edit_key_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "${slot.provider.displayName} · ${slot.maskedKey}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = stringResource(R.string.gateway_action_cancel),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
 
             Spacer(Modifier.height(12.dp))
 
@@ -929,13 +1322,12 @@ internal fun EditGatewayKeyBottomSheet(
 
             Spacer(Modifier.height(12.dp))
 
-            // Save / Cancel Footer
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedButton(
-                    onClick = onDismiss,
+                    onClick = dismiss,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -966,6 +1358,8 @@ internal fun EditGatewayKeyBottomSheet(
                         )
                         if (err != null) {
                             saveError = err
+                        } else {
+                            dismiss()
                         }
                     },
                     shape = RoundedCornerShape(14.dp),
@@ -977,6 +1371,7 @@ internal fun EditGatewayKeyBottomSheet(
                 ) {
                     Text(stringResource(R.string.gateway_action_save), fontWeight = FontWeight.SemiBold)
                 }
+            }
             }
         }
     }

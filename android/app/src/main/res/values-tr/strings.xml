@@ -1389,4 +1389,9 @@
     <string name="gateway_endpoint_clear">Temizle</string>
     <string name="gateway_toast_url_cleared">Özel API adresi temizlendi</string>
     <string name="gateway_status_daily_cap">Günlük limit</string>
+    <string name="gateway_add_key_subtitle">Bir sağlayıcı seçin, API anahtarınızı girin ve kota limitlerini belirleyin.</string>
+    <string name="exit_confirm_title">Uygulamadan çık</string>
+    <string name="exit_confirm_message">Uygulamayı kapatmak istediğinize emin misiniz? Arka plan izleme hizmeti aktif kalacaktır.</string>
+    <string name="exit_confirm_stay">Kal</string>
+    <string name="exit_confirm_exit">Çıkış</string>
 </resources>

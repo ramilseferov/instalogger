@@ -22,11 +22,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Collections
+import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GridView
@@ -72,6 +71,7 @@ import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.ui.theme.StatusRed
 import com.instalogger.app.util.AppLogger
 import com.instalogger.app.util.FormatUtils
+import com.instalogger.app.util.LanguageManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -219,34 +219,34 @@ fun TargetPoolSettingsBottomSheet(
         referenceCount = baseline
     )
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val maxSheetHeight = rememberUniformSheetMaxHeight()
 
-    ModalBottomSheet(
+    AppModalBottomSheet(
         onDismissRequest = onDismissRequest,
-        sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = { BottomSheetDefaults.DragHandle() }
-    ) {
+        shape = UniformSheetShape
+    ) { dismiss ->
+        LanguageManager.ProvideLocalizedContext {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 600.dp)
+                .heightIn(max = maxSheetHeight)
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Clean Header Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Surface(
-                    shape = CircleShape,
+                    shape = RoundedCornerShape(12.dp),
                     color = AccentBlue.copy(alpha = 0.14f),
-                    modifier = Modifier.size(42.dp)
+                    modifier = Modifier.size(40.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -291,15 +291,11 @@ fun TargetPoolSettingsBottomSheet(
                         )
                     }
                 }
-                IconButton(
-                    onClick = onDismissRequest,
+                SheetCloseButton(
+                    onClick = dismiss,
+                    contentDescription = stringResource(R.string.action_close),
                     modifier = Modifier.testTag("target_settings_close_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = stringResource(R.string.action_close)
-                    )
-                }
+                )
             }
 
             // 2. Smooth 3-Tab Segmented Navigation (eliminates vertical wall-of-chips clutter)
@@ -531,7 +527,7 @@ fun TargetPoolSettingsBottomSheet(
                                     )
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                                     SettingsSwitchRow(
-                                        icon = Icons.Default.AutoAwesome,
+                                        icon = Icons.Default.CollectionsBookmark,
                                         title = stringResource(R.string.target_sync_highlights),
                                         subtitle = stringResource(R.string.target_sync_highlights_desc),
                                         checked = syncHighlights,
@@ -820,6 +816,7 @@ fun TargetPoolSettingsBottomSheet(
                     }
                 }
             }
+        }
         }
     }
 }

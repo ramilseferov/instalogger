@@ -387,7 +387,9 @@ class ExtractoAdapter(BaseProviderAdapter):
         newer_than: Optional[str] = None,
     ) -> AdapterResponse:
         clean = username.strip().lstrip("@").lower()
-        safe_limit = 500 if (not limit or int(limit) <= 0) else max(1, min(int(limit), 2000))
+        base_limit = 500 if (not limit or int(limit) <= 0) else max(1, min(int(limit), 2000))
+        known_rem = _opt_int(slot.get("remote_remaining"))
+        safe_limit = max(1, known_rem - 2) if (known_rem is not None and 0 < known_rem < base_limit) else base_limit
         wait_sec = 240.0 if safe_limit >= 200 else (150.0 if safe_limit >= 50 else 90.0)
         res = self._run_parser(
             slot,
@@ -403,6 +405,8 @@ class ExtractoAdapter(BaseProviderAdapter):
             max_items=safe_limit,
         )
         if res.status not in ("SUCCESS", "PARTIAL"):
+            if res.status == "QUOTA_EXCEEDED" and known_rem is not None and known_rem > 5:
+                res.status = "API_ERROR"
             return res
         was_partial = res.status == "PARTIAL"
         edges: List[Dict[str, Any]] = []
@@ -445,7 +449,12 @@ class ExtractoAdapter(BaseProviderAdapter):
         global_base_url: str = "",
     ) -> AdapterResponse:
         clean = shortcode.strip().split("/")[0].split("?")[0]
-        req_max = 0 if (not limit or int(limit) <= 0 or int(limit) >= 10_000) else max(1, min(int(limit), 10_000))
+        base_max = 0 if (not limit or int(limit) <= 0 or int(limit) >= 10_000) else max(1, min(int(limit), 10_000))
+        known_rem = _opt_int(slot.get("remote_remaining"))
+        if known_rem is not None and known_rem > 0 and (base_max == 0 or base_max > known_rem):
+            req_max = max(1, known_rem - 2)
+        else:
+            req_max = base_max
         wait_sec = 240.0 if (req_max == 0 or req_max >= 500) else (150.0 if req_max >= 150 else 90.0)
         max_items = 25_000 if req_max == 0 else req_max
         res = self._run_parser(
@@ -457,6 +466,8 @@ class ExtractoAdapter(BaseProviderAdapter):
             max_items=max_items,
         )
         if res.status not in ("SUCCESS", "PARTIAL"):
+            if res.status == "QUOTA_EXCEEDED" and known_rem is not None and known_rem > 5:
+                res.status = "API_ERROR"
             return res
         was_partial = res.status == "PARTIAL"
 

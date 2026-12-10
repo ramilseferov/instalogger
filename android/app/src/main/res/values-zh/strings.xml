@@ -1292,4 +1292,9 @@
     <string name="comment_archive_blocked_hint">请关联 Instagram 会话或检查云端 API 密钥。</string>
     <string name="comment_archive_notif_blocked_title">评论访问受限（@%1$s）</string>
     <string name="comments_select_all_count">全选 (%1$d)</string>
+    <string name="gateway_add_key_subtitle">选择服务商，输入 API 密钥并设置配额限制。</string>
+    <string name="exit_confirm_title">退出 InstaLogger</string>
+    <string name="exit_confirm_message">确定要关闭应用吗？后台监控服务将继续保持运行。</string>
+    <string name="exit_confirm_stay">取消</string>
+    <string name="exit_confirm_exit">退出</string>
 </resources>

@@ -1292,4 +1292,9 @@
     <string name="comment_archive_blocked_hint">Verbinde eine Instagram-Sitzung oder prüfe deine Cloud-API-Schlüssel.</string>
     <string name="comment_archive_notif_blocked_title">Kommentarzugriff blockiert (@%1$s)</string>
     <string name="comments_select_all_count">Alle auswählen (%1$d)</string>
+    <string name="gateway_add_key_subtitle">Anbieter wählen, API-Schlüssel eingeben und Kontingente festlegen.</string>
+    <string name="exit_confirm_title">InstaLogger beenden</string>
+    <string name="exit_confirm_message">Möchtest du die App wirklich schließen? Die Hintergrundüberwachung bleibt aktiv.</string>
+    <string name="exit_confirm_stay">Bleiben</string>
+    <string name="exit_confirm_exit">Beenden</string>
 </resources>

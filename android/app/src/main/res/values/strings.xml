@@ -1504,4 +1504,9 @@
     <string name="gateway_endpoint_clear">Clear</string>
     <string name="gateway_toast_url_cleared">Custom endpoint cleared</string>
     <string name="gateway_status_daily_cap">Daily limit</string>
+    <string name="gateway_add_key_subtitle">Choose a provider, enter your API key, and set quota limits.</string>
+    <string name="exit_confirm_title">Exit InstaLogger</string>
+    <string name="exit_confirm_message">Are you sure you want to close the app? Background monitoring will remain active.</string>
+    <string name="exit_confirm_stay">Stay</string>
+    <string name="exit_confirm_exit">Exit</string>
 </resources>

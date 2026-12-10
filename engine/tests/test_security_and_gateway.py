@@ -322,6 +322,30 @@ class MultiProviderGatewayTests(unittest.TestCase):
             self.assertEqual(c_res.data[0]["media_type"], "gif")
             self.assertEqual(c_res.data[0]["media_key"], "gif_123")
 
+            low_credit_slot = {
+                "id": "k_ext_low",
+                "api_key": "ext_test123",
+                "provider": "extracto",
+                "plan": "free",
+                "remote_remaining": 120,
+            }
+            m_req.reset_mock()
+            m_req.return_value = (402, json.dumps({"error": "Not enough credits."}), {}, 40, None)
+            p_res = adapter.fetch_posts(low_credit_slot, "nasa", limit=250)
+            self.assertEqual(p_res.status, "API_ERROR")
+            sent_body = m_req.call_args.kwargs["json_body"]["input"]
+            self.assertEqual(sent_body["resultsLimit"], 118)
+
+            zero_credit_slot = {
+                "id": "k_ext_zero",
+                "api_key": "ext_test123",
+                "provider": "extracto",
+                "plan": "free",
+                "remote_remaining": 2,
+            }
+            p_zero = adapter.fetch_posts(zero_credit_slot, "nasa", limit=25)
+            self.assertEqual(p_zero.status, "QUOTA_EXCEEDED")
+
     def test_hasdata_adapter_credits_gif_and_carousel_slides(self):
         import json
         from engine.gateway_providers.hasdata import HasDataAdapter

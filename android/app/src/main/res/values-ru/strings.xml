@@ -1389,4 +1389,9 @@
     <string name="gateway_endpoint_clear">Очистить</string>
     <string name="gateway_toast_url_cleared">Пользовательский URL очищен</string>
     <string name="gateway_status_daily_cap">Дневной лимит</string>
+    <string name="gateway_add_key_subtitle">Выберите провайдера, введите API-ключ и настройте лимиты квоты.</string>
+    <string name="exit_confirm_title">Выход из приложения</string>
+    <string name="exit_confirm_message">Вы уверены, что хотите закрыть приложение? Фоновый мониторинг продолжит работу.</string>
+    <string name="exit_confirm_stay">Остаться</string>
+    <string name="exit_confirm_exit">Выйти</string>
 </resources>
