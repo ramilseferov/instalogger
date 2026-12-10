@@ -5,12 +5,13 @@ use std::time::Duration;
 use crate::api::ApiError;
 use crate::cli::CommentsCmd;
 use crate::commands::{with_auth, AppCtx};
-use crate::i18n::{tr, Key};
+use crate::i18n::{loc, t_yes_no, tr, Key};
 use crate::output::format_relative_time;
 use crate::output::progress::spinner;
 use crate::output::table::{render_responsive, Column};
 
 pub async fn run(ctx: &AppCtx, action: CommentsCmd) -> Result<(), ApiError> {
+    let l = ctx.lang;
     match action {
         CommentsCmd::Ls {
             target,
@@ -61,22 +62,23 @@ pub async fn run(ctx: &AppCtx, action: CommentsCmd) -> Result<(), ApiError> {
                 return Ok(());
             }
             let heading = match shortcode.as_deref() {
-                Some(sc) => format!("Comments · /p/{} ({})", sc, total),
-                None => format!("Comments · @{} ({})", t.username, total),
+                Some(sc) => format!("{} · /p/{} ({})", tr(l, Key::TabComments), sc, total),
+                None => format!("{} · @{} ({})", tr(l, Key::TabComments), t.username, total),
             };
             ctx.out.section(&heading);
             if slice.is_empty() {
-                ctx.out.warn(tr(ctx.lang, Key::EmptyComments));
+                ctx.out.warn(tr(l, Key::EmptyComments));
                 return Ok(());
             }
             let show_post_col = shortcode.is_none();
-            let mut cols = vec![Column::new("Author", 18, 1)];
+            let mut cols = vec![Column::new(loc(l, "Müəllif", "Author", "Автор", "Yazar"), 18, 1)];
             if show_post_col {
-                cols.push(Column::new("Post", 12, 2));
+                cols.push(Column::new(loc(l, "Post", "Post", "Пост", "Gönderi"), 12, 2));
             }
-            cols.push(Column::new("Comment", 34, 1));
-            cols.push(Column::new("Likes", 6, 2).right());
-            cols.push(Column::new("When", 7, 2).right());
+            cols.push(Column::new(loc(l, "Şərh", "Comment", "Комментарий", "Yorum"), 34, 1));
+            cols.push(Column::new(loc(l, "Bəyənmə", "Likes", "Лайки", "Beğeni"), 6, 2).right());
+            cols.push(Column::new(loc(l, "Vaxt", "When", "Когда", "Zaman"), 7, 2).right());
+            let del_tag = loc(l, "[SİLİNMİŞ] ", "[DELETED] ", "[УДАЛЁН] ", "[SİLİNDİ] ");
             let rows = slice
                 .iter()
                 .map(|c| {
@@ -85,7 +87,7 @@ pub async fn run(ctx: &AppCtx, action: CommentsCmd) -> Result<(), ApiError> {
                     } else {
                         ""
                     };
-                    let del = if c.is_deleted { "[DELETED] " } else { "" };
+                    let del = if c.is_deleted { del_tag } else { "" };
                     let gif = if c.media_url.as_deref().is_some_and(|u| !u.is_empty())
                         || c.media_type.as_deref().is_some_and(|m| !m.is_empty())
                     {
@@ -112,7 +114,14 @@ pub async fn run(ctx: &AppCtx, action: CommentsCmd) -> Result<(), ApiError> {
             limit,
         } => {
             let t = with_auth(ctx, || ctx.api.resolve_target(&target)).await?;
-            let sp = spinner(&ctx.out, &format!("Syncing comments for /p/{}...", shortcode));
+            let sp = spinner(
+                &ctx.out,
+                &format!(
+                    "{} /p/{}...",
+                    loc(l, "Şərhlər sinxronizasiya edilir:", "Syncing comments for", "Синхронизация комментариев", "Yorumlar eşitleniyor:"),
+                    shortcode
+                ),
+            );
             let resp =
                 with_auth(ctx, || ctx.api.sync_post_comments(&t.id, &shortcode, limit)).await;
             sp.finish_and_clear();
@@ -126,8 +135,12 @@ pub async fn run(ctx: &AppCtx, action: CommentsCmd) -> Result<(), ApiError> {
                     .and_then(|v| v.as_u64())
                     .unwrap_or(0);
                 ctx.out.ok(&format!(
-                    "Synced {} comments for /p/{} ({} marked deleted)",
-                    count, shortcode, deleted
+                    "/p/{}: {} {} ({} {})",
+                    shortcode,
+                    count,
+                    loc(l, "şərh sinxronizasiya edildi", "comments synced", "комм. синхронизировано", "yorum eşitlendi"),
+                    deleted,
+                    loc(l, "silinmiş", "marked deleted", "удалённых", "silinen")
                 ));
             }
             Ok(())
@@ -148,7 +161,11 @@ pub async fn run(ctx: &AppCtx, action: CommentsCmd) -> Result<(), ApiError> {
                 if ctx.out.json {
                     ctx.out.print_json(&json!({ "saved_to": path, "bytes": body.len() }));
                 } else {
-                    ctx.out.ok(&format!("Exported comments to {:?}", path));
+                    ctx.out.ok(&format!(
+                        "{} {:?}",
+                        loc(l, "Şərhlər ixrac edildi:", "Exported comments to", "Комментарии сохранены в", "Yorumlar dışa aktarıldı:"),
+                        path
+                    ));
                 }
             } else {
                 print!("{}", body);
@@ -173,8 +190,11 @@ pub async fn run(ctx: &AppCtx, action: CommentsCmd) -> Result<(), ApiError> {
             }
             if !watch {
                 ctx.out.ok(&format!(
-                    "Batch comment archive started for @{} ({} posts)",
-                    t.username, job.total_posts
+                    "@{} — {} ({} {})",
+                    t.username,
+                    loc(l, "toplu şərh arxivi başladı", "batch comment archive started", "пакетный архив комментариев запущен", "toplu yorum arşivi başladı"),
+                    job.total_posts,
+                    loc(l, "post", "posts", "пост.", "gönderi")
                 ));
                 return Ok(());
             }
@@ -183,7 +203,7 @@ pub async fn run(ctx: &AppCtx, action: CommentsCmd) -> Result<(), ApiError> {
                 let b = ProgressBar::new(job.total_posts.max(1) as u64);
                 b.set_style(
                     ProgressStyle::with_template(
-                        "{spinner:.cyan} [{bar:24.cyan/dim}] {pos}/{len} posts · {msg}",
+                        "{spinner:.cyan} [{bar:24.cyan/dim}] {pos}/{len} · {msg}",
                     )
                     .unwrap_or_else(|_| ProgressStyle::default_bar())
                     .progress_chars(if ctx.out.caps.unicode { "█▓░" } else { "#>-" }),
@@ -198,19 +218,24 @@ pub async fn run(ctx: &AppCtx, action: CommentsCmd) -> Result<(), ApiError> {
                 pb.set_length(st.total_posts.max(1) as u64);
                 pb.set_position(st.processed_posts as u64);
                 pb.set_message(format!(
-                    "{} comments · {}",
+                    "{} {} · {}",
                     st.total_comments_collected,
-                    st.current_shortcode.as_deref().unwrap_or("done")
+                    loc(l, "şərh", "comments", "комм.", "yorum"),
+                    st.current_shortcode.as_deref().unwrap_or(loc(l, "hazır", "done", "готово", "bitti"))
                 ));
                 if !st.running {
                     if ctx.out.json {
                         ctx.out.print_json(&st);
                     } else {
                         pb.finish_with_message(format!(
-                            "Finished: {} comments across {}/{} posts (failed: {})",
+                            "{}: {} {} · {}/{} {} ({}: {})",
+                            loc(l, "Tamamlandı", "Finished", "Завершено", "Tamamlandı"),
                             st.total_comments_collected,
+                            loc(l, "şərh", "comments", "комм.", "yorum"),
                             st.succeeded_posts,
                             st.total_posts,
+                            loc(l, "post", "posts", "пост.", "gönderi"),
+                            tr(l, Key::Failed),
                             st.failed_posts
                         ));
                     }
@@ -219,7 +244,13 @@ pub async fn run(ctx: &AppCtx, action: CommentsCmd) -> Result<(), ApiError> {
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_millis(800)) => {}
                     _ = tokio::signal::ctrl_c() => {
-                        pb.abandon_with_message("Detached (job continues in background)");
+                        pb.abandon_with_message(loc(
+                            l,
+                            "Ayrıldı (tapşırıq arxa planda davam edir)",
+                            "Detached (job continues in background)",
+                            "Отключено (задача продолжается в фоне)",
+                            "Ayrıldı (iş arka planda devam ediyor)",
+                        ));
                         break;
                     }
                 }
@@ -233,19 +264,22 @@ pub async fn run(ctx: &AppCtx, action: CommentsCmd) -> Result<(), ApiError> {
                 ctx.out.print_json(&st);
                 return Ok(());
             }
-            ctx.out
-                .section(&format!("Batch Comment Archive · @{}", t.username));
-            ctx.out.kv("Running", if st.running { "Yes" } else { "No" });
+            ctx.out.section(&format!(
+                "{} · @{}",
+                loc(l, "Toplu Şərh Arxivi", "Batch Comment Archive", "Пакетный архив комментариев", "Toplu Yorum Arşivi"),
+                t.username
+            ));
+            ctx.out.kv(loc(l, "İşləyir", "Running", "Выполняется", "Çalışıyor"), t_yes_no(l, st.running));
             ctx.out.kv(
-                "Progress",
-                &format!("{}/{} posts", st.processed_posts, st.total_posts),
+                loc(l, "İrəliləyiş", "Progress", "Прогресс", "İlerleme"),
+                &format!("{}/{} {}", st.processed_posts, st.total_posts, loc(l, "post", "posts", "пост.", "gönderi")),
             );
-            ctx.out.kv("Comments Saved", &st.total_comments_collected.to_string());
+            ctx.out.kv(loc(l, "Saxlanılan Şərh", "Comments Saved", "Сохранено комментариев", "Kaydedilen Yorum"), &st.total_comments_collected.to_string());
             if let Some(sc) = st.current_shortcode {
-                ctx.out.kv("Current Post", &sc);
+                ctx.out.kv(loc(l, "Cari Post", "Current Post", "Текущий пост", "Mevcut Gönderi"), &sc);
             }
             if let Some(err) = st.last_error {
-                ctx.out.kv("Last Error", &err);
+                ctx.out.kv(loc(l, "Son Xəta", "Last Error", "Последняя ошибка", "Son Hata"), &err);
             }
             Ok(())
         }
@@ -255,7 +289,11 @@ pub async fn run(ctx: &AppCtx, action: CommentsCmd) -> Result<(), ApiError> {
             if ctx.out.json {
                 ctx.out.print_json(&resp);
             } else {
-                ctx.out.ok(&format!("Cancel requested for @{}", t.username));
+                ctx.out.ok(&format!(
+                    "@{} — {}",
+                    t.username,
+                    loc(l, "ləğv sorğusu göndərildi", "cancel requested", "запрошена отмена", "iptal isteği gönderildi")
+                ));
             }
             Ok(())
         }

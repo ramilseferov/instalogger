@@ -1,13 +1,14 @@
 use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::api::dto::NetworkShieldConfig;
-use crate::i18n::{tr, Key};
+use crate::i18n::{loc, t_on_off, t_shield_mode, tr, Key};
 
 use super::super::{App, BgResult, ConfirmAction, InputAction, Modal, ToastKind};
 
 impl App {
     pub(super) fn key_shield(&mut self, key: KeyEvent) {
         let len = self.shield.proxies.len();
+        let l = self.lang;
         match key.code {
             KeyCode::Down | KeyCode::Char('j') if len > 0 => {
                 self.shield_selected = (self.shield_selected + 1).min(len - 1);
@@ -23,11 +24,20 @@ impl App {
                     "proxy" => "smart".into(),
                     _ => "direct".into(),
                 };
-                let label = format!("Shield mode: {}", cfg.mode);
+                let label = format!("{}: {}", tr(l, Key::ShieldMode), t_shield_mode(l, &cfg.mode));
                 self.spawn_shield_config(cfg, label);
             }
             KeyCode::Char('r') => {
-                self.toast(ToastKind::Info, "Rotating exit IP...");
+                self.toast(
+                    ToastKind::Info,
+                    loc(
+                        l,
+                        "Çıxış IP dəyişdirilir...",
+                        "Rotating exit IP...",
+                        "Смена выходного IP...",
+                        "Çıkış IP döndürülüyor...",
+                    ),
+                );
                 let (api, tx) = (self.api.clone(), self.bg_tx.clone());
                 tokio::spawn(async move {
                     match api.rotate_network_ip().await {
@@ -41,7 +51,16 @@ impl App {
                 });
             }
             KeyCode::Char('t') => {
-                self.toast(ToastKind::Info, "Probing active route...");
+                self.toast(
+                    ToastKind::Info,
+                    loc(
+                        l,
+                        "Aktiv marşrut yoxlanılır...",
+                        "Probing active route...",
+                        "Проверка активного маршрута...",
+                        "Aktif rota test ediliyor...",
+                    ),
+                );
                 let (api, tx) = (self.api.clone(), self.bg_tx.clone());
                 tokio::spawn(async move {
                     match api.test_network_route().await {
@@ -57,19 +76,19 @@ impl App {
             KeyCode::Char('K') => {
                 let mut cfg = self.shield.config.clone();
                 cfg.kill_switch_enabled = !cfg.kill_switch_enabled;
-                let msg = format!("Kill-Switch: {}", if cfg.kill_switch_enabled { "ON" } else { "OFF" });
+                let msg = format!("{}: {}", tr(l, Key::ShieldKillSwitch), t_on_off(l, cfg.kill_switch_enabled));
                 self.spawn_shield_config(cfg, msg);
             }
             KeyCode::Char('o') => {
                 let mut cfg = self.shield.config.clone();
                 cfg.auto_rotate_on_rate_limit = !cfg.auto_rotate_on_rate_limit;
-                let msg = format!("Auto-Rotate: {}", if cfg.auto_rotate_on_rate_limit { "ON" } else { "OFF" });
+                let msg = format!("{}: {}", tr(l, Key::ShieldAutoRotate), t_on_off(l, cfg.auto_rotate_on_rate_limit));
                 self.spawn_shield_config(cfg, msg);
             }
             KeyCode::Char('y') => {
                 let mut cfg = self.shield.config.clone();
                 cfg.sticky_session_protection = !cfg.sticky_session_protection;
-                let msg = format!("Sticky Session: {}", if cfg.sticky_session_protection { "ON" } else { "OFF" });
+                let msg = format!("{}: {}", tr(l, Key::ShieldSticky), t_on_off(l, cfg.sticky_session_protection));
                 self.spawn_shield_config(cfg, msg);
             }
             KeyCode::Char('b') => {
@@ -79,7 +98,7 @@ impl App {
                     "snowflake" => "obfs4".into(),
                     _ => "none".into(),
                 };
-                let msg = format!("Tor bridge mode: {}", cfg.tor_bridge_mode);
+                let msg = format!("{}: {}", tr(l, Key::ShieldBridges), cfg.tor_bridge_mode);
                 self.spawn_shield_config(cfg, msg);
             }
             KeyCode::Char('e') => {
@@ -89,43 +108,73 @@ impl App {
                 } else {
                     "external".into()
                 };
-                let msg = format!("Tor engine: {}", cfg.tor_engine_source);
+                let eng = if cfg.tor_engine_source == "external" {
+                    loc(l, "xarici", "external", "внешний", "harici")
+                } else {
+                    loc(l, "daxili", "embedded", "встроенный", "dahili")
+                };
+                let msg = format!(
+                    "{}: {}",
+                    loc(l, "Tor mühərriki", "Tor engine", "Движок Tor", "Tor motoru"),
+                    eng
+                );
                 self.spawn_shield_config(cfg, msg);
             }
             KeyCode::Char('s') => {
                 let mut cfg = self.shield.config.clone();
                 cfg.routing_scope.media_downloads = !cfg.routing_scope.media_downloads;
                 let msg = format!(
-                    "Media via Shield: {}",
-                    if cfg.routing_scope.media_downloads { "ON" } else { "OFF (Direct Fast)" }
+                    "{}: {}",
+                    loc(l, "Media (Qalxan)", "Media via Shield", "Медиа через Щит", "Kalkan ile Medya"),
+                    if cfg.routing_scope.media_downloads {
+                        tr(l, Key::ShieldViaShield)
+                    } else {
+                        tr(l, Key::ShieldDirectFast)
+                    }
                 );
                 self.spawn_shield_config(cfg, msg);
             }
             KeyCode::Char('A') => {
                 let mut cfg = self.shield.config.clone();
                 cfg.routing_scope.instagram_api = !cfg.routing_scope.instagram_api;
-                let msg = format!("API via Shield: {}", if cfg.routing_scope.instagram_api { "ON" } else { "OFF" });
+                let msg = format!(
+                    "API ({}): {}",
+                    tr(l, Key::ShieldViaShield),
+                    t_on_off(l, cfg.routing_scope.instagram_api)
+                );
                 self.spawn_shield_config(cfg, msg);
             }
             KeyCode::Char('W') => {
                 let mut cfg = self.shield.config.clone();
                 cfg.routing_scope.webview = !cfg.routing_scope.webview;
-                let msg = format!("Web via Shield: {}", if cfg.routing_scope.webview { "ON" } else { "OFF" });
+                let msg = format!(
+                    "Web ({}): {}",
+                    tr(l, Key::ShieldViaShield),
+                    t_on_off(l, cfg.routing_scope.webview)
+                );
                 self.spawn_shield_config(cfg, msg);
             }
             KeyCode::Char('G') => {
                 let mut cfg = self.shield.config.clone();
                 cfg.routing_scope.gateway_and_updates = !cfg.routing_scope.gateway_and_updates;
                 let msg = format!(
-                    "Gateway via Shield: {}",
-                    if cfg.routing_scope.gateway_and_updates { "ON" } else { "OFF" }
+                    "Gateway ({}): {}",
+                    tr(l, Key::ShieldViaShield),
+                    t_on_off(l, cfg.routing_scope.gateway_and_updates)
                 );
                 self.spawn_shield_config(cfg, msg);
             }
             KeyCode::Char('E') => {
                 self.modal = Some(Modal::Input {
-                    title: "External Tor SOCKS5".into(),
-                    hint: "host:port (e.g. 127.0.0.1:9050)".into(),
+                    title: loc(l, "Xarici Tor SOCKS5", "External Tor SOCKS5", "Внешний Tor SOCKS5", "Harici Tor SOCKS5").into(),
+                    hint: loc(
+                        l,
+                        "host:port (məs. 127.0.0.1:9050)",
+                        "host:port (e.g. 127.0.0.1:9050)",
+                        "host:port (напр. 127.0.0.1:9050)",
+                        "host:port (örn. 127.0.0.1:9050)",
+                    )
+                    .into(),
                     value: format!(
                         "{}:{}",
                         self.shield.config.external_tor_host, self.shield.config.external_tor_port
@@ -136,8 +185,22 @@ impl App {
             }
             KeyCode::Char('B') => {
                 self.modal = Some(Modal::Input {
-                    title: "Custom obfs4 Bridges".into(),
-                    hint: "Separate bridge lines with ';' (empty to clear)".into(),
+                    title: loc(
+                        l,
+                        "Fərdi obfs4 Körpüləri",
+                        "Custom obfs4 Bridges",
+                        "Свои мосты obfs4",
+                        "Özel obfs4 Köprüleri",
+                    )
+                    .into(),
+                    hint: loc(
+                        l,
+                        "Körpü sətirlərini ';' ilə ayırın (təmizləmək üçün boş buraxın)",
+                        "Separate bridge lines with ';' (empty to clear)",
+                        "Разделяйте строки мостов через ';' (пусто — очистить)",
+                        "Köprü satırlarını ';' ile ayırın (temizlemek için boş bırakın)",
+                    )
+                    .into(),
                     value: self.shield.config.custom_bridge_lines.join("; "),
                     masked: false,
                     action: InputAction::EditTorBridges,
@@ -150,7 +213,11 @@ impl App {
                 );
                 self.toast(
                     ToastKind::Info,
-                    if tor_running { "Stopping Tor..." } else { "Starting Tor..." },
+                    if tor_running {
+                        loc(l, "Tor dayandırılır...", "Stopping Tor...", "Остановка Tor...", "Tor durduruluyor...")
+                    } else {
+                        loc(l, "Tor başladılır...", "Starting Tor...", "Запуск Tor...", "Tor başlatılıyor...")
+                    },
                 );
                 let (api, tx) = (self.api.clone(), self.bg_tx.clone());
                 tokio::spawn(async move {
@@ -172,7 +239,17 @@ impl App {
                             if let Some(err_msg) = tor_err {
                                 let _ = tx.send(BgResult::Toast(ToastKind::Err, err_msg)).await;
                             } else {
-                                let msg = if tor_running { "Tor stopped" } else { "Tor start requested" };
+                                let msg = if tor_running {
+                                    loc(l, "Tor dayandırıldı", "Tor stopped", "Tor остановлен", "Tor durduruldu")
+                                } else {
+                                    loc(
+                                        l,
+                                        "Tor başladılma sorğusu göndərildi",
+                                        "Tor start requested",
+                                        "Запущен старт Tor",
+                                        "Tor başlatma istendi",
+                                    )
+                                };
                                 let _ = tx.send(BgResult::Toast(ToastKind::Ok, msg.into())).await;
                             }
                         }
@@ -185,9 +262,31 @@ impl App {
             KeyCode::Char('T') => {
                 let ids: Vec<String> = self.shield.proxies.iter().map(|p| p.id.clone()).collect();
                 if ids.is_empty() {
-                    self.toast(ToastKind::Warn, "No proxies to test");
+                    self.toast(
+                        ToastKind::Warn,
+                        loc(
+                            l,
+                            "Yoxlamaq üçün proxy yoxdur",
+                            "No proxies to test",
+                            "Нет прокси для проверки",
+                            "Test edilecek proxy yok",
+                        ),
+                    );
                 } else {
-                    self.toast(ToastKind::Info, format!("Testing {} proxy node(s)...", ids.len()));
+                    self.toast(
+                        ToastKind::Info,
+                        format!(
+                            "{} {}...",
+                            ids.len(),
+                            loc(
+                                l,
+                                "proxy yoxlanılır",
+                                "proxy node(s) testing",
+                                "прокси проверяется",
+                                "proxy test ediliyor",
+                            )
+                        ),
+                    );
                     let (api, tx) = (self.api.clone(), self.bg_tx.clone());
                     tokio::spawn(async move {
                         let mut ok_cnt = 0usize;
@@ -206,7 +305,14 @@ impl App {
                         let _ = tx
                             .send(BgResult::Toast(
                                 ToastKind::Ok,
-                                format!("Tested {}: {}/{} healthy", ids.len(), ok_cnt, ids.len()),
+                                format!(
+                                    "{} {}: {}/{} {}",
+                                    loc(l, "Yoxlandı", "Tested", "Проверено", "Test edildi"),
+                                    ids.len(),
+                                    ok_cnt,
+                                    ids.len(),
+                                    tr(l, Key::ShieldHealthy),
+                                ),
                             ))
                             .await;
                     });
@@ -214,8 +320,22 @@ impl App {
             }
             KeyCode::Char('a') => {
                 self.modal = Some(Modal::Input {
-                    title: "Add Proxy to Pool".into(),
-                    hint: "socks5h://[user:pass@]host:port or http://host:port".into(),
+                    title: loc(
+                        l,
+                        "Hovuza Proxy Əlavə Et",
+                        "Add Proxy to Pool",
+                        "Добавить прокси в пул",
+                        "Havuza Proxy Ekle",
+                    )
+                    .into(),
+                    hint: loc(
+                        l,
+                        "socks5h://[istifadəçi:şifrə@]host:port və ya http://host:port",
+                        "socks5h://[user:pass@]host:port or http://host:port",
+                        "socks5h://[user:pass@]host:port или http://host:port",
+                        "socks5h://[kullanıcı:şifre@]host:port veya http://host:port",
+                    )
+                    .into(),
                     value: String::new(),
                     masked: false,
                     action: InputAction::AddShieldProxy,
@@ -228,7 +348,19 @@ impl App {
                         match api.toggle_network_proxy(&p.id).await {
                             Ok(st) => {
                                 let _ = tx.send(BgResult::Shield(st)).await;
-                                let _ = tx.send(BgResult::Toast(ToastKind::Ok, "Proxy toggled".into())).await;
+                                let _ = tx
+                                    .send(BgResult::Toast(
+                                        ToastKind::Ok,
+                                        loc(
+                                            l,
+                                            "Proxy vəziyyəti dəyişdi",
+                                            "Proxy toggled",
+                                            "Статус прокси переключён",
+                                            "Proxy durumu değiştirildi",
+                                        )
+                                        .into(),
+                                    ))
+                                    .await;
                             }
                             Err(e) => {
                                 let _ = tx.send(BgResult::Toast(ToastKind::Err, e.to_string())).await;
@@ -239,7 +371,14 @@ impl App {
             }
             KeyCode::Enter => {
                 if let Some(p) = self.shield.proxies.get(self.shield_selected).cloned() {
-                    self.toast(ToastKind::Info, format!("Testing {}...", p.safe_uri));
+                    self.toast(
+                        ToastKind::Info,
+                        format!(
+                            "{} {}...",
+                            loc(l, "Yoxlanılır:", "Testing", "Проверка", "Test ediliyor:"),
+                            p.safe_uri
+                        ),
+                    );
                     let (api, tx) = (self.api.clone(), self.bg_tx.clone());
                     tokio::spawn(async move {
                         let _ = api.select_network_proxy(&p.id).await;
@@ -257,8 +396,12 @@ impl App {
             KeyCode::Char('d') => {
                 if let Some(p) = self.shield.proxies.get(self.shield_selected).cloned() {
                     self.modal = Some(Modal::Confirm {
-                        title: tr(self.lang, Key::ConfirmDeleteTitle).into(),
-                        message: format!("Remove proxy {}?", p.safe_uri),
+                        title: tr(l, Key::ConfirmDeleteTitle).into(),
+                        message: format!(
+                            "{} {}?",
+                            loc(l, "Proxy silinsin:", "Remove proxy", "Удалить прокси", "Proxy kaldırılsın mı:"),
+                            p.safe_uri
+                        ),
                         action: ConfirmAction::DeleteShieldProxy(p.id),
                     });
                 }

@@ -6,6 +6,8 @@ use crate::api::dto::{
     RelationshipUser, Target,
 };
 
+use crate::i18n::{loc, t_target_status, tr, Key};
+
 use super::{App, PaletteCmd, PaletteEntry, Workspace};
 
 impl App {
@@ -167,28 +169,53 @@ impl App {
     }
 
     pub fn build_palette_matches(&self, query: &str) -> Vec<PaletteEntry> {
+        let l = self.lang;
         let q = query.trim().to_ascii_lowercase();
         let mut all = Vec::new();
+        let ws_word = loc(l, "Bölmə", "Workspace", "Раздел", "Alan");
         for ws in Workspace::ALL {
             all.push(PaletteEntry {
-                label: ws.label(self.lang).to_string(),
-                detail: format!("Workspace [{}]", (ws as usize) + 1),
+                label: ws.label(l).to_string(),
+                detail: format!("{} [{}]", ws_word, (ws as usize) + 1),
                 cmd: PaletteCmd::SwitchWorkspace(ws),
             });
         }
+        let flw_word = tr(l, Key::LblFollowers).to_ascii_lowercase();
         for t in &self.targets {
             all.push(PaletteEntry {
                 label: format!("@{}", t.username),
-                detail: format!("{} followers · {}", t.followers_count, t.status),
+                detail: format!("{} {} · {}", t.followers_count, flw_word, t_target_status(l, &t.status)),
                 cmd: PaletteCmd::OpenProfile(t.id.clone()),
             });
         }
+        let act_tag = loc(l, "Əməliyyat", "Action", "Действие", "İşlem");
+        let daemon_tag = loc(l, "Servis", "Daemon", "Служба", "Servis");
         let actions = [
-            ("Pause All Downloads", "Action", PaletteCmd::PauseAllDownloads),
-            ("Resume All Downloads", "Action", PaletteCmd::ResumeAllDownloads),
-            ("Test Cloud API Gateway", "Action", PaletteCmd::TestGateway),
-            ("Refresh All Data", "Action", PaletteCmd::RefreshAll),
-            ("Restart Background Service", "Daemon", PaletteCmd::RestartDaemon),
+            (
+                loc(l, "Bütün yükləmələri dayandır", "Pause All Downloads", "Приостановить все загрузки", "Tüm indirmeleri duraklat"),
+                act_tag,
+                PaletteCmd::PauseAllDownloads,
+            ),
+            (
+                loc(l, "Bütün yükləmələri davam etdir", "Resume All Downloads", "Возобновить все загрузки", "Tüm indirmeleri sürdür"),
+                act_tag,
+                PaletteCmd::ResumeAllDownloads,
+            ),
+            (
+                loc(l, "Cloud API Gateway-i test et", "Test Cloud API Gateway", "Проверить Cloud API Gateway", "Cloud API Gateway'i test et"),
+                act_tag,
+                PaletteCmd::TestGateway,
+            ),
+            (
+                loc(l, "Bütün məlumatları yenilə", "Refresh All Data", "Обновить все данные", "Tüm verileri yenile"),
+                act_tag,
+                PaletteCmd::RefreshAll,
+            ),
+            (
+                loc(l, "Arxa plan servisini yenidən başlat", "Restart Background Service", "Перезапустить фоновую службу", "Arka plan servisini yeniden başlat"),
+                daemon_tag,
+                PaletteCmd::RestartDaemon,
+            ),
         ];
         for (label, detail, cmd) in actions {
             all.push(PaletteEntry {
@@ -199,8 +226,8 @@ impl App {
         }
         if self.auth.enabled {
             all.push(PaletteEntry {
-                label: "Lock Dashboard".into(),
-                detail: "Security".into(),
+                label: loc(l, "Paneli kilidlə", "Lock Dashboard", "Заблокировать панель", "Paneli kilitle").into(),
+                detail: loc(l, "Təhlükəsizlik", "Security", "Безопасность", "Güvenlik").into(),
                 cmd: PaletteCmd::LockNow,
             });
         }

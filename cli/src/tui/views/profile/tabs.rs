@@ -7,7 +7,7 @@ use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
 use ratatui::Frame;
 
 use crate::api::dto::Target;
-use crate::i18n::{t_on_off, tr, Key};
+use crate::i18n::{loc, t_on_off, t_target_status, tr, Key};
 use crate::output::table::truncate_display;
 use crate::output::{format_bytes, format_relative_time};
 use crate::tui::app::App;
@@ -20,8 +20,8 @@ pub(super) fn render_media(f: &mut Frame, area: Rect, app: &App) {
     let filter_lbl = match app.detail_media_filter {
         1 => tr(l, Key::LblPosts),
         2 => "Reels",
-        3 => "Stories",
-        4 => "Highlights",
+        3 => loc(l, "Hekayələr", "Stories", "Истории", "Hikayeler"),
+        4 => loc(l, "Önə çıxanlar", "Highlights", "Актуальное", "Öne çıkanlar"),
         5 => tr(l, Key::LblVanished),
         _ => tr(l, Key::All),
     };
@@ -56,7 +56,11 @@ pub(super) fn render_media(f: &mut Frame, area: Rect, app: &App) {
     let items: Vec<ListItem> = filtered
         .iter()
         .map(|m| {
-            let vanish = if m.is_vanished { " [VANISHED]" } else { "" };
+            let vanish = if m.is_vanished {
+                format!(" [{}]", tr(l, Key::LblVanished).to_uppercase())
+            } else {
+                String::new()
+            };
             let cap = m
                 .caption
                 .as_deref()
@@ -91,7 +95,12 @@ pub(super) fn render_avatars(f: &mut Frame, area: Rect, app: &App) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(p.style_border(true))
-        .title(format!(" {} ({}) · [Enter] View ", tr(l, Key::TabAvatars), app.detail_avatars.len()));
+        .title(format!(
+            " {} ({}) · [Enter] {} ",
+            tr(l, Key::TabAvatars),
+            app.detail_avatars.len(),
+            loc(l, "Bax", "View", "Просмотр", "Görüntüle"),
+        ));
 
     if app.detail_avatars.is_empty() {
         f.render_widget(
@@ -142,7 +151,12 @@ pub(super) fn render_followers(f: &mut Frame, area: Rect, app: &App) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(p.style_border(true))
-        .title(format!(" {} · [f] Switch{} ", kind_lbl, search_part));
+        .title(format!(
+            " {} · [f] {}{} ",
+            kind_lbl,
+            loc(l, "Dəyiş", "Switch", "Сменить", "Değiştir"),
+            search_part
+        ));
 
     let items: Vec<ListItem> = match app.detail_rels_kind {
         0 => {
@@ -158,7 +172,11 @@ pub(super) fn render_followers(f: &mut Frame, area: Rect, app: &App) {
             }
             list.into_iter()
                 .map(|u| {
-                    let priv_tag = if u.is_private { " [PRIV]" } else { "" };
+                    let priv_tag = if u.is_private {
+                        format!(" [{}]", tr(l, Key::Private))
+                    } else {
+                        String::new()
+                    };
                     ListItem::new(Line::from(vec![
                         Span::styled(format!(" @{:<22} ", truncate_display(&u.username, 22)), p.style_accent()),
                         Span::styled(truncate_display(&u.full_name, 30), Style::default().fg(p.text_primary)),
@@ -180,7 +198,11 @@ pub(super) fn render_followers(f: &mut Frame, area: Rect, app: &App) {
             }
             list.into_iter()
                 .map(|u| {
-                    let priv_tag = if u.is_private { " [PRIV]" } else { "" };
+                    let priv_tag = if u.is_private {
+                        format!(" [{}]", tr(l, Key::Private))
+                    } else {
+                        String::new()
+                    };
                     ListItem::new(Line::from(vec![
                         Span::styled(format!(" @{:<22} ", truncate_display(&u.username, 22)), p.style_accent()),
                         Span::styled(truncate_display(&u.full_name, 30), Style::default().fg(p.text_primary)),
@@ -252,14 +274,22 @@ pub(super) fn render_comments(f: &mut Frame, area: Rect, app: &App) {
             0
         };
         let mut spans = vec![Span::styled(
-            if batch.running { " Batch Sync: " } else { " Last Batch: " },
+            if batch.running {
+                loc(l, " Toplu Sinxr: ", " Batch Sync: ", " Пакет. синхр: ", " Toplu Eşitleme: ")
+            } else {
+                loc(l, " Son Toplu: ", " Last Batch: ", " Посл. пакет: ", " Son Toplu: ")
+            },
             p.style_accent(),
         )];
         spans.extend(progress_spans(p, pct, 18, batch.running && batch.total_posts == 0, app.tick_count));
         spans.push(Span::styled(
             format!(
-                " {}/{} posts · {} comments",
-                batch.processed_posts, batch.total_posts, batch.total_comments_collected
+                " {}/{} {} · {} {}",
+                batch.processed_posts,
+                batch.total_posts,
+                loc(l, "paylaşım", "posts", "постов", "gönderi"),
+                batch.total_comments_collected,
+                loc(l, "şərh", "comments", "комм.", "yorum"),
             ),
             Style::default().fg(p.text_primary),
         ));
@@ -356,12 +386,15 @@ pub(super) fn render_comments(f: &mut Frame, area: Rect, app: &App) {
             ];
             if c.is_deleted {
                 spans.push(Span::styled(
-                    "[DELETED] ",
+                    format!("[{}] ", tr(l, Key::LblDeleted).to_uppercase()),
                     Style::default().fg(p.danger).add_modifier(Modifier::BOLD),
                 ));
             }
             if is_tracked {
-                spans.push(Span::styled("[TRACKED] ", Style::default().fg(p.warning)));
+                spans.push(Span::styled(
+                    format!("[{}] ", tr(l, Key::LblTracked).to_uppercase()),
+                    Style::default().fg(p.warning),
+                ));
             }
             if let Some(ref mt) = c.media_type {
                 if !mt.is_empty() {
@@ -395,7 +428,12 @@ pub(super) fn render_reposts(f: &mut Frame, area: Rect, app: &App) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(p.style_border(true))
-        .title(format!(" {} ({}) · [Enter/o] Open ", tr(l, Key::TabReposts), app.detail_reposts.len()));
+        .title(format!(
+            " {} ({}) · [Enter/o] {} ",
+            tr(l, Key::TabReposts),
+            app.detail_reposts.len(),
+            loc(l, "Aç", "Open", "Открыть", "Aç"),
+        ));
 
     if app.detail_reposts.is_empty() {
         f.render_widget(
@@ -413,11 +451,15 @@ pub(super) fn render_reposts(f: &mut Frame, area: Rect, app: &App) {
         .iter()
         .map(|r| {
             let src_tag = if r.quick_source.is_empty() {
-                "remote"
+                loc(l, "uzaqdan", "remote", "удалённо", "uzak")
             } else {
-                &r.quick_source
+                r.quick_source.as_str()
             };
-            let vanish = if r.is_vanished { " [VANISHED]" } else { "" };
+            let vanish = if r.is_vanished {
+                format!(" [{}]", tr(l, Key::LblVanished).to_uppercase())
+            } else {
+                String::new()
+            };
             ListItem::new(Line::from(vec![
                 Span::styled(format!(" @{:<18} ", truncate_display(&r.original_author_username, 18)), p.style_accent()),
                 Span::styled(format!("/p/{:<12} ", truncate_display(&r.original_shortcode, 12)), Style::default().fg(p.text_primary)),
@@ -446,7 +488,12 @@ pub(super) fn render_timeline(f: &mut Frame, area: Rect, app: &App) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(p.style_border(true))
-        .title(format!(" {} ({}) · [Enter] Diff ", tr(l, Key::TabTimeline), app.detail_logs.len()));
+        .title(format!(
+            " {} ({}) · [Enter] {} ",
+            tr(l, Key::TabTimeline),
+            app.detail_logs.len(),
+            loc(l, "Fərq", "Diff", "Различия", "Fark"),
+        ));
 
     if app.detail_logs.is_empty() {
         f.render_widget(
@@ -494,7 +541,7 @@ pub(super) fn render_policies(f: &mut Frame, area: Rect, app: &App, target: &Tar
     let p = &app.palette;
 
     let rows: [(&str, String); 6] = [
-        (tr(l, Key::Status), target.status.to_uppercase()),
+        (tr(l, Key::Status), t_target_status(l, &target.status).to_uppercase()),
         (tr(l, Key::Turbo), t_on_off(l, target.turbo_mode).into()),
         (tr(l, Key::LblInterval), format!("{} s", target.check_interval_seconds)),
         (tr(l, Key::LblSessionPolicy), target.session_policy.clone()),
@@ -502,9 +549,11 @@ pub(super) fn render_policies(f: &mut Frame, area: Rect, app: &App, target: &Tar
         (
             tr(l, Key::LblPoolOverride),
             format!(
-                "{} (thr:{} pct:{:.1}%)",
+                "{} ({}:{} {}:{:.1}%)",
                 app.detail_pool.override_mode,
+                loc(l, "hədd", "thr", "порог", "eşik"),
                 app.detail_pool.custom_threshold,
+                loc(l, "faiz", "pct", "проц", "yüzde"),
                 app.detail_pool.custom_percent
             ),
         ),
@@ -528,7 +577,12 @@ pub(super) fn render_policies(f: &mut Frame, area: Rect, app: &App, target: &Tar
                 Block::default()
                     .borders(Borders::ALL)
                     .border_style(p.style_border(true))
-                    .title(format!(" {} · [Enter/Space] Edit · [f] Flush Pool ", tr(l, Key::TabPolicies))),
+                    .title(format!(
+                        " {} · [Enter/Space] {} · [f] {} ",
+                        tr(l, Key::TabPolicies),
+                        loc(l, "Redaktə", "Edit", "Изменить", "Düzenle"),
+                        loc(l, "Hovuzu Təmizlə", "Flush Pool", "Сбросить пул", "Havuzu Temizle"),
+                    )),
             )
             .highlight_style(p.style_selected()),
         area,

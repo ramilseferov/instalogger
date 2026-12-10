@@ -6,8 +6,14 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -43,13 +49,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -61,11 +66,11 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -93,6 +98,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -115,7 +121,6 @@ import com.instalogger.app.R
 import com.instalogger.app.engine.gateway.GatewayKeySlot
 import com.instalogger.app.engine.gateway.GatewayKeyStatus
 import com.instalogger.app.engine.gateway.GatewayProviderId
-import com.instalogger.app.engine.gateway.GatewayQuotaPlan
 import com.instalogger.app.engine.gateway.GatewayRoutingMode
 import com.instalogger.app.engine.gateway.GatewayTestReport
 import com.instalogger.app.engine.gateway.RelayGatewayManager
@@ -144,23 +149,33 @@ fun RelayGatewayScreen(
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val numFmt = remember { NumberFormat.getIntegerInstance(Locale.getDefault()) }
 
     val state by app.relayGatewayManager.state.collectAsStateWithLifecycle()
 
     var showAddKeyForm by remember(state.keys.isEmpty()) { mutableStateOf(state.keys.isEmpty()) }
+    var showGetApiKeySheet by remember { mutableStateOf(false) }
     var keyDraft by remember { mutableStateOf("") }
     var labelDraft by remember { mutableStateOf("") }
     var selectedProvider by remember { mutableStateOf(GatewayProviderId.APISH) }
     var customBaseUrlDraft by remember { mutableStateOf("") }
     var monthlyLimitDraft by remember { mutableStateOf(GatewayProviderId.APISH.defaultFreeLimit.toString()) }
+    var dailyLimitDraft by remember { mutableStateOf("0") }
     var limitEditedManually by remember { mutableStateOf(false) }
     var showKeyText by remember { mutableStateOf(false) }
     var addKeyError by remember { mutableStateOf<String?>(null) }
-    var editingSlot by remember { mutableStateOf<GatewayKeySlot?>(null) }
+
+    var editingKeyId by remember { mutableStateOf<String?>(null) }
+    val editingSlot = remember(state.keys, editingKeyId) {
+        editingKeyId?.let { id -> state.keys.firstOrNull { it.id == id } }
+    }
 
     var testingKeyId by remember { mutableStateOf<String?>(null) }
-    var isSyncingQuotas by remember { mutableStateOf(false) }
+    var syncingKeyId by remember { mutableStateOf<String?>(null) }
+    var isSyncingAll by remember { mutableStateOf(false) }
+    var lastSyncFeedbackByKey by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var testReport by remember { mutableStateOf<GatewayTestReport?>(null) }
+
     var advancedExpanded by remember { mutableStateOf(false) }
     var endpointDraft by remember(state.baseUrl) { mutableStateOf(state.baseUrl) }
     var endpointError by remember { mutableStateOf<String?>(null) }
@@ -168,7 +183,7 @@ fun RelayGatewayScreen(
     val statusInfo = remember(state) { resolveGatewayStatusVisual(state) }
     val animatedAccent by animateColorAsState(
         targetValue = statusInfo.color,
-        animationSpec = tween(durationMillis = 280),
+        animationSpec = tween(durationMillis = 260),
         label = "gateway_accent_color"
     )
     val animatedQuota by animateFloatAsState(
@@ -176,6 +191,41 @@ fun RelayGatewayScreen(
         animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow),
         label = "gateway_quota_progress"
     )
+
+    fun syncSingleKeyBalance(slot: GatewayKeySlot) {
+        if (!slot.provider.supportsZeroCreditSync) {
+            scope.launch {
+                snackbarHostState.showSnackbar(context.getString(R.string.gateway_key_sync_unsupported))
+            }
+            return
+        }
+        if (syncingKeyId != null || isSyncingAll) return
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        syncingKeyId = slot.id
+        scope.launch {
+            val items = withContext(Dispatchers.IO) {
+                app.relayGatewayClient.syncQuotas(slot.id)
+            }
+            syncingKeyId = null
+            val item = items.firstOrNull { it.keyId == slot.id }
+            val updatedSlot = app.relayGatewayManager.state.value.keys.firstOrNull { it.id == slot.id } ?: slot
+            if (item != null && item.ok) {
+                val usedVal = item.used ?: updatedSlot.monthlyUsed
+                val remVal = item.remaining ?: updatedSlot.remainingCredits
+                val summary = context.getString(
+                    R.string.gateway_key_sync_result,
+                    formatCreditsValue(usedVal, updatedSlot.creditsUnit, numFmt),
+                    formatCreditsValue(remVal, updatedSlot.creditsUnit, numFmt)
+                )
+                lastSyncFeedbackByKey = lastSyncFeedbackByKey + (slot.id to summary)
+                snackbarHostState.showSnackbar("${updatedSlot.label}: $summary")
+            } else {
+                val errMsg = item?.message?.takeIf { it.isNotBlank() }
+                    ?: context.getString(R.string.gateway_sync_quotas_failed)
+                snackbarHostState.showSnackbar(errMsg)
+            }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -232,9 +282,9 @@ fun RelayGatewayScreen(
                     .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // 1. Calm Hero Status & Aggregate Quota Ring Card
+                // 1. Calm Hero Status & Aggregate Quota Ring Card (Single restrained status indicator)
                 GatewayHeroCard(
                     state = state,
                     statusLabel = stringResource(statusInfo.labelRes),
@@ -242,21 +292,29 @@ fun RelayGatewayScreen(
                     quotaProgress = animatedQuota
                 )
 
-                // 2. Multi-Key Pool Card (Supports 3–4+ keys with auto-deactivation & rotation)
+                // 2. Multi-Key Pool Card
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        ),
+                    shape = RoundedCornerShape(22.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
+                        // Pool Title + Clean Action Header
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -267,7 +325,7 @@ fun RelayGatewayScreen(
                                     imageVector = Icons.Default.Key,
                                     contentDescription = null,
                                     tint = AccentBlue,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                                 Text(
                                     text = stringResource(R.string.gateway_pool_title),
@@ -279,16 +337,16 @@ fun RelayGatewayScreen(
                             }
 
                             if (state.supportsZeroCreditSyncCount > 0) {
-                                TextButton(
+                                IconButton(
                                     onClick = {
-                                        if (!isSyncingQuotas) {
+                                        if (!isSyncingAll && syncingKeyId == null) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            isSyncingQuotas = true
+                                            isSyncingAll = true
                                             scope.launch {
                                                 val items = withContext(Dispatchers.IO) {
                                                     app.relayGatewayClient.syncQuotas()
                                                 }
-                                                isSyncingQuotas = false
+                                                isSyncingAll = false
                                                 val okCount = items.count { it.ok }
                                                 val msg = if (okCount > 0) {
                                                     context.getString(R.string.gateway_sync_quotas_done, okCount)
@@ -299,50 +357,83 @@ fun RelayGatewayScreen(
                                             }
                                         }
                                     },
-                                    enabled = !isSyncingQuotas,
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    modifier = Modifier.testTag("gateway_sync_quotas_button")
+                                    enabled = !isSyncingAll,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("gateway_sync_quotas_button")
                                 ) {
-                                    if (isSyncingQuotas) {
-                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                    if (isSyncingAll) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                     } else {
-                                        Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Icon(
+                                            imageVector = Icons.Default.Sync,
+                                            contentDescription = stringResource(R.string.gateway_key_cd_sync),
+                                            tint = AccentBlue,
+                                            modifier = Modifier.size(20.dp)
+                                        )
                                     }
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        text = stringResource(R.string.gateway_sync_quotas_btn),
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1
-                                    )
                                 }
+                            }
+                        }
+
+                        // Spacious 2-Button Quick Action Bar ("API açarı al" + "+ Açar əlavə et")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showGetApiKeySheet = true
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = AccentBlue.copy(alpha = 0.13f),
+                                    contentColor = AccentBlue
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("gateway_get_api_key_btn")
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(7.dp))
+                                Text(
+                                    text = stringResource(R.string.gateway_get_key_btn),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
 
                             if (state.keys.size < RelayGatewayManager.MAX_KEYS) {
-                                TextButton(
+                                OutlinedButton(
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         showAddKeyForm = !showAddKeyForm
                                         addKeyError = null
                                     },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.testTag("gateway_toggle_add_key")
+                                    shape = RoundedCornerShape(14.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("gateway_toggle_add_key")
                                 ) {
-                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(6.dp))
                                     Text(
                                         text = stringResource(R.string.gateway_pool_add_btn),
+                                        style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
                         }
-
-                        Text(
-                            text = stringResource(R.string.gateway_pool_subtitle),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
 
                         if (state.keys.isNotEmpty()) {
                             GatewayCapabilityCoverageStrip(state = state)
@@ -352,7 +443,7 @@ fun RelayGatewayScreen(
                         if (state.keys.isEmpty()) {
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
@@ -363,11 +454,14 @@ fun RelayGatewayScreen(
                                 )
                             }
                         } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 state.keys.forEach { slot ->
                                     GatewayKeySlotRow(
                                         slot = slot,
                                         isTesting = testingKeyId == slot.id,
+                                        isSyncing = syncingKeyId == slot.id,
+                                        syncFeedback = lastSyncFeedbackByKey[slot.id],
+                                        onSyncBalance = { syncSingleKeyBalance(slot) },
                                         onTest = {
                                             if (testingKeyId == null) {
                                                 testingKeyId = slot.id
@@ -389,24 +483,9 @@ fun RelayGatewayScreen(
                                                 InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
                                             }
                                         },
-                                        onResetUsage = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            app.relayGatewayManager.resetKeyUsage(slot.id)
-                                            InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_reset))
-                                            }
-                                        },
                                         onEdit = {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            editingSlot = slot
-                                        },
-                                        onDelete = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            app.relayGatewayManager.removeApiKey(slot.id)
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_removed))
-                                            }
+                                            editingKeyId = slot.id
                                         }
                                     )
                                 }
@@ -420,14 +499,14 @@ fun RelayGatewayScreen(
                             exit = fadeOut(tween(120)) + shrinkVertically()
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(18.dp),
                                 color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(0.9.dp, AccentBlue.copy(alpha = 0.35f)),
+                                border = BorderStroke(0.9.dp, AccentBlue.copy(alpha = 0.3f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     Text(
                                         text = stringResource(R.string.gateway_provider_label),
@@ -452,7 +531,7 @@ fun RelayGatewayScreen(
                                                     }
                                                     addKeyError = null
                                                 },
-                                                label = { Text(provider.displayName, fontSize = 11.5.sp) },
+                                                label = { Text(provider.displayName, fontSize = 12.sp) },
                                                 colors = FilterChipDefaults.filterChipColors(
                                                     selectedContainerColor = AccentBlue.copy(alpha = 0.16f),
                                                     selectedLabelColor = AccentBlue
@@ -467,7 +546,7 @@ fun RelayGatewayScreen(
                                         onValueChange = { labelDraft = it.take(32) },
                                         modifier = Modifier.fillMaxWidth(),
                                         singleLine = true,
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(14.dp),
                                         placeholder = { Text(stringResource(R.string.gateway_pool_label_hint)) }
                                     )
 
@@ -489,7 +568,7 @@ fun RelayGatewayScreen(
                                         singleLine = true,
                                         isError = addKeyError != null,
                                         supportingText = addKeyError?.let { err -> { Text(err) } },
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(14.dp),
                                         placeholder = {
                                             Text(
                                                 text = stringResource(R.string.gateway_key_placeholder),
@@ -514,7 +593,7 @@ fun RelayGatewayScreen(
                                         }
                                     )
 
-                                    if (selectedProvider == GatewayProviderId.CUSTOM) {
+                                    AnimatedVisibility(visible = selectedProvider == GatewayProviderId.CUSTOM) {
                                         OutlinedTextField(
                                             value = customBaseUrlDraft,
                                             onValueChange = {
@@ -525,10 +604,10 @@ fun RelayGatewayScreen(
                                                 .fillMaxWidth()
                                                 .testTag("gateway_custom_base_url_input"),
                                             singleLine = true,
-                                            shape = RoundedCornerShape(12.dp),
+                                            shape = RoundedCornerShape(14.dp),
                                             placeholder = {
                                                 Text(
-                                                    text = stringResource(R.string.gateway_custom_base_url_hint),
+                                                    text = stringResource(R.string.gateway_endpoint_placeholder),
                                                     fontFamily = FontFamily.Monospace,
                                                     fontSize = 12.sp
                                                 )
@@ -536,6 +615,7 @@ fun RelayGatewayScreen(
                                         )
                                     }
 
+                                    // Monthly Limit
                                     Text(
                                         text = stringResource(R.string.gateway_monthly_limit_label),
                                         style = MaterialTheme.typography.labelMedium,
@@ -566,9 +646,8 @@ fun RelayGatewayScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         limitPresets.forEach { preset ->
-                                            val sel = currentLimitNum == preset
                                             FilterChip(
-                                                selected = sel,
+                                                selected = currentLimitNum == preset,
                                                 onClick = {
                                                     monthlyLimitDraft = preset.toString()
                                                     limitEditedManually = preset != selectedProvider.defaultFreeLimit
@@ -587,8 +666,7 @@ fun RelayGatewayScreen(
                                     OutlinedTextField(
                                         value = monthlyLimitDraft,
                                         onValueChange = { raw ->
-                                            val digits = raw.filter { it.isDigit() }.take(8)
-                                            monthlyLimitDraft = digits
+                                            monthlyLimitDraft = raw.filter { it.isDigit() }.take(8)
                                             limitEditedManually = true
                                             addKeyError = null
                                         },
@@ -596,14 +674,64 @@ fun RelayGatewayScreen(
                                             .fillMaxWidth()
                                             .testTag("gateway_monthly_limit_input"),
                                         singleLine = true,
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(14.dp),
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                         placeholder = { Text(stringResource(R.string.gateway_monthly_limit_hint)) }
                                     )
 
+                                    // Per-Key Daily Request Limit
+                                    Text(
+                                        text = stringResource(R.string.gateway_key_daily_limit_label),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    val currentDailyNum = dailyLimitDraft.trim().toIntOrNull() ?: 0
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        DAILY_LIMIT_PRESETS.forEach { preset ->
+                                            val chipLabel = if (preset == 0) {
+                                                stringResource(R.string.gateway_daily_cap_unlimited)
+                                            } else {
+                                                "${formatCompactLimit(preset)}/d"
+                                            }
+                                            FilterChip(
+                                                selected = currentDailyNum == preset,
+                                                onClick = {
+                                                    dailyLimitDraft = preset.toString()
+                                                    addKeyError = null
+                                                },
+                                                label = { Text(chipLabel, fontSize = 11.5.sp) },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = AccentBlue.copy(alpha = 0.16f),
+                                                    selectedLabelColor = AccentBlue
+                                                ),
+                                                modifier = Modifier.testTag("gateway_add_daily_preset_$preset")
+                                            )
+                                        }
+                                    }
+                                    OutlinedTextField(
+                                        value = dailyLimitDraft,
+                                        onValueChange = { raw ->
+                                            dailyLimitDraft = raw.filter { it.isDigit() }.take(7)
+                                            addKeyError = null
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("gateway_add_daily_limit_input"),
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(14.dp),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        placeholder = { Text(stringResource(R.string.gateway_key_daily_limit_hint)) }
+                                    )
+
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         OutlinedButton(
                                             onClick = {
@@ -621,8 +749,10 @@ fun RelayGatewayScreen(
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 }
                                             },
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.testTag("gateway_paste_button")
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .testTag("gateway_paste_button")
                                         ) {
                                             Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(6.dp))
@@ -636,6 +766,11 @@ fun RelayGatewayScreen(
                                                     addKeyError = context.getString(R.string.gateway_monthly_limit_error)
                                                     return@Button
                                                 }
+                                                val parsedDaily = if (dailyLimitDraft.isBlank()) 0 else dailyLimitDraft.trim().toIntOrNull()
+                                                if (parsedDaily == null || parsedDaily !in 0..1_000_000) {
+                                                    addKeyError = context.getString(R.string.gateway_key_daily_limit_error)
+                                                    return@Button
+                                                }
                                                 val resolvedPlan = resolvePlanForLimit(parsedLimit, selectedProvider)
                                                 val res = app.relayGatewayManager.addApiKey(
                                                     rawKey = keyDraft,
@@ -647,7 +782,8 @@ fun RelayGatewayScreen(
                                                     } else {
                                                         null
                                                     },
-                                                    monthlyLimitOverride = parsedLimit
+                                                    monthlyLimitOverride = parsedLimit,
+                                                    dailyLimit = parsedDaily
                                                 )
                                                 res.fold(
                                                     onSuccess = {
@@ -656,6 +792,7 @@ fun RelayGatewayScreen(
                                                         customBaseUrlDraft = ""
                                                         limitEditedManually = false
                                                         monthlyLimitDraft = selectedProvider.defaultFreeLimit.toString()
+                                                        dailyLimitDraft = "0"
                                                         showKeyText = false
                                                         addKeyError = null
                                                         showAddKeyForm = false
@@ -671,10 +808,11 @@ fun RelayGatewayScreen(
                                                 )
                                             },
                                             enabled = keyDraft.trim().isNotEmpty(),
-                                            shape = RoundedCornerShape(12.dp),
+                                            shape = RoundedCornerShape(14.dp),
                                             colors = ButtonDefaults.buttonColors(containerColor = AccentBlue),
                                             modifier = Modifier
                                                 .weight(1f)
+                                                .height(48.dp)
                                                 .testTag("gateway_save_key_button")
                                         ) {
                                             Text(stringResource(R.string.gateway_pool_add_confirm), fontWeight = FontWeight.SemiBold)
@@ -684,18 +822,18 @@ fun RelayGatewayScreen(
                             }
                         }
 
-                        // Test Report Banner
+                        // Test Report Banner (calm styling)
                         AnimatedVisibility(
                             visible = testReport != null,
                             enter = fadeIn(tween(200)) + expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
                             exit = fadeOut(tween(150)) + shrinkVertically()
                         ) {
                             testReport?.let { report ->
-                                val tint = if (report.ok) StatusGreen else StatusRed
+                                val tint = if (report.ok) StatusGreen else StatusAmber
                                 Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = tint.copy(alpha = 0.11f),
-                                    border = BorderStroke(0.7.dp, tint.copy(alpha = 0.35f)),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = tint.copy(alpha = 0.10f),
+                                    border = BorderStroke(0.7.dp, tint.copy(alpha = 0.3f)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
@@ -735,9 +873,9 @@ fun RelayGatewayScreen(
                 // 3. Routing Mode Card
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(22.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -785,7 +923,7 @@ fun RelayGatewayScreen(
                                                 InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
                                             }
                                         }
-                                        .padding(vertical = 11.dp)
+                                        .padding(vertical = 12.dp)
                                         .testTag(tag),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -822,9 +960,9 @@ fun RelayGatewayScreen(
                 // 4. Granular API Scope Card
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(22.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -891,12 +1029,12 @@ fun RelayGatewayScreen(
                     }
                 }
 
-                // 5. Collapsed-by-default Advanced Controls Drawer (Daily Cap, Endpoint URL, Reset All)
+                // 5. Collapsed-by-default Advanced Controls Drawer (Global Daily Cap, Optional Custom Endpoint, Reset All)
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(22.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -971,14 +1109,12 @@ fun RelayGatewayScreen(
                                         .horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    listOf(
-                                        0 to stringResource(R.string.gateway_daily_cap_unlimited),
-                                        25 to "25/d",
-                                        50 to "50/d",
-                                        100 to "100/d",
-                                        250 to "250/d",
-                                        500 to "500/d"
-                                    ).forEach { (cap, label) ->
+                                    DAILY_LIMIT_PRESETS.forEach { cap ->
+                                        val label = if (cap == 0) {
+                                            stringResource(R.string.gateway_daily_cap_unlimited)
+                                        } else {
+                                            "${formatCompactLimit(cap)}/d"
+                                        }
                                         FilterChip(
                                             selected = state.dailyLimit == cap,
                                             onClick = {
@@ -996,10 +1132,16 @@ fun RelayGatewayScreen(
 
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
+                                // Clean Custom Endpoint (Empty by default — NO legacy scraperapi.to link)
                                 Text(
                                     text = stringResource(R.string.gateway_endpoint_title),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = stringResource(R.string.gateway_endpoint_custom_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 OutlinedTextField(
                                     value = endpointDraft,
@@ -1013,7 +1155,14 @@ fun RelayGatewayScreen(
                                     singleLine = true,
                                     isError = endpointError != null,
                                     supportingText = endpointError?.let { err -> { Text(err) } },
-                                    shape = RoundedCornerShape(12.dp),
+                                    placeholder = {
+                                        Text(
+                                            text = stringResource(R.string.gateway_endpoint_placeholder),
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 12.sp
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
                                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
                                 )
                                 Row(
@@ -1027,25 +1176,40 @@ fun RelayGatewayScreen(
                                                 onSuccess = {
                                                     endpointError = null
                                                     scope.launch {
-                                                        snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_url_saved))
+                                                        val msgRes = if (endpointDraft.isBlank()) {
+                                                            R.string.gateway_toast_url_cleared
+                                                        } else {
+                                                            R.string.gateway_toast_url_saved
+                                                        }
+                                                        snackbarHostState.showSnackbar(context.getString(msgRes))
                                                     }
                                                 },
                                                 onFailure = { err -> endpointError = err.message }
                                             )
                                         },
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.weight(1f)
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
                                     ) {
                                         Text(stringResource(R.string.gateway_endpoint_apply))
                                     }
-                                    TextButton(
-                                        onClick = {
-                                            app.relayGatewayManager.setBaseUrl(RelayGatewayManager.DEFAULT_BASE_URL)
-                                            endpointDraft = RelayGatewayManager.DEFAULT_BASE_URL
-                                            endpointError = null
+                                    if (endpointDraft.isNotBlank() || state.baseUrl.isNotBlank()) {
+                                        TextButton(
+                                            onClick = {
+                                                app.relayGatewayManager.setBaseUrl("")
+                                                endpointDraft = ""
+                                                endpointError = null
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_url_cleared))
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .testTag("gateway_endpoint_clear_btn")
+                                        ) {
+                                            Text(stringResource(R.string.gateway_endpoint_clear))
                                         }
-                                    ) {
-                                        Text(stringResource(R.string.gateway_endpoint_reset))
                                     }
                                 }
 
@@ -1057,8 +1221,10 @@ fun RelayGatewayScreen(
                                             snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_usage_reset))
                                         }
                                     },
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
                                 ) {
                                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
@@ -1074,229 +1240,126 @@ fun RelayGatewayScreen(
         }
     }
 
-    editingSlot?.let { targetSlot ->
-        GatewayEditKeyDialog(
-            slot = targetSlot,
-            onDismiss = { editingSlot = null },
-            onSave = { nextLabel, nextLimit, nextPriority ->
-                val resolvedPlan = resolvePlanForLimit(nextLimit, targetSlot.provider)
-                app.relayGatewayManager.updateKeyMeta(
-                    keyId = targetSlot.id,
-                    label = nextLabel,
-                    plan = resolvedPlan,
-                    monthlyLimitOverride = nextLimit,
-                    priority = nextPriority
-                )
-                InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
-                editingSlot = null
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    // Sleek "API açarı al" Bottom Sheet
+    if (showGetApiKeySheet) {
+        GetApiKeyBottomSheet(
+            onDismiss = { showGetApiKeySheet = false },
+            onLinkCopied = { providerName ->
                 scope.launch {
-                    snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_updated))
+                    snackbarHostState.showSnackbar("$providerName — ${context.getString(R.string.gateway_provider_link_copied)}")
                 }
             }
         )
     }
-}
 
-private fun formatCompactLimit(limit: Int): String = when {
-    limit >= 1_000_000 -> {
-        val m = limit / 1_000_000.0
-        if (limit % 1_000_000 == 0) "${limit / 1_000_000}M" else String.format(Locale.US, "%.1fM", m)
-    }
-    limit >= 1_000 -> {
-        val k = limit / 1_000.0
-        if (limit % 1_000 == 0) "${limit / 1_000}K" else String.format(Locale.US, "%.1fK", k)
-    }
-    else -> limit.toString()
-}
-
-private fun resolvePlanForLimit(limit: Int, provider: GatewayProviderId): GatewayQuotaPlan = when (limit) {
-    provider.defaultFreeLimit -> GatewayQuotaPlan.FREE
-    GatewayQuotaPlan.PRO.monthlyLimit -> GatewayQuotaPlan.PRO
-    GatewayQuotaPlan.ULTRA.monthlyLimit -> GatewayQuotaPlan.ULTRA
-    GatewayQuotaPlan.MEGA.monthlyLimit -> GatewayQuotaPlan.MEGA
-    else -> GatewayQuotaPlan.CUSTOM
-}
-
-@Composable
-private fun GatewayEditKeyDialog(
-    slot: GatewayKeySlot,
-    onDismiss: () -> Unit,
-    onSave: (label: String, monthlyLimit: Int, priority: Int) -> Unit
-) {
-    var label by remember(slot.id) { mutableStateOf(slot.label) }
-    var limitText by remember(slot.id) { mutableStateOf(slot.monthlyLimit.toString()) }
-    var priorityText by remember(slot.id) { mutableStateOf(slot.priority.toString()) }
-    var limitError by remember { mutableStateOf(false) }
-
-    val presets = remember(slot.provider) {
-        linkedSetOf(
-            slot.provider.defaultFreeLimit,
-            1_000,
-            2_500,
-            5_000,
-            10_000,
-            25_000,
-            50_000,
-            100_000,
-            250_000,
-            500_000,
-            1_000_000
-        ).toList().sorted()
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(22.dp),
-        title = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = stringResource(R.string.gateway_edit_key_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "${slot.provider.displayName} · ${slot.maskedKey}",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = label,
-                    onValueChange = { label = it.take(32) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("gateway_edit_label_input"),
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    label = { Text(stringResource(R.string.gateway_pool_label_hint)) }
-                )
-
-                Text(
-                    text = stringResource(R.string.gateway_monthly_limit_label),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                val parsedNum = limitText.trim().toIntOrNull()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    presets.forEach { preset ->
-                        FilterChip(
-                            selected = parsedNum == preset,
-                            onClick = {
-                                limitText = preset.toString()
-                                limitError = false
-                            },
-                            label = { Text(formatCompactLimit(preset), fontSize = 11.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = AccentBlue.copy(alpha = 0.16f),
-                                selectedLabelColor = AccentBlue
-                            )
-                        )
-                    }
+    // Per-Key Full Individual Settings Bottom Sheet
+    editingSlot?.let { targetSlot ->
+        EditGatewayKeyBottomSheet(
+            slot = targetSlot,
+            isSyncingBalance = syncingKeyId == targetSlot.id,
+            syncFeedbackText = lastSyncFeedbackByKey[targetSlot.id],
+            onDismiss = { editingKeyId = null },
+            onSyncBalance = { syncSingleKeyBalance(targetSlot) },
+            onResetUsage = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                app.relayGatewayManager.resetKeyUsage(targetSlot.id)
+                InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
+                scope.launch {
+                    snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_reset))
                 }
-                OutlinedTextField(
-                    value = limitText,
-                    onValueChange = { raw ->
-                        limitText = raw.filter { it.isDigit() }.take(8)
-                        limitError = false
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("gateway_edit_limit_input"),
-                    singleLine = true,
-                    isError = limitError,
-                    supportingText = if (limitError) {
-                        { Text(stringResource(R.string.gateway_monthly_limit_error)) }
-                    } else null,
-                    shape = RoundedCornerShape(12.dp),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    placeholder = { Text(stringResource(R.string.gateway_monthly_limit_hint)) }
+            },
+            onDelete = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                editingKeyId = null
+                app.relayGatewayManager.removeApiKey(targetSlot.id)
+                scope.launch {
+                    snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_removed))
+                }
+            },
+            onSave = { nextLabel, nextProvider, nextBaseUrl, nextMonthly, nextDaily, nextPriority ->
+                val resolvedPlan = resolvePlanForLimit(nextMonthly, nextProvider)
+                val res = app.relayGatewayManager.updateKeyMeta(
+                    keyId = targetSlot.id,
+                    label = nextLabel,
+                    plan = resolvedPlan,
+                    monthlyLimitOverride = nextMonthly,
+                    priority = nextPriority,
+                    dailyLimit = nextDaily,
+                    provider = nextProvider,
+                    baseUrl = nextBaseUrl,
+                    clearBaseUrl = nextProvider != GatewayProviderId.CUSTOM
                 )
-
-                OutlinedTextField(
-                    value = priorityText,
-                    onValueChange = { raw ->
-                        priorityText = raw.filter { it.isDigit() }.take(3)
+                res.fold(
+                    onSuccess = {
+                        InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
+                        editingKeyId = null
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        scope.launch {
+                            snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_updated))
+                        }
+                        null
                     },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("gateway_edit_priority_input"),
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    label = { Text(stringResource(R.string.gateway_priority_label)) }
+                    onFailure = { err -> err.message ?: "Invalid configuration" }
                 )
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val lim = limitText.trim().toIntOrNull()
-                    if (lim == null || lim !in 1..10_000_000) {
-                        limitError = true
-                        return@Button
-                    }
-                    val prio = (priorityText.trim().toIntOrNull() ?: 0).coerceIn(0, 100)
-                    onSave(label.trim().ifBlank { slot.label }, lim, prio)
-                },
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = AccentBlue),
-                modifier = Modifier.testTag("gateway_edit_save_button")
-            ) {
-                Text(stringResource(R.string.gateway_action_save), fontWeight = FontWeight.SemiBold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.gateway_action_cancel))
-            }
-        }
-    )
+        )
+    }
 }
 
 @Composable
 private fun GatewayKeySlotRow(
     slot: GatewayKeySlot,
     isTesting: Boolean,
+    isSyncing: Boolean,
+    syncFeedback: String?,
+    onSyncBalance: () -> Unit,
     onTest: () -> Unit,
     onTogglePause: () -> Unit,
-    onResetUsage: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit
+    onEdit: () -> Unit
 ) {
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale.getDefault()) }
     val inCooldown = slot.isInCooldown()
+
+    // Calm visual hierarchy: ONLY invalid key uses subtle red; quota/daily limit uses soft amber
     val (statusLabelRes, statusColor) = when {
         slot.status == GatewayKeyStatus.INVALID_KEY -> R.string.gateway_key_status_invalid to StatusRed
-        slot.isQuotaReached -> R.string.gateway_key_status_exhausted to StatusRed
-        slot.status == GatewayKeyStatus.PAUSED -> R.string.gateway_key_status_paused to StatusAmber
+        slot.isQuotaReached -> R.string.gateway_key_status_exhausted_calm to StatusAmber
+        slot.isDailyLimitReached -> R.string.gateway_key_status_daily_limit to StatusAmber
+        slot.status == GatewayKeyStatus.PAUSED -> R.string.gateway_key_status_paused to MaterialTheme.colorScheme.onSurfaceVariant
         inCooldown -> R.string.gateway_key_status_cooldown to StatusAmber
         else -> R.string.gateway_key_status_active to StatusGreen
     }
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            0.85.dp,
-            if (statusColor == StatusRed) StatusRed.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    val spinTransition = rememberInfiniteTransition(label = "sync_spin_${slot.id}")
+    val spinAngle by spinTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
         ),
-        modifier = Modifier.fillMaxWidth()
+        label = "sync_angle_${slot.id}"
+    )
+
+    val cardBorderColor = if (slot.status == GatewayKeyStatus.INVALID_KEY) {
+        StatusRed.copy(alpha = 0.35f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(0.85.dp, cardBorderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(animationSpec = tween(220))
     ) {
         Column(
-            modifier = Modifier.padding(13.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // Row 1: Provider + Label + Masked Key + Calm Status Pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1304,7 +1367,7 @@ private fun GatewayKeySlotRow(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Box(
@@ -1314,15 +1377,15 @@ private fun GatewayKeySlotRow(
                             .background(statusColor)
                     )
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = AccentBlue.copy(alpha = 0.13f)
+                        shape = RoundedCornerShape(7.dp),
+                        color = AccentBlue.copy(alpha = 0.12f)
                     ) {
                         Text(
                             text = slot.provider.displayName,
-                            fontSize = 10.sp,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = AccentBlue,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp),
                             maxLines = 1
                         )
                     }
@@ -1331,7 +1394,8 @@ private fun GatewayKeySlotRow(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     Text(
                         text = slot.maskedKey,
@@ -1342,43 +1406,38 @@ private fun GatewayKeySlotRow(
                     )
                 }
 
+                Spacer(Modifier.width(8.dp))
+
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = statusColor.copy(alpha = 0.13f)
+                    color = statusColor.copy(alpha = 0.12f)
                 ) {
                     Text(
                         text = stringResource(statusLabelRes),
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = statusColor,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.5.dp),
+                        maxLines = 1
                     )
                 }
             }
 
-            // Per-key usage progress bar
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // Row 2: Monthly Usage & Remaining Balance
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val unitText = if (slot.creditsUnit == "usd_cents") {
-                        String.format(Locale.US, "$%.2f / $%.2f", slot.monthlyUsed / 100.0, slot.monthlyLimit / 100.0)
-                    } else {
-                        val compactBadge = formatCompactLimit(slot.monthlyLimit)
-                        val prioBadge = if (slot.priority > 0) " · P${slot.priority}" else ""
-                        "${numFmt.format(slot.monthlyUsed)} / ${numFmt.format(slot.monthlyLimit)} ($compactBadge$prioBadge)"
-                    }
-                    val remoteSuffix = slot.remoteRemaining?.let { rem ->
-                        val remFmt = if (slot.creditsUnit == "usd_cents") {
-                            String.format(Locale.US, "$%.2f", rem / 100.0)
-                        } else {
-                            numFmt.format(rem)
-                        }
-                        " · ${stringResource(R.string.gateway_remote_remaining_short, remFmt)}"
-                    }.orEmpty()
+                    val usedFormatted = formatCreditsValue(slot.monthlyUsed, slot.creditsUnit, numFmt)
+                    val limitFormatted = formatCreditsValue(slot.monthlyLimit, slot.creditsUnit, numFmt)
+                    val remainingFormatted = formatCreditsValue(slot.remainingCredits, slot.creditsUnit, numFmt)
+                    val prioBadge = if (slot.priority > 0) " · P${slot.priority}" else ""
+                    val remLabel = stringResource(R.string.gateway_remote_remaining_short, remainingFormatted)
+
                     Text(
-                        text = unitText + remoteSuffix,
+                        text = "$usedFormatted / $limitFormatted · $remLabel$prioBadge",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -1386,6 +1445,7 @@ private fun GatewayKeySlotRow(
                         modifier = Modifier.weight(1f)
                     )
                     if (slot.lastLatencyMs > 0L) {
+                        Spacer(Modifier.width(6.dp))
                         Text(
                             text = "${slot.lastLatencyMs} ms",
                             style = MaterialTheme.typography.labelSmall,
@@ -1400,109 +1460,150 @@ private fun GatewayKeySlotRow(
                         .height(5.dp)
                         .clip(RoundedCornerShape(999.dp)),
                     color = when {
-                        slot.isQuotaReached -> StatusRed
-                        slot.usageFraction >= 0.8f -> StatusAmber
+                        slot.isQuotaReached || slot.usageFraction >= 0.85f -> StatusAmber
                         else -> AccentBlue
                     },
-                    trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                    trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
                 )
             }
 
-            if (!slot.lastError.isNullOrBlank() && statusColor != StatusGreen) {
+            // Row 3 (Optional): Per-Key Daily Limit Progress Bar
+            if (slot.dailyLimit > 0) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.gateway_key_daily_progress,
+                                numFmt.format(slot.todayUsed),
+                                numFmt.format(slot.dailyLimit)
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (slot.isDailyLimitReached) StatusAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { slot.dailyUsageFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                        color = if (slot.isDailyLimitReached || slot.dailyUsageFraction >= 0.85f) StatusAmber else StatusGreen,
+                        trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                    )
+                }
+            }
+
+            // Live Balance Sync Feedback Pill (shown after user taps Refresh Balance)
+            AnimatedVisibility(visible = !syncFeedback.isNullOrBlank()) {
+                Text(
+                    text = syncFeedback.orEmpty(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StatusGreen,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+
+            // Only show error line for genuine auth failures or active cooldown (NOT redundant quota spam)
+            if (!slot.lastError.isNullOrBlank() && (slot.status == GatewayKeyStatus.INVALID_KEY || inCooldown)) {
                 Text(
                     text = slot.lastError,
                     style = MaterialTheme.typography.labelSmall,
-                    color = statusColor,
+                    color = if (slot.status == GatewayKeyStatus.INVALID_KEY) StatusRed else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            // Accessible Action Row (48dp minimum touch targets)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // Clean, Spacious Icon-Only Action Bar (48dp touch targets, zero text clutter!)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.85f),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedButton(
+                    // 1. Refresh Live Balance (0 credits when supported; calm info hint if local-only)
+                    IconButton(
+                        onClick = onSyncBalance,
+                        enabled = !isSyncing,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("gateway_key_sync_${slot.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Sync,
+                            contentDescription = stringResource(R.string.gateway_key_cd_sync),
+                            tint = if (slot.provider.supportsZeroCreditSync) {
+                                AccentBlue
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                            },
+                            modifier = Modifier
+                                .size(20.dp)
+                                .rotate(if (isSyncing) spinAngle else 0f)
+                        )
+                    }
+
+                    // 2. Quick Test
+                    IconButton(
                         onClick = onTest,
                         enabled = !isTesting,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier.height(48.dp)
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("gateway_key_test_${slot.id}")
                     ) {
                         if (isTesting) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         } else {
-                            Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(
+                                imageVector = Icons.Default.Bolt,
+                                contentDescription = stringResource(R.string.gateway_key_cd_test),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
-                        Spacer(Modifier.width(4.dp))
-                        Text(stringResource(R.string.gateway_key_action_test), fontSize = 12.sp)
                     }
 
-                    OutlinedButton(
+                    // 3. Pause / Resume
+                    val isPaused = slot.status == GatewayKeyStatus.PAUSED
+                    IconButton(
                         onClick = onTogglePause,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier.height(48.dp)
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("gateway_key_pause_${slot.id}")
                     ) {
-                        val isPaused = slot.status == GatewayKeyStatus.PAUSED
                         Icon(
                             imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = stringResource(if (isPaused) R.string.gateway_key_action_resume else R.string.gateway_key_action_pause),
-                            fontSize = 12.sp
+                            contentDescription = stringResource(
+                                if (isPaused) R.string.gateway_key_cd_resume else R.string.gateway_key_cd_pause
+                            ),
+                            tint = if (isPaused) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(21.dp)
                         )
                     }
 
-                    OutlinedButton(
+                    // 4. Individual Key Settings (Provider, Monthly/Daily Limits, Priority, Reset, Delete)
+                    IconButton(
                         onClick = onEdit,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier
-                            .height(48.dp)
+                            .size(48.dp)
                             .testTag("gateway_key_edit_${slot.id}")
                     ) {
-                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(stringResource(R.string.gateway_key_action_edit), fontSize = 12.sp)
+                        Icon(
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = stringResource(R.string.gateway_key_cd_edit),
+                            tint = AccentBlue,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
-
-                    if (slot.monthlyUsed > 0 || slot.isQuotaReached || slot.status == GatewayKeyStatus.INVALID_KEY) {
-                        OutlinedButton(
-                            onClick = onResetUsage,
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            modifier = Modifier.height(48.dp)
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.gateway_key_action_reset), fontSize = 12.sp)
-                        }
-                    }
-                }
-
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.DeleteOutline,
-                        contentDescription = stringResource(R.string.gateway_btn_clear),
-                        tint = StatusRed,
-                        modifier = Modifier.size(20.dp)
-                    )
                 }
             }
         }
@@ -1519,11 +1620,15 @@ private fun resolveGatewayStatusVisual(state: RelayGatewayState): GatewayStatusV
     return when {
         state.mode == GatewayRoutingMode.OFF -> GatewayStatusVisual(R.string.gateway_status_off, Color(0xFF7B808A), false)
         !state.hasKey -> GatewayStatusVisual(R.string.gateway_status_not_configured, Color(0xFF7B808A), false)
-        state.activeKeyCount == 0 && state.exhaustedKeyCount > 0 ->
-            GatewayStatusVisual(R.string.gateway_status_quota_full, StatusRed, false)
+        // Reserve red strictly for invalid API keys
         state.activeKeyCount == 0 && state.invalidKeyCount > 0 ->
             GatewayStatusVisual(R.string.gateway_status_auth_error, StatusRed, false)
-        state.isDailyQuotaExceeded -> GatewayStatusVisual(R.string.gateway_status_quota_full, StatusAmber, false)
+        // Quota exhausted or daily cap reached -> single calm amber state (no red spam!)
+        state.activeKeyCount == 0 && state.exhaustedKeyCount > 0 ->
+            GatewayStatusVisual(R.string.gateway_status_quota_full, StatusAmber, false)
+        state.activeKeyCount == 0 && state.dailyLimitedKeyCount > 0 ->
+            GatewayStatusVisual(R.string.gateway_status_daily_cap, StatusAmber, false)
+        state.isDailyQuotaExceeded -> GatewayStatusVisual(R.string.gateway_status_daily_cap, StatusAmber, false)
         state.lastStatus == "rate_limited" -> GatewayStatusVisual(R.string.gateway_status_rate_limited, StatusAmber, true)
         state.lastStatus == "error" || state.lastStatus == "network_error" ->
             GatewayStatusVisual(R.string.gateway_status_error, StatusAmber, true)
@@ -1540,9 +1645,9 @@ private fun GatewayHeroCard(
 ) {
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale.getDefault()) }
     val trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+    // Calm amber for high/full usage — never alarming red
     val ringColor = when {
-        quotaProgress >= 0.92f -> StatusRed
-        quotaProgress >= 0.75f -> StatusAmber
+        quotaProgress >= 0.85f -> StatusAmber
         else -> statusColor
     }
 
@@ -1550,7 +1655,7 @@ private fun GatewayHeroCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.9.dp, statusColor.copy(alpha = 0.28f))
+        border = BorderStroke(0.85.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
     ) {
         Row(
             modifier = Modifier
@@ -1603,7 +1708,7 @@ private fun GatewayHeroCard(
                     ) { label ->
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = statusColor.copy(alpha = 0.14f)
+                            color = statusColor.copy(alpha = 0.13f)
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -1745,16 +1850,16 @@ private fun GatewayCapabilityCoverageStrip(state: RelayGatewayState) {
                 val tint = if (covered) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = if (covered) StatusGreen.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                    color = if (covered) StatusGreen.copy(alpha = 0.11f) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
                     border = BorderStroke(
                         0.6.dp,
-                        if (covered) StatusGreen.copy(alpha = 0.32f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                        if (covered) StatusGreen.copy(alpha = 0.28f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
                     )
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Box(
                             modifier = Modifier
@@ -1764,7 +1869,7 @@ private fun GatewayCapabilityCoverageStrip(state: RelayGatewayState) {
                         )
                         Text(
                             text = if (covered) "${stringResource(labelRes)} (${providers.size})" else stringResource(labelRes),
-                            fontSize = 10.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = if (covered) FontWeight.SemiBold else FontWeight.Normal,
                             color = tint,
                             maxLines = 1
@@ -1775,4 +1880,3 @@ private fun GatewayCapabilityCoverageStrip(state: RelayGatewayState) {
         }
     }
 }
-

@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use crate::api::dto::AuthStatus;
 use crate::api::ws::WsEvent;
+use crate::i18n::loc;
 use crate::theme::ColorTier;
 use crate::tui::media_viewer::{self, MediaSlide, MediaViewerKind, MediaViewerState};
 
@@ -246,9 +247,14 @@ impl App {
             }
             BgResult::GatewayTested(report, gw) => {
                 self.gateway = gw;
+                let l = self.lang;
                 if report.ok {
                     let prov = report.provider.as_deref().unwrap_or("Cloud API");
-                    let z = if report.zero_credit { " · 0-cr" } else { "" };
+                    let z = if report.zero_credit {
+                        loc(l, " · 0 kredit", " · 0-cr", " · 0 кр.", " · 0 kredi")
+                    } else {
+                        ""
+                    };
                     self.toast(
                         ToastKind::Ok,
                         format!("{} OK (HTTP {} · {} ms{})", prov, report.http_code, report.latency_ms, z),
@@ -264,15 +270,30 @@ impl App {
             BgResult::GatewayQuotasSynced(resp) => {
                 self.gateway = resp.gateway;
                 clamp_index(&mut self.gateway_selected, self.gateway.keys.len());
+                let l = self.lang;
                 if resp.status == "error" {
                     self.toast(
                         ToastKind::Err,
-                        resp.message.unwrap_or_else(|| "Balance sync failed".into()),
+                        resp.message.unwrap_or_else(|| {
+                            loc(
+                                l,
+                                "Balans sinxronizasiyası uğursuz oldu",
+                                "Balance sync failed",
+                                "Ошибка синхронизации баланса",
+                                "Bakiye eşitleme başarısız",
+                            )
+                            .into()
+                        }),
                     );
                 } else {
                     self.toast(
                         ToastKind::Ok,
-                        format!("Synced {} balance(s) (0 credits used)", resp.synced),
+                        format!(
+                            "{}: {} ({})",
+                            loc(l, "Balans yeniləndi", "Synced balances", "Обновлено балансов", "Eşitlenen bakiye"),
+                            resp.synced,
+                            loc(l, "0 kredit", "0 credits used", "0 кредитов", "0 kredi")
+                        ),
                     );
                 }
             }
@@ -282,14 +303,33 @@ impl App {
             }
             BgResult::ShieldProbed(probe, st) => {
                 self.shield = st;
+                let l = self.lang;
                 if probe.ok {
                     let ip = probe.exit_ip.clone().unwrap_or_else(|| "—".into());
                     let cc = probe.exit_country.clone().unwrap_or_default();
-                    self.toast(ToastKind::Ok, format!("Shield OK: {} {} ({} ms)", ip, cc, probe.latency_ms));
+                    self.toast(
+                        ToastKind::Ok,
+                        format!(
+                            "{}: {} {} ({} ms)",
+                            loc(l, "Qalxan OK", "Shield OK", "Щит OK", "Kalkan OK"),
+                            ip,
+                            cc,
+                            probe.latency_ms
+                        ),
+                    );
                 } else {
                     self.toast(
                         ToastKind::Err,
-                        probe.error_message.clone().unwrap_or_else(|| "Route probe failed".into()),
+                        probe.error_message.clone().unwrap_or_else(|| {
+                            loc(
+                                l,
+                                "Marşrut testi uğursuz oldu",
+                                "Route probe failed",
+                                "Проверка маршрута не удалась",
+                                "Rota testi başarısız",
+                            )
+                            .into()
+                        }),
                     );
                 }
                 self.shield_last_probe = Some(probe);
@@ -307,10 +347,19 @@ impl App {
                 }
             }
             BgResult::UpdateCheck(info) => {
+                let l = self.lang;
                 let msg = if info.update_available {
-                    format!("Update available: {}", info.latest_tag)
+                    format!(
+                        "{}: {}",
+                        loc(l, "Yeniləmə mövcuddur", "Update available", "Доступно обновление", "Güncelleme mevcut"),
+                        info.latest_tag
+                    )
                 } else {
-                    format!("Up to date ({})", info.current_version)
+                    format!(
+                        "{} ({})",
+                        loc(l, "Ən son versiyadır", "Up to date", "Актуальная версия", "Güncel"),
+                        info.current_version
+                    )
                 };
                 self.update_info = Some(info);
                 self.toast(ToastKind::Info, msg);
@@ -438,7 +487,16 @@ impl App {
                         (
                             Vec::new(),
                             None,
-                            Some("Repost indexed — media file not cached locally yet".into()),
+                            Some(
+                                loc(
+                                    self.lang,
+                                    "Repost indekslənib — media faylı hələ lokal keşdə yoxdur",
+                                    "Repost indexed — media file not cached locally yet",
+                                    "Репост проиндексирован — медиафайл ещё не кэширован локально",
+                                    "Repost indekslendi — medya dosyası henüz yerel önbellekte değil",
+                                )
+                                .into(),
+                            ),
                         )
                     };
                 self.modal = Some(Modal::MediaViewer(MediaViewerState {
@@ -447,7 +505,12 @@ impl App {
                     target_username,
                     item_id: repost.id.clone(),
                     shortcode: Some(repost.original_shortcode.clone()).filter(|s| !s.is_empty()),
-                    title: format!("Repost · @{} ({})", repost.original_author_username, source),
+                    title: format!(
+                        "{} · @{} ({})",
+                        loc(self.lang, "Repost", "Repost", "Репост", "Repost"),
+                        repost.original_author_username,
+                        source
+                    ),
                     media_type,
                     caption,
                     status: source,
@@ -510,7 +573,16 @@ impl App {
                                         && card.target.account_joined_date.is_none()
                                         && card.target.account_country.is_none()
                                     {
-                                        Some("Link Instagram session to fetch join date & country".into())
+                                        Some(
+                                            loc(
+                                                self.lang,
+                                                "Qoşulma tarixi və ölkə üçün Instagram sessiyası bağlayın",
+                                                "Link Instagram session to fetch join date & country",
+                                                "Подключите сессию Instagram для даты регистрации и страны",
+                                                "Katılım tarihi ve ülke için Instagram oturumu bağlayın",
+                                            )
+                                            .into(),
+                                        )
                                     } else {
                                         None
                                     }
@@ -675,7 +747,11 @@ impl App {
                 self.screen = Screen::Main;
                 self.last_activity = Instant::now();
                 self.refresh_all();
-                self.toast(ToastKind::Ok, "Unlocked");
+                let l = self.lang;
+                self.toast(
+                    ToastKind::Ok,
+                    loc(l, "Kilid açıldı", "Unlocked", "Разблокировано", "Kilit açıldı"),
+                );
             }
             BgResult::AuthFailed { message, clear_buffer } => {
                 self.pin_submitting = false;
@@ -686,9 +762,17 @@ impl App {
             }
             BgResult::DaemonStarted(res) => {
                 self.starting_daemon = false;
+                let l = self.lang;
                 match res {
                     Ok(pid) => {
-                        self.toast(ToastKind::Ok, format!("Service started (PID {})", pid));
+                        self.toast(
+                            ToastKind::Ok,
+                            format!(
+                                "{} (PID {})",
+                                loc(l, "Servis başladı", "Service started", "Служба запущена", "Servis başlatıldı"),
+                                pid
+                            ),
+                        );
                         self.spawn_rebootstrap();
                     }
                     Err(e) => self.toast(ToastKind::Err, e),

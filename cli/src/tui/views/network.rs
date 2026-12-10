@@ -4,7 +4,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::i18n::{tr, Key};
+use crate::i18n::{
+    loc, t_gateway_mode, t_gateway_status, t_proxy_status, t_shield_mode, t_tor_state, tr, Key,
+};
 use crate::output::table::truncate_display;
 use crate::tui::app::App;
 use crate::tui::layout::Breakpoint;
@@ -20,13 +22,18 @@ pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
         .borders(Borders::ALL)
         .border_style(app.palette.style_border(true))
         .title(format!(
-            " {} · {} · {}: {} · {}/{} keys ",
+            " {} · {} · {}: {} · {}/{} {} ",
             tr(l, Key::NavGateway),
-            if gw.is_operational { tr(l, Key::Ready) } else { tr(l, Key::Off) },
+            if gw.is_operational {
+                tr(l, Key::Ready)
+            } else {
+                tr(l, Key::Off)
+            },
             tr(l, Key::ShieldMode),
-            gw.mode,
+            t_gateway_mode(l, &gw.mode),
             gw.keys.len(),
-            max_keys
+            max_keys,
+            loc(l, "açar", "keys", "ключ.", "anahtar")
         ));
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -53,36 +60,63 @@ pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
         0,
     ));
     quota_line.push(Span::styled(
-        format!(" {} / {} ({})", gw.monthly_used, gw.monthly_limit, gw.usage_month),
+        format!(
+            " {} / {} ({})",
+            gw.monthly_used, gw.monthly_limit, gw.usage_month
+        ),
         app.palette.style_muted(),
     ));
 
     let scope_line = Line::from(vec![
-        Span::styled(format!(" {}: ", tr(l, Key::GatewayScopes)), app.palette.style_muted()),
-        scope_pill(&app.palette, "[S]Stories", gw.features.stories),
+        Span::styled(
+            format!(" {}: ", tr(l, Key::GatewayScopes)),
+            app.palette.style_muted(),
+        ),
+        scope_pill(
+            &app.palette,
+            loc(l, "[S]Hekayə", "[S]Stories", "[S]Истории", "[S]Hikaye"),
+            gw.features.stories,
+        ),
         Span::raw(" "),
-        scope_pill(&app.palette, "[C]Comments", gw.features.comments),
+        scope_pill(
+            &app.palette,
+            loc(l, "[C]Şərh", "[C]Comments", "[C]Комм.", "[C]Yorum"),
+            gw.features.comments,
+        ),
         Span::raw(" "),
-        scope_pill(&app.palette, "[P]Profiles", gw.features.profiles),
+        scope_pill(
+            &app.palette,
+            loc(l, "[P]Profil", "[P]Profiles", "[P]Профиль", "[P]Profil"),
+            gw.features.profiles,
+        ),
         Span::raw(" "),
-        scope_pill(&app.palette, "[O]Posts", gw.features.posts),
+        scope_pill(
+            &app.palette,
+            loc(l, "[O]Post", "[O]Posts", "[O]Посты", "[O]Gönderi"),
+            gw.features.posts,
+        ),
         Span::raw(" "),
-        scope_pill(&app.palette, "[A]Audience", gw.features.audience),
+        scope_pill(
+            &app.palette,
+            loc(l, "[A]Auditoriya", "[A]Audience", "[A]Аудит.", "[A]Kitle"),
+            gw.features.audience,
+        ),
     ]);
 
     let mut cov_spans = vec![Span::styled(
         format!(" {}: ", tr(l, Key::GatewayCoverage)),
         app.palette.style_muted(),
     )];
-    for (cap_key, short_lbl) in [
-        ("profiles", "Prof"),
-        ("posts", "Post"),
+    let cov_items: [(&str, &str); 7] = [
+        ("profiles", loc(l, "Prof", "Prof", "Проф", "Prof")),
+        ("posts", loc(l, "Post", "Post", "Пост", "Post")),
         ("reels", "Reel"),
-        ("stories", "Stor"),
-        ("highlights", "High"),
-        ("comments", "Comm"),
-        ("audience", "Aud"),
-    ] {
+        ("stories", loc(l, "Hek", "Stor", "Ист", "Hik")),
+        ("highlights", loc(l, "Önə", "High", "Акт", "Öne")),
+        ("comments", loc(l, "Şərh", "Comm", "Ком", "Yor")),
+        ("audience", loc(l, "Aud", "Aud", "Ауд", "Kit")),
+    ];
+    for (cap_key, short_lbl) in cov_items {
         let covered = gw
             .capability_coverage
             .get(cap_key)
@@ -99,16 +133,32 @@ pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
     }
     let coverage_line = Line::from(cov_spans);
 
+    let endpoint_val = if gw.base_url.trim().is_empty() {
+        tr(l, Key::NotSet).to_string()
+    } else {
+        truncate_display(&gw.base_url, chunks[0].width.saturating_sub(14) as usize)
+    };
     let endpoint_line = Line::from(vec![
-        Span::styled(format!(" {}: ", tr(l, Key::GatewayEndpoint)), app.palette.style_muted()),
         Span::styled(
-            truncate_display(&gw.base_url, chunks[0].width.saturating_sub(14) as usize),
-            Style::default().fg(app.palette.text_primary),
+            format!(" {}: ", tr(l, Key::GatewayEndpoint)),
+            app.palette.style_muted(),
+        ),
+        Span::styled(
+            endpoint_val,
+            if gw.base_url.trim().is_empty() {
+                app.palette.style_muted()
+            } else {
+                Style::default().fg(app.palette.text_primary)
+            },
         ),
     ]);
     let test_line = if let Some(ref rep) = app.gateway_last_test {
         let prov = rep.provider.as_deref().unwrap_or("API");
-        let z = if rep.zero_credit { " · 0-cr" } else { "" };
+        let z = if rep.zero_credit {
+            loc(l, " · 0-kr", " · 0-cr", " · 0-кр", " · 0-kr")
+        } else {
+            ""
+        };
         Line::from(Span::styled(
             format!(
                 " {}: {} [{}] (HTTP {} · {} ms{})",
@@ -122,7 +172,7 @@ pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
             Style::default().fg(if rep.ok {
                 app.palette.success
             } else {
-                app.palette.danger
+                app.palette.warning
             }),
         ))
     } else {
@@ -152,14 +202,26 @@ pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
         return;
     }
 
+    let rem_word = loc(l, "qalıq", "rem", "ост", "kal");
+    let day_word = loc(l, "gün", "day", "день", "gün");
     let items: Vec<ListItem> = gw
         .keys
         .iter()
         .map(|k| {
-            let col = match k.status.as_str() {
-                "active" => app.palette.success,
-                "paused" => app.palette.warning,
-                _ => app.palette.danger,
+            // Calm amber for quota/daily-cap/cooldown/paused; red strictly for invalid key.
+            let col = if k.status == "invalid_key" {
+                app.palette.danger
+            } else if k.is_daily_limit_reached
+                || matches!(
+                    k.status.as_str(),
+                    "paused" | "quota_exceeded" | "daily_limit" | "cooldown"
+                )
+            {
+                app.palette.warning
+            } else if k.status == "active" {
+                app.palette.success
+            } else {
+                app.palette.text_muted
             };
             let prov_lbl = crate::commands::gateway::provider_short_name(&k.provider);
             let unit = if k.credits_unit.is_empty() {
@@ -181,20 +243,28 @@ pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
                 .remote_remaining
                 .map(|r| {
                     format!(
-                        " · rem {}",
+                        " · {} {}",
+                        rem_word,
                         crate::commands::gateway::format_quota_amount(r, unit)
                     )
                 })
                 .unwrap_or_default();
+            let daily_tag = if k.daily_limit > 0 {
+                format!(" · {}:{}/{}", day_word, k.daily_used, k.daily_limit)
+            } else {
+                String::new()
+            };
+            let status_txt = t_gateway_status(l, &k.status, k.is_daily_limit_reached);
             let mut l2 = vec![Span::raw("   ")];
             l2.extend(progress_spans(&app.palette, k_pct, 10, false, 0));
             l2.push(Span::styled(
                 format!(
-                    " {}/{}{} · {} · {}ms",
+                    " {}/{}{}{} · {} · {}ms",
                     crate::commands::gateway::format_quota_amount(k.monthly_used, unit),
                     crate::commands::gateway::format_quota_amount(k.monthly_limit, unit),
                     rem_tag,
-                    k.status,
+                    daily_tag,
+                    status_txt,
                     k.last_latency_ms
                 ),
                 app.palette.style_muted(),
@@ -220,7 +290,9 @@ pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
         .collect();
 
     let mut st = ListState::default();
-    st.select(Some(app.gateway_selected.min(items.len().saturating_sub(1))));
+    st.select(Some(
+        app.gateway_selected.min(items.len().saturating_sub(1)),
+    ));
     f.render_stateful_widget(
         List::new(items).highlight_style(app.palette.style_selected()),
         chunks[1],
@@ -231,8 +303,13 @@ pub(super) fn render_gateway(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
 pub(super) fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
     let l = app.lang;
     let st = &app.shield;
-    let has_err = st.tor.error_message.as_deref().is_some_and(|e| !e.trim().is_empty());
-    let missing_embedded_tor = !st.tor_binary_installed && st.config.tor_engine_source == "embedded";
+    let has_err = st
+        .tor
+        .error_message
+        .as_deref()
+        .is_some_and(|e| !e.trim().is_empty());
+    let missing_embedded_tor =
+        !st.tor_binary_installed && st.config.tor_engine_source == "embedded";
     let show_extra_line = has_err || missing_embedded_tor;
     let hero_h = if bp == Breakpoint::Compact {
         if show_extra_line { 8 } else { 7 }
@@ -263,15 +340,24 @@ pub(super) fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint
     };
 
     let tor_endpoint = if st.config.tor_engine_source == "external" {
-        format!("external {}:{}", st.config.external_tor_host, st.config.external_tor_port)
+        format!(
+            "{} {}:{}",
+            loc(l, "xarici", "external", "внешний", "harici"),
+            st.config.external_tor_host,
+            st.config.external_tor_port
+        )
     } else {
-        st.config.tor_engine_source.clone()
+        loc(l, "daxili", "embedded", "встроенный", "gömülü").to_string()
     };
     let bin_badge = |name: &str, ok: bool| -> Span<'static> {
         let sym = if ok { "✓" } else { "✕" };
         Span::styled(
             format!("{}{} ", name, sym),
-            Style::default().fg(if ok { app.palette.success } else { app.palette.warning }),
+            Style::default().fg(if ok {
+                app.palette.success
+            } else {
+                app.palette.warning
+            }),
         )
     };
 
@@ -279,17 +365,23 @@ pub(super) fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint
         Line::from(vec![
             Span::styled(
                 format!(" {} ", status_lbl),
-                Style::default().fg(status_color).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(status_color)
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::styled(" · ", app.palette.style_muted()),
             Span::styled(
-                format!("{}: {}", tr(l, Key::ShieldMode), st.config.mode.to_uppercase()),
+                format!(
+                    "{}: {}",
+                    tr(l, Key::ShieldMode),
+                    t_shield_mode(l, &st.config.mode)
+                ),
                 app.palette.style_accent(),
             ),
             Span::styled(" · ", app.palette.style_muted()),
             Span::styled(
                 if st.active_route_label.is_empty() {
-                    "Direct".to_string()
+                    tr(l, Key::ShieldDirect).to_string()
                 } else {
                     st.active_route_label.clone()
                 },
@@ -297,7 +389,10 @@ pub(super) fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint
             ),
         ]),
         Line::from(vec![
-            Span::styled(format!(" {}: ", tr(l, Key::ShieldExit)), app.palette.style_muted()),
+            Span::styled(
+                format!(" {}: ", tr(l, Key::ShieldExit)),
+                app.palette.style_muted(),
+            ),
             Span::styled(
                 if exit_cc.is_empty() {
                     exit_ip.to_string()
@@ -320,11 +415,14 @@ pub(super) fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint
             ),
         ]),
         Line::from(vec![
-            Span::styled(format!(" {}: ", tr(l, Key::ShieldTor)), app.palette.style_muted()),
+            Span::styled(
+                format!(" {}: ", tr(l, Key::ShieldTor)),
+                app.palette.style_muted(),
+            ),
             Span::styled(
                 format!(
                     "{} ({}% · {} · {}: {}{})  ",
-                    if st.tor.state.is_empty() { "stopped" } else { st.tor.state.as_str() },
+                    t_tor_state(l, &st.tor.state),
                     st.tor.bootstrap_percent,
                     tor_endpoint,
                     tr(l, Key::ShieldBridges),
@@ -337,13 +435,19 @@ pub(super) fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint
                 ),
                 Style::default().fg(app.palette.text_primary),
             ),
-            Span::styled(format!("{}: ", tr(l, Key::ShieldBinaries)), app.palette.style_muted()),
+            Span::styled(
+                format!("{}: ", tr(l, Key::ShieldBinaries)),
+                app.palette.style_muted(),
+            ),
             bin_badge("tor", st.tor_binary_installed),
             bin_badge("snowflake", st.snowflake_installed),
             bin_badge("obfs4", st.obfs4_installed),
         ]),
         Line::from(vec![
-            Span::styled(format!(" {}: ", tr(l, Key::ShieldRouting)), app.palette.style_muted()),
+            Span::styled(
+                format!(" {}: ", tr(l, Key::ShieldRouting)),
+                app.palette.style_muted(),
+            ),
             scope_pill(&app.palette, "[A]API", st.config.routing_scope.instagram_api),
             Span::raw(" "),
             scope_pill(&app.palette, "[W]Web", st.config.routing_scope.webview),
@@ -351,14 +455,36 @@ pub(super) fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint
             scope_pill(
                 &app.palette,
                 if st.config.routing_scope.media_downloads {
-                    "[s]Media:Shield"
+                    loc(
+                        l,
+                        "[s]Media:Qalxan",
+                        "[s]Media:Shield",
+                        "[s]Медиа:Щит",
+                        "[s]Medya:Kalkan",
+                    )
                 } else {
-                    "[s]Media:Direct"
+                    loc(
+                        l,
+                        "[s]Media:Birbaşa",
+                        "[s]Media:Direct",
+                        "[s]Медиа:Прямо",
+                        "[s]Medya:Direkt",
+                    )
                 },
                 st.config.routing_scope.media_downloads,
             ),
             Span::raw(" "),
-            scope_pill(&app.palette, "[G]Gateway", st.config.routing_scope.gateway_and_updates),
+            scope_pill(
+                &app.palette,
+                loc(
+                    l,
+                    "[G]Bulud API",
+                    "[G]Gateway",
+                    "[G]Шлюз",
+                    "[G]Bulut API",
+                ),
+                st.config.routing_scope.gateway_and_updates,
+            ),
         ]),
         Line::from(vec![
             Span::styled(" ", app.palette.style_muted()),
@@ -390,15 +516,21 @@ pub(super) fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint
                     tr(l, Key::ShieldTorError),
                     truncate_display(err, chunks[0].width.saturating_sub(18) as usize)
                 ),
-                Style::default().fg(app.palette.danger).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(app.palette.danger)
+                    .add_modifier(Modifier::BOLD),
             )));
         }
     } else if missing_embedded_tor {
+        let missing_hint = loc(
+            l,
+            " ! Tor faylı tapılmadı: 'instalogger net tor setup' işlədin və ya Xarici Tor üçün [e]/[E] basın",
+            " ! Tor binary missing: run 'instalogger net tor setup' or press [e]/[E] for External Tor",
+            " ! Бинарник Tor не найден: выполните 'instalogger net tor setup' или нажмите [e]/[E] для внешнего Tor",
+            " ! Tor ikilisi eksik: 'instalogger net tor setup' çalıştırın veya Harici Tor için [e]/[E] basın",
+        );
         hero_lines.push(Line::from(Span::styled(
-            truncate_display(
-                " ! Tor binary missing: run 'instalogger net tor setup' or press [e]/[E] for External Tor",
-                chunks[0].width.saturating_sub(4) as usize,
-            ),
+            truncate_display(missing_hint, chunks[0].width.saturating_sub(4) as usize),
             Style::default().fg(app.palette.warning),
         )));
     }
@@ -409,9 +541,11 @@ pub(super) fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint
                 .borders(Borders::ALL)
                 .border_style(app.palette.style_border(true))
                 .title(format!(
-                    " {} · [m] {}  [r] IP  [t] Test  [x] Tor  [E] ExtTor ",
+                    " {} · [m] {}  [r] IP  [t] {}  [x] Tor  [E] {} ",
                     tr(l, Key::NavShield),
-                    tr(l, Key::ShieldMode)
+                    tr(l, Key::ShieldMode),
+                    loc(l, "Test", "Test", "Тест", "Test"),
+                    loc(l, "XariciTor", "ExtTor", "ВнешнTor", "HariciTor")
                 )),
         )
         .wrap(Wrap { trim: true });
@@ -421,12 +555,14 @@ pub(super) fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint
         .borders(Borders::ALL)
         .border_style(app.palette.style_border(false))
         .title(format!(
-            " {} ({} {} / {} {}) · [a] +  [Space] +/-  [Enter] Test  [T] Test All  [d] - ",
+            " {} ({} {} / {} {}) · [a] +  [Space] +/-  [Enter] {}  [T] {}  [d] - ",
             tr(l, Key::ShieldProxyPool),
             st.healthy_proxy_count,
             tr(l, Key::ShieldHealthy),
             st.proxies.len(),
-            tr(l, Key::ShieldTotal)
+            tr(l, Key::ShieldTotal),
+            loc(l, "Test", "Test", "Тест", "Test"),
+            loc(l, "Hamısı", "Test All", "Тест всех", "Tümü")
         ));
     let pool_inner = pool_block.inner(chunks[1]);
     f.render_widget(pool_block, chunks[1]);
@@ -471,7 +607,7 @@ pub(super) fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
-                        format!("[{:<8}] ", if p.enabled { p.status.as_str() } else { "disabled" }),
+                        format!("[{:<8}] ", t_proxy_status(l, p.enabled, &p.status)),
                         Style::default().fg(badge_col),
                     ),
                     Span::styled(format!("{:<7} {}", lat, exit), app.palette.style_muted()),
@@ -479,7 +615,9 @@ pub(super) fn render_shield(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint
             })
             .collect();
         let mut state = ListState::default();
-        state.select(Some(app.shield_selected.min(items.len().saturating_sub(1))));
+        state.select(Some(
+            app.shield_selected.min(items.len().saturating_sub(1)),
+        ));
         f.render_stateful_widget(
             List::new(items).highlight_style(app.palette.style_selected()),
             pool_inner,

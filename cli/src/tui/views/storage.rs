@@ -4,7 +4,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Padding, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::i18n::{tr, Key};
+use crate::i18n::{loc, tr, Key};
 use crate::output::format_bytes;
 use crate::output::table::truncate_display;
 use crate::tui::app::App;
@@ -136,15 +136,28 @@ pub(super) fn render_storage(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
             Span::styled("■ ", Style::default().fg(p.warning)),
             Span::raw(format!("{}: {}  ", tr(l, Key::StorageCache), format_bytes(cache_bytes))),
             Span::styled("■ ", Style::default().fg(p.text_muted)),
-            Span::raw(format!("Logs: {}  ", format_bytes(st.logs_bytes))),
+            Span::raw(format!(
+                "{}: {}  ",
+                tr(l, Key::SysTabLogs),
+                format_bytes(st.logs_bytes)
+            )),
             Span::styled("■ ", Style::default().fg(p.danger)),
-            Span::raw(format!("Orphans: {} ({})", format_bytes(st.orphan_bytes), st.orphan_dirs)),
+            Span::raw(format!(
+                "{}: {} ({})",
+                loc(l, "Artıqlar", "Orphans", "Сироты", "Artıklar"),
+                format_bytes(st.orphan_bytes),
+                st.orphan_dirs
+            )),
         ]),
         Line::from(Span::styled(
             format!(
-                "[z] ZIP  [m] Clean Profile  [l] Logs ({})  [c] Cache ({})  [o] Orphans ({} · {})",
+                "[z] ZIP  [m] {}  [l] {} ({})  [c] {} ({})  [o] {} ({} · {})",
+                loc(l, "Profili Təmizlə", "Clean Profile", "Очист. профиль", "Profili Temizle"),
+                tr(l, Key::SysTabLogs),
                 format_bytes(st.logs_bytes),
+                tr(l, Key::StorageCache),
                 format_bytes(cache_bytes),
+                loc(l, "Artıqlar", "Orphans", "Сироты", "Artıklar"),
                 st.orphan_dirs,
                 format_bytes(st.orphan_bytes)
             ),
@@ -193,12 +206,13 @@ pub(super) fn render_storage(f: &mut Frame, area: Rect, app: &App, bp: Breakpoin
                 )
             } else {
                 format!(
-                    " @{:<18} {:>9}  {}:{:>8}  Reels:{:>8}  Stories:{:>8}  ({} {})",
+                    " @{:<18} {:>9}  {}:{:>8}  Reels:{:>8}  {}:{:>8}  ({} {})",
                     truncate_display(&t.username, 18),
                     format_bytes(t.total_bytes),
                     tr(l, Key::LblPosts),
                     format_bytes(t.posts_bytes),
                     format_bytes(t.reels_bytes),
+                    loc(l, "Hekayələr", "Stories", "Истории", "Hikayeler"),
                     format_bytes(t.stories_bytes),
                     t.file_count,
                     tr(l, Key::StorageFiles)
@@ -255,7 +269,11 @@ pub(super) fn render_backup(f: &mut Frame, area: Rect, app: &App) {
                 .borders(Borders::ALL)
                 .border_style(p.style_border(true))
                 .padding(Padding::new(1, 1, 1, 0))
-                .title(format!(" {} · [Enter] Run ", tr(l, Key::NavBackup))),
+                .title(format!(
+                    " {} · [Enter] {} ",
+                    tr(l, Key::NavBackup),
+                    loc(l, "İcra et", "Run", "Выполнить", "Çalıştır")
+                )),
         )
         .highlight_style(p.style_selected());
     f.render_stateful_widget(list, area, &mut state);

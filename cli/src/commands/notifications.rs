@@ -4,12 +4,13 @@ use crate::api::dto::NotificationRule;
 use crate::api::ApiError;
 use crate::cli::{NotificationsCmd, RulesCmd};
 use crate::commands::{with_auth, AppCtx};
-use crate::i18n::{tr, Key};
+use crate::i18n::{loc, t_yes_no, tr, Key};
 use crate::output::format_relative_time;
 use crate::output::prompt;
 use crate::output::table::{render_responsive, Column};
 
 pub async fn run(ctx: &AppCtx, action: NotificationsCmd) -> Result<(), ApiError> {
+    let l = ctx.lang;
     match action {
         NotificationsCmd::Ls {
             unread,
@@ -37,18 +38,22 @@ pub async fn run(ctx: &AppCtx, action: NotificationsCmd) -> Result<(), ApiError>
                 }));
                 return Ok(());
             }
-            ctx.out
-                .section(&format!("Notifications · {} unread", resp.unread_count));
+            ctx.out.section(&format!(
+                "{} · {} {}",
+                tr(l, Key::NavAlerts),
+                resp.unread_count,
+                loc(l, "oxunmamış", "unread", "непрочит.", "okunmamış")
+            ));
             if items.is_empty() {
-                ctx.out.warn(tr(ctx.lang, Key::EmptyNotifications));
+                ctx.out.warn(tr(l, Key::EmptyNotifications));
                 return Ok(());
             }
             let cols = vec![
                 Column::new("ID", 5, 2).right(),
-                Column::new("Profile", 14, 1),
-                Column::new("Title", 28, 1),
-                Column::new("Details", 28, 3),
-                Column::new("When", 6, 1).right(),
+                Column::new(loc(l, "Profil", "Profile", "Профиль", "Profil"), 14, 1),
+                Column::new(loc(l, "Başlıq", "Title", "Заголовок", "Başlık"), 28, 1),
+                Column::new(loc(l, "Təfərrüat", "Details", "Детали", "Detaylar"), 28, 3),
+                Column::new(loc(l, "Vaxt", "When", "Когда", "Zaman"), 6, 1).right(),
             ];
             let rows = items
                 .iter()
@@ -82,16 +87,16 @@ pub async fn run(ctx: &AppCtx, action: NotificationsCmd) -> Result<(), ApiError>
                 with_auth(ctx, || ctx.api.mark_notification_read(nid)).await?
             } else {
                 return Err(ApiError::BadRequest(
-                    "Specify notification ID or pass --all".into(),
+                    loc(l, "Bildiriş ID-si göstərin və ya --all əlavə edin", "Specify notification ID or pass --all", "Укажите ID уведомления или --all", "Bildirim ID'si belirtin veya --all kullanın").into(),
                 ));
             };
             if ctx.out.json {
                 ctx.out.print_json(&resp);
             } else {
                 ctx.out.ok(if all {
-                    "All notifications marked read."
+                    loc(l, "Bütün bildirişlər oxunmuş kimi işarələndi.", "All notifications marked read.", "Все уведомления отмечены прочитанными.", "Tüm bildirimler okundu işaretlendi.")
                 } else {
-                    "Notification marked read."
+                    loc(l, "Bildiriş oxunmuş kimi işarələndi.", "Notification marked read.", "Уведомление отмечено прочитанным.", "Bildirim okundu işaretlendi.")
                 });
             }
             Ok(())
@@ -101,13 +106,17 @@ pub async fn run(ctx: &AppCtx, action: NotificationsCmd) -> Result<(), ApiError>
             if ctx.out.json {
                 ctx.out.print_json(&resp);
             } else {
-                ctx.out.ok(&format!("Deleted notification #{}", id));
+                ctx.out.ok(&format!(
+                    "{} #{}",
+                    loc(l, "Bildiriş silindi:", "Deleted notification", "Уведомление удалено:", "Bildirim silindi:"),
+                    id
+                ));
             }
             Ok(())
         }
         NotificationsCmd::Clear { yes } => {
             let confirmed = prompt::confirm(
-                "Clear all notifications?",
+                loc(l, "Bütün bildirişlər təmizlənsin?", "Clear all notifications?", "Очистить все уведомления?", "Tüm bildirimler temizlensin mi?"),
                 yes,
                 ctx.out.non_interactive,
             )
@@ -119,7 +128,7 @@ pub async fn run(ctx: &AppCtx, action: NotificationsCmd) -> Result<(), ApiError>
             if ctx.out.json {
                 ctx.out.print_json(&resp);
             } else {
-                ctx.out.ok("Notifications cleared.");
+                ctx.out.ok(loc(l, "Bildirişlər təmizləndi.", "Notifications cleared.", "Уведомления очищены.", "Bildirimler temizlendi."));
             }
             Ok(())
         }
@@ -133,18 +142,18 @@ pub async fn run(ctx: &AppCtx, action: NotificationsCmd) -> Result<(), ApiError>
                     ctx.out.print_json(&json!({ "rules": rules }));
                     return Ok(());
                 }
-                ctx.out.section("Notification Rules");
+                ctx.out.section(loc(l, "Bildiriş Qaydaları", "Notification Rules", "Правила уведомлений", "Bildirim Kuralları"));
                 let cols = vec![
-                    Column::new("Scope", 16, 1),
-                    Column::new("On", 4, 1),
-                    Column::new("Events", 32, 1),
-                    Column::new("Quiet Hours", 13, 2),
+                    Column::new(loc(l, "Əhatə", "Scope", "Область", "Kapsam"), 16, 1),
+                    Column::new(loc(l, "Aktiv", "On", "Вкл", "Açık"), 4, 1),
+                    Column::new(loc(l, "Hadisələr", "Events", "События", "Olaylar"), 32, 1),
+                    Column::new(loc(l, "Sakit Saatlar", "Quiet Hours", "Тихие часы", "Sessiz Saatler"), 13, 2),
                 ];
                 let rows = rules
                     .iter()
                     .map(|r| {
                         let scope_label = if r.scope_key == "global" {
-                            "Global Default".to_string()
+                            loc(l, "Qlobal Standart", "Global Default", "Глобально", "Genel Varsayılan").to_string()
                         } else {
                             targets
                                 .iter()
@@ -153,14 +162,14 @@ pub async fn run(ctx: &AppCtx, action: NotificationsCmd) -> Result<(), ApiError>
                                 .unwrap_or_else(|| r.scope_key.clone())
                         };
                         let mut evs = Vec::new();
-                        if r.privacy_change { evs.push("privacy"); }
-                        if r.bio_change { evs.push("bio"); }
-                        if r.avatar_change { evs.push("avatar"); }
-                        if r.post_count_change { evs.push("posts"); }
-                        if r.post_vanished { evs.push("vanished"); }
-                        if r.story_added { evs.push("stories"); }
-                        if r.followers_change { evs.push("followers"); }
-                        if r.following_change { evs.push("following"); }
+                        if r.privacy_change { evs.push(loc(l, "məxfilik", "privacy", "приватность", "gizlilik")); }
+                        if r.bio_change { evs.push(loc(l, "bio", "bio", "био", "biyografi")); }
+                        if r.avatar_change { evs.push(loc(l, "avatar", "avatar", "аватар", "avatar")); }
+                        if r.post_count_change { evs.push(loc(l, "postlar", "posts", "посты", "gönderiler")); }
+                        if r.post_vanished { evs.push(loc(l, "itmiş", "vanished", "исчезло", "kaybolan")); }
+                        if r.story_added { evs.push(loc(l, "hekayələr", "stories", "истории", "hikayeler")); }
+                        if r.followers_change { evs.push(loc(l, "izləyicilər", "followers", "подписчики", "takipçiler")); }
+                        if r.following_change { evs.push(loc(l, "izlənilənlər", "following", "подписки", "takip")); }
                         let quiet = match (&r.quiet_start, &r.quiet_end) {
                             (Some(s), Some(e)) if !s.is_empty() && !e.is_empty() => {
                                 format!("{}–{}", s, e)
@@ -169,9 +178,9 @@ pub async fn run(ctx: &AppCtx, action: NotificationsCmd) -> Result<(), ApiError>
                         };
                         vec![
                             scope_label,
-                            if r.enabled { "Yes" } else { "No" }.to_string(),
+                            t_yes_no(l, r.enabled).to_string(),
                             if evs.is_empty() {
-                                "none".to_string()
+                                loc(l, "yoxdur", "none", "нет", "yok").to_string()
                             } else {
                                 evs.join(", ")
                             },
@@ -218,7 +227,11 @@ pub async fn run(ctx: &AppCtx, action: NotificationsCmd) -> Result<(), ApiError>
                 if ctx.out.json {
                     ctx.out.print_json(&resp);
                 } else {
-                    ctx.out.ok(&format!("Saved notification rule for {}", args.scope));
+                    ctx.out.ok(&format!(
+                        "{}: {}",
+                        loc(l, "Bildiriş qaydası saxlanıldı", "Saved notification rule for", "Правило уведомлений сохранено для", "Bildirim kuralı kaydedildi:"),
+                        args.scope
+                    ));
                 }
                 Ok(())
             }

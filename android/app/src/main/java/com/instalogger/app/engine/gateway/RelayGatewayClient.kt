@@ -667,13 +667,14 @@ class RelayGatewayClient(
             }
             val nowMs = System.currentTimeMillis()
             val capableSlots = state.keys.filter { it.supports(capability) }
-            val coolingCapable = capableSlots.count { it.status == GatewayKeyStatus.ACTIVE && !it.isQuotaReached && it.isInCooldown(nowMs) }
+            val coolingCapable = capableSlots.count { it.status == GatewayKeyStatus.ACTIVE && !it.isQuotaReached && !it.isDailyLimitReached && it.isInCooldown(nowMs) }
+            val dailyLimitedCapable = capableSlots.count { it.status == GatewayKeyStatus.ACTIVE && !it.isQuotaReached && it.isDailyLimitReached }
             val exhaustedCapable = capableSlots.count { it.isQuotaReached }
             val (emptyStatus, msg) = when {
                 !state.hasKey -> GatewayCallStatus.AUTH_ERROR to "No API key configured"
                 capableSlots.isEmpty() -> {
                     val activeProviders = state.keys
-                        .filter { it.status == GatewayKeyStatus.ACTIVE && !it.isQuotaReached }
+                        .filter { it.status == GatewayKeyStatus.ACTIVE && !it.isQuotaReached && !it.isDailyLimitReached }
                         .map { it.provider.key }.distinct().joinToString(",")
                     GatewayCallStatus.UNSUPPORTED to
                         "No configured provider supports '$capability' (active=[${activeProviders.ifEmpty { "none" }}])"
@@ -681,12 +682,15 @@ class RelayGatewayClient(
                 coolingCapable > 0 ->
                     GatewayCallStatus.RATE_LIMITED to
                         "Capable keys for '$capability' are cooling down after burst 429 ($coolingCapable cooling)"
+                dailyLimitedCapable > 0 && dailyLimitedCapable + exhaustedCapable == capableSlots.size ->
+                    GatewayCallStatus.RATE_LIMITED to
+                        "Daily request cap reached for '$capability' keys ($dailyLimitedCapable daily-capped)"
                 exhaustedCapable == capableSlots.size ->
                     GatewayCallStatus.QUOTA_EXCEEDED to
                         "All '$capability'-capable API keys exhausted ($exhaustedCapable/${capableSlots.size})"
                 state.activeKeyCount > 0 -> {
                     val activeProviders = state.keys
-                        .filter { it.status == GatewayKeyStatus.ACTIVE && !it.isQuotaReached }
+                        .filter { it.status == GatewayKeyStatus.ACTIVE && !it.isQuotaReached && !it.isDailyLimitReached }
                         .map { it.provider.key }.distinct().joinToString(",")
                     GatewayCallStatus.UNSUPPORTED to
                         "Active keys ([${activeProviders}]) do not support '$capability'"

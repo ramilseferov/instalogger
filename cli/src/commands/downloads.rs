@@ -5,11 +5,12 @@ use std::time::Duration;
 use crate::api::ApiError;
 use crate::cli::DownloadsCmd;
 use crate::commands::{with_auth, AppCtx};
-use crate::i18n::{tr, Key};
+use crate::i18n::{loc, tr, Key};
 use crate::output::table::{render_responsive, Column};
 use crate::output::{format_bytes, format_speed, human_provider_name, render_bar};
 
 pub async fn run(ctx: &AppCtx, action: DownloadsCmd) -> Result<(), ApiError> {
+    let l = ctx.lang;
     match action {
         DownloadsCmd::Ls { status } => {
             let snap = with_auth(ctx, || ctx.api.list_downloads()).await?;
@@ -18,14 +19,24 @@ pub async fn run(ctx: &AppCtx, action: DownloadsCmd) -> Result<(), ApiError> {
                 return Ok(());
             }
             let s = &snap.summary;
-            let state_tag = if s.paused_all { " · ALL PAUSED" } else { "" };
+            let state_tag = if s.paused_all {
+                loc(l, " · HAMISI DAYANDIRILIB", " · ALL PAUSED", " · ВСЕ НА ПАУЗЕ", " · TÜMÜ DURAKLATILDI")
+            } else {
+                ""
+            };
             ctx.out.section(&format!(
-                "Downloads · Active: {} · Queued: {} · Done: {} · Failed: {} · {} · Workers: {}{}",
+                "{} · {}: {} · {}: {} · {}: {} · {}: {} · {} · {}: {}{}",
+                tr(l, Key::NavDownloads),
+                tr(l, Key::Active),
                 s.active,
+                tr(l, Key::Queued),
                 s.queued,
+                tr(l, Key::Completed),
                 s.completed,
+                tr(l, Key::Failed),
                 s.failed,
                 format_speed(s.total_speed_bps),
+                loc(l, "İşçilər", "Workers", "Потоки", "İşçiler"),
                 s.workers,
                 state_tag
             ));
@@ -42,17 +53,17 @@ pub async fn run(ctx: &AppCtx, action: DownloadsCmd) -> Result<(), ApiError> {
                 .collect();
 
             if items.is_empty() {
-                ctx.out.warn(tr(ctx.lang, Key::EmptyDownloads));
+                ctx.out.warn(tr(l, Key::EmptyDownloads));
                 return Ok(());
             }
 
             let cols = vec![
-                Column::new("Item", 22, 1),
-                Column::new("Type", 8, 2),
-                Column::new("Progress", 18, 1),
-                Column::new("Speed", 10, 2).right(),
-                Column::new("Size", 9, 2).right(),
-                Column::new("Engine", 12, 3),
+                Column::new(loc(l, "Element", "Item", "Элемент", "Öğe"), 22, 1),
+                Column::new(loc(l, "Növ", "Type", "Тип", "Tür"), 8, 2),
+                Column::new(loc(l, "İrəliləyiş", "Progress", "Прогресс", "İlerleme"), 18, 1),
+                Column::new(loc(l, "Sürət", "Speed", "Скорость", "Hız"), 10, 2).right(),
+                Column::new(loc(l, "Ölçü", "Size", "Размер", "Boyut"), 9, 2).right(),
+                Column::new(loc(l, "Mühərrik", "Engine", "Движок", "Motor"), 12, 3),
                 Column::new("ID", 14, 3),
             ];
             let rows = items
@@ -102,7 +113,7 @@ pub async fn run(ctx: &AppCtx, action: DownloadsCmd) -> Result<(), ApiError> {
                 format!("/api/downloads/{}/pause", item_id)
             } else {
                 return Err(ApiError::BadRequest(
-                    "Specify a download ID or pass --all".into(),
+                    loc(l, "Yükləmə ID-si göstərin və ya --all əlavə edin", "Specify a download ID or pass --all", "Укажите ID загрузки или --all", "Bir indirme ID'si belirtin veya --all kullanın").into(),
                 ));
             };
             let resp = with_auth(ctx, || ctx.api.download_action(&path)).await?;
@@ -110,9 +121,9 @@ pub async fn run(ctx: &AppCtx, action: DownloadsCmd) -> Result<(), ApiError> {
                 ctx.out.print_json(&resp);
             } else {
                 ctx.out.ok(if all {
-                    "Paused all downloads."
+                    loc(l, "Bütün yükləmələr dayandırıldı.", "Paused all downloads.", "Все загрузки приостановлены.", "Tüm indirmeler duraklatıldı.")
                 } else {
-                    "Download paused."
+                    loc(l, "Yükləmə dayandırıldı.", "Download paused.", "Загрузка приостановлена.", "İndirme duraklatıldı.")
                 });
             }
             Ok(())
@@ -124,7 +135,7 @@ pub async fn run(ctx: &AppCtx, action: DownloadsCmd) -> Result<(), ApiError> {
                 format!("/api/downloads/{}/resume", item_id)
             } else {
                 return Err(ApiError::BadRequest(
-                    "Specify a download ID or pass --all".into(),
+                    loc(l, "Yükləmə ID-si göstərin və ya --all əlavə edin", "Specify a download ID or pass --all", "Укажите ID загрузки или --all", "Bir indirme ID'si belirtin veya --all kullanın").into(),
                 ));
             };
             let resp = with_auth(ctx, || ctx.api.download_action(&path)).await?;
@@ -132,9 +143,9 @@ pub async fn run(ctx: &AppCtx, action: DownloadsCmd) -> Result<(), ApiError> {
                 ctx.out.print_json(&resp);
             } else {
                 ctx.out.ok(if all {
-                    "Resumed all downloads."
+                    loc(l, "Bütün yükləmələr davam etdirilir.", "Resumed all downloads.", "Все загрузки возобновлены.", "Tüm indirmeler sürdürülüyor.")
                 } else {
-                    "Download resumed."
+                    loc(l, "Yükləmə davam etdirilir.", "Download resumed.", "Загрузка возобновлена.", "İndirme sürdürülüyor.")
                 });
             }
             Ok(())
@@ -145,7 +156,7 @@ pub async fn run(ctx: &AppCtx, action: DownloadsCmd) -> Result<(), ApiError> {
             if ctx.out.json {
                 ctx.out.print_json(&resp);
             } else {
-                ctx.out.ok("Download cancelled.");
+                ctx.out.ok(loc(l, "Yükləmə ləğv edildi.", "Download cancelled.", "Загрузка отменена.", "İndirme iptal edildi."));
             }
             Ok(())
         }
@@ -155,7 +166,7 @@ pub async fn run(ctx: &AppCtx, action: DownloadsCmd) -> Result<(), ApiError> {
             if ctx.out.json {
                 ctx.out.print_json(&resp);
             } else {
-                ctx.out.ok("Download re-queued.");
+                ctx.out.ok(loc(l, "Yükləmə yenidən növbəyə qoyuldu.", "Download re-queued.", "Загрузка повторно поставлена в очередь.", "İndirme tekrar sıraya alındı."));
             }
             Ok(())
         }
@@ -167,7 +178,7 @@ pub async fn run(ctx: &AppCtx, action: DownloadsCmd) -> Result<(), ApiError> {
             if ctx.out.json {
                 ctx.out.print_json(&resp);
             } else {
-                ctx.out.ok("Cleared completed downloads.");
+                ctx.out.ok(loc(l, "Tamamlanmış yükləmələr təmizləndi.", "Cleared completed downloads.", "Завершённые загрузки очищены.", "Tamamlanan indirmeler temizlendi."));
             }
             Ok(())
         }
@@ -193,14 +204,21 @@ pub async fn watch_live(ctx: &AppCtx, exit_when_idle: bool) -> Result<(), ApiErr
         if ctx.out.json {
             ctx.out.print_json(&snap);
         } else {
+            let l = ctx.lang;
             let s = &snap.summary;
             header_pb.set_message(format!(
-                "Downloads · Active: {} · Queued: {} · Done: {} · Failed: {} · {} · Workers: {}",
+                "{} · {}: {} · {}: {} · {}: {} · {}: {} · {} · {}: {}",
+                tr(l, Key::NavDownloads),
+                tr(l, Key::Active),
                 s.active,
+                tr(l, Key::Queued),
                 s.queued,
+                tr(l, Key::Completed),
                 s.completed,
+                tr(l, Key::Failed),
                 s.failed,
                 format_speed(s.total_speed_bps),
+                loc(l, "İşçilər", "Workers", "Потоки", "İşçiler"),
                 s.workers
             ));
 
@@ -232,16 +250,18 @@ pub async fn watch_live(ctx: &AppCtx, exit_when_idle: bool) -> Result<(), ApiErr
                             format_speed(item.speed_bps)
                         ));
                     }
-                    "queued" => pb.set_message("Queued".to_string()),
+                    "queued" => pb.set_message(tr(l, Key::Queued).to_string()),
                     "completed" => {
                         pb.finish_with_message(format!(
-                            "Done ({})",
+                            "{} ({})",
+                            tr(l, Key::Completed),
                             format_bytes(item.file_size_bytes.max(0) as u64)
                         ));
                     }
                     "failed" => {
                         pb.abandon_with_message(format!(
-                            "Failed: {}",
+                            "{}: {}",
+                            tr(l, Key::Failed),
                             item.error.as_deref().unwrap_or("error")
                         ));
                     }
@@ -259,7 +279,13 @@ pub async fn watch_live(ctx: &AppCtx, exit_when_idle: bool) -> Result<(), ApiErr
             } else {
                 idle_ticks += 1;
                 if idle_ticks >= 3 {
-                    header_pb.finish_with_message("All queued downloads finished.");
+                    header_pb.finish_with_message(loc(
+                        ctx.lang,
+                        "Növbədəki bütün yükləmələr tamamlandı.",
+                        "All queued downloads finished.",
+                        "Все загрузки в очереди завершены.",
+                        "Sıradaki tüm indirmeler tamamlandı.",
+                    ));
                     break;
                 }
             }

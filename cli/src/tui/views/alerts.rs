@@ -4,7 +4,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
 use ratatui::Frame;
 
-use crate::i18n::{tr, Key};
+use crate::config::Lang;
+use crate::i18n::{loc, t_on_off, tr, Key};
 use crate::output::format_relative_time;
 use crate::output::table::truncate_display;
 use crate::tui::app::App;
@@ -19,9 +20,10 @@ pub(super) fn render_alerts(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoin
             .borders(Borders::ALL)
             .border_style(app.palette.style_border(true))
             .title(format!(
-                " {} · [g] {} · [Space] +/- · [p/b/v/m/s/f] · [h] Quiet ",
+                " {} · [g] {} · [Space] +/- · [p/b/v/m/s/f] · [h] {} ",
                 tr(l, Key::AlertsRulesTitle),
-                tr(l, Key::Back)
+                tr(l, Key::Back),
+                loc(l, "Səssiz", "Quiet", "Тихие", "Sessiz")
             ));
         let inner = block.inner(area);
         f.render_widget(block, area);
@@ -38,18 +40,24 @@ pub(super) fn render_alerts(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoin
                         .map(|t| format!("@{}", t.username))
                         .unwrap_or_else(|| r.scope_key.clone())
                 };
-                let on = if r.enabled { "[ON] " } else { "[OFF]" };
+                let on = format!("[{}]", t_on_off(l, r.enabled));
                 let quiet = match (&r.quiet_start, &r.quiet_end) {
                     (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => format!(" {}-{}", a, b),
                     _ => String::new(),
                 };
                 let flags = format!(
-                    "Priv:{} Bio:{} Av:{} Post:{} Story:{} Flw:{}",
+                    "{}:{} {}:{} {}:{} {}:{} {}:{} {}:{}",
+                    loc(l, "Məxfi", "Priv", "Прив", "Gizli"),
                     yn(r.privacy_change),
+                    loc(l, "Bio", "Bio", "Био", "Biyo"),
                     yn(r.bio_change),
+                    loc(l, "Av", "Av", "Ав", "Av"),
                     yn(r.avatar_change),
+                    loc(l, "Post", "Post", "Пост", "Gönd"),
                     yn(r.post_count_change),
+                    loc(l, "Hek", "Story", "Ист", "Hik"),
                     yn(r.story_added),
+                    loc(l, "İzl", "Flw", "Подп", "Takip"),
                     yn(r.followers_change),
                 );
                 ListItem::new(vec![
@@ -89,7 +97,7 @@ pub(super) fn render_alerts(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoin
         .borders(Borders::ALL)
         .border_style(app.palette.style_border(true))
         .title(format!(
-            " {} · {}: {} {} · [Enter] Open · [g] {} ",
+            " {} · {}: {} {} · [Enter] {} · [g] {} ",
             tr(l, Key::NavAlerts),
             tr(l, Key::HdrUnread),
             app.notifications.unread_count,
@@ -98,6 +106,7 @@ pub(super) fn render_alerts(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoin
             } else {
                 ""
             },
+            loc(l, "Aç", "Open", "Открыть", "Aç"),
             tr(l, Key::AlertsRulesTitle)
         ));
     let inner = block.inner(area);
@@ -122,7 +131,7 @@ pub(super) fn render_alerts(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoin
             } else {
                 Style::default().fg(app.palette.accent)
             };
-            let badge = notification_media_badge(n, &app.palette);
+            let badge = notification_media_badge(n, &app.palette, l);
             let badge_w = badge.as_ref().map(|(s, _)| s.chars().count() + 1).unwrap_or(0);
             let mut title_spans = vec![Span::styled(dot, dot_style)];
             if let Some((lbl, style)) = badge {
@@ -163,6 +172,7 @@ pub(super) fn render_alerts(f: &mut Frame, area: Rect, app: &App, _bp: Breakpoin
 fn notification_media_badge(
     n: &crate::api::dto::NotificationRecord,
     p: &crate::theme::Palette,
+    l: Lang,
 ) -> Option<(&'static str, Style)> {
     let mt = n.media_type.as_deref().unwrap_or("").to_ascii_lowercase();
     let et = n.event_type.to_ascii_lowercase();
@@ -173,32 +183,56 @@ fn notification_media_badge(
     let uni = p.unicode;
     if mt == "video" || mt == "reel" {
         Some((
-            if uni { "[▶ Video]" } else { "[VIDEO]" },
+            if uni {
+                loc(l, "[▶ Video]", "[▶ Video]", "[▶ Видео]", "[▶ Video]")
+            } else {
+                loc(l, "[VIDEO]", "[VIDEO]", "[ВИДЕО]", "[VIDEO]")
+            },
             Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
         ))
     } else if et.starts_with("story") || mt == "story" {
         Some((
-            if uni { "[◉ Story]" } else { "[STORY]" },
+            if uni {
+                loc(l, "[◉ Hekayə]", "[◉ Story]", "[◉ История]", "[◉ Hikaye]")
+            } else {
+                loc(l, "[HEKAYƏ]", "[STORY]", "[ИСТОРИЯ]", "[HİKAYE]")
+            },
             Style::default().fg(p.warning).add_modifier(Modifier::BOLD),
         ))
     } else if et.starts_with("highlight") || mt == "highlight" {
         Some((
-            if uni { "[★ Highlight]" } else { "[HL]" },
+            if uni {
+                loc(l, "[★ Önə çıxan]", "[★ Highlight]", "[★ Актуальное]", "[★ Öne çıkan]")
+            } else {
+                loc(l, "[ÖNƏ ÇIXAN]", "[HL]", "[АКТУАЛ]", "[ÖNE ÇIKAN]")
+            },
             Style::default().fg(p.warning),
         ))
     } else if et.starts_with("repost") || mt == "repost" {
         Some((
-            if uni { "[↻ Repost]" } else { "[REPOST]" },
+            if uni {
+                loc(l, "[↻ Repost]", "[↻ Repost]", "[↻ Репост]", "[↻ Yeniden]")
+            } else {
+                loc(l, "[REPOST]", "[REPOST]", "[РЕПОСТ]", "[YENİDEN]")
+            },
             Style::default().fg(p.success),
         ))
     } else if et == "avatar_change" || mt == "avatar" {
         Some((
-            if uni { "[◎ Avatar]" } else { "[AVATAR]" },
+            if uni {
+                loc(l, "[◎ Avatar]", "[◎ Avatar]", "[◎ Аватар]", "[◎ Avatar]")
+            } else {
+                loc(l, "[AVATAR]", "[AVATAR]", "[АВАТАР]", "[AVATAR]")
+            },
             Style::default().fg(p.accent),
         ))
     } else if et.starts_with("post") || has_thumb {
         Some((
-            if uni { "[▣ Post]" } else { "[POST]" },
+            if uni {
+                loc(l, "[▣ Post]", "[▣ Post]", "[▣ Пост]", "[▣ Gönderi]")
+            } else {
+                loc(l, "[POST]", "[POST]", "[ПОСТ]", "[GÖNDERİ]")
+            },
             Style::default().fg(p.accent),
         ))
     } else {

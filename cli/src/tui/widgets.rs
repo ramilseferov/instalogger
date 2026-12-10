@@ -253,7 +253,7 @@ pub fn render_modal(
             f.render_widget(p, rect);
         }
         Modal::MediaViewer(state) => {
-            crate::tui::media_viewer::render_media_viewer_modal(f, area, palette, state);
+            crate::tui::media_viewer::render_media_viewer_modal(f, area, palette, lang, state);
         }
         Modal::AccountCard(state) => {
             render_account_card_modal(f, area, palette, lang, state);

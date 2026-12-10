@@ -36,6 +36,12 @@ pub struct StoredGatewayKey {
     pub monthly_used: i64,
     #[serde(default)]
     pub usage_month: String,
+    #[serde(default)]
+    pub daily_limit: i64, // 0 = unlimited per-key daily cap
+    #[serde(default)]
+    pub daily_used: i64,
+    #[serde(default)]
+    pub usage_date: String,
     #[serde(default = "default_status")]
     pub status: String, // active | quota_exceeded | invalid_key | paused
     #[serde(default)]
@@ -95,6 +101,7 @@ pub struct AddKeyPayload {
     pub provider: Option<String>,
     pub base_url: Option<String>,
     pub monthly_limit: Option<i64>,
+    pub daily_limit: Option<i64>,
     pub priority: Option<i32>,
 }
 
@@ -106,9 +113,15 @@ pub struct UpdateKeyPlanPayload {
     #[serde(default)]
     pub monthly_limit: Option<i64>,
     #[serde(default)]
+    pub daily_limit: Option<i64>,
+    #[serde(default)]
     pub label: Option<String>,
     #[serde(default)]
     pub priority: Option<i32>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub base_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -242,13 +255,21 @@ pub fn provider_capabilities(provider: &str) -> &'static [&'static str] {
     }
 }
 
+pub fn provider_supports_zero_credit_sync(provider: &str) -> bool {
+    matches!(normalize_provider(provider), "apish" | "extracto" | "apify")
+}
+
 pub fn providers_catalog_json() -> serde_json::Value {
     json!([
         {
             "id": "apish",
             "name": "API.SH",
+            "display_name": "API.SH",
             "default_base_url": "https://api.api.sh",
+            "signup_url": "https://app.api.sh/signup",
+            "docs_url": "https://api.sh/docs",
             "free_limit": 1_000,
+            "default_free_limit": 1_000,
             "credits_unit": "credits",
             "cost_note": "1 cr / call",
             "supports_zero_credit_sync": true,
@@ -258,8 +279,12 @@ pub fn providers_catalog_json() -> serde_json::Value {
         {
             "id": "extracto",
             "name": "Extracto",
+            "display_name": "Extracto",
             "default_base_url": "https://extracto.cloud/api/v1",
+            "signup_url": "https://extracto.cloud/api",
+            "docs_url": "https://extracto.cloud/docs",
             "free_limit": 2_500,
+            "default_free_limit": 2_500,
             "credits_unit": "credits",
             "cost_note": "Dynamic · Active 24h Stories + GIFs",
             "supports_zero_credit_sync": true,
@@ -269,8 +294,12 @@ pub fn providers_catalog_json() -> serde_json::Value {
         {
             "id": "hasdata",
             "name": "HasData",
+            "display_name": "HasData",
             "default_base_url": "https://api.hasdata.com",
+            "signup_url": "https://app.hasdata.com/sign-up",
+            "docs_url": "https://docs.hasdata.com/apis/instagram/comments",
             "free_limit": 1_000,
+            "default_free_limit": 1_000,
             "credits_unit": "credits",
             "cost_note": "10 cr / call · Carousels + GIFs",
             "supports_zero_credit_sync": false,
@@ -280,8 +309,12 @@ pub fn providers_catalog_json() -> serde_json::Value {
         {
             "id": "apify",
             "name": "Apify",
+            "display_name": "Apify",
             "default_base_url": "https://api.apify.com/v2",
+            "signup_url": "https://console.apify.com/sign-up",
+            "docs_url": "https://docs.apify.com/api",
             "free_limit": 500,
+            "default_free_limit": 500,
             "credits_unit": "usd_cents",
             "cost_note": "$5/mo · Mentions + Stats",
             "supports_zero_credit_sync": true,
@@ -290,9 +323,13 @@ pub fn providers_catalog_json() -> serde_json::Value {
         },
         {
             "id": "scraperapi",
-            "name": "ScraperAPI / Custom",
+            "name": "ScraperAPI",
+            "display_name": "ScraperAPI",
             "default_base_url": DEFAULT_BASE_URL,
+            "signup_url": "https://scraperapi.to",
+            "docs_url": "https://scraperapi.to",
             "free_limit": 1_000,
+            "default_free_limit": 1_000,
             "credits_unit": "calls",
             "cost_note": "Legacy POST JSON · Full Suite",
             "supports_zero_credit_sync": false,
@@ -404,7 +441,12 @@ pub fn validate_base_url(raw: &str) -> Result<String, &'static str> {
     Ok(candidate.to_string())
 }
 
-fn load_key_pool(db: &Database, month_now: &str, default_plan: &str) -> Vec<StoredGatewayKey> {
+fn load_key_pool(
+    db: &Database,
+    month_now: &str,
+    today_now: &str,
+    default_plan: &str,
+) -> Vec<StoredGatewayKey> {
     let raw_pool = db
         .get_setting("relay_api_keys_json")
         .unwrap_or(None)
@@ -449,6 +491,9 @@ fn load_key_pool(db: &Database, month_now: &str, default_plan: &str) -> Vec<Stor
                 monthly_limit: limit,
                 monthly_used: used,
                 usage_month: month_now.to_string(),
+                daily_limit: 0,
+                daily_used: 0,
+                usage_date: today_now.to_string(),
                 status: if used >= limit {
                     "quota_exceeded".to_string()
                 } else {
@@ -480,6 +525,7 @@ fn load_key_pool(db: &Database, month_now: &str, default_plan: &str) -> Vec<Stor
         if k.monthly_limit <= 0 {
             k.monthly_limit = provider_default_limit(norm_prov, &k.plan);
         }
+        k.daily_limit = k.daily_limit.clamp(0, 1_000_000);
         if k.id.trim().is_empty() {
             k.id = format!("key_{}", idx + 1);
         }
@@ -493,6 +539,12 @@ fn load_key_pool(db: &Database, month_now: &str, default_plan: &str) -> Vec<Stor
             if k.status == "quota_exceeded" {
                 k.status = "active".to_string();
             }
+        }
+        if k.usage_date != today_now {
+            k.usage_date = today_now.to_string();
+            k.daily_used = 0;
+        } else if k.daily_used < 0 {
+            k.daily_used = 0;
         }
         if k.status == "active" && k.monthly_limit > 0 && k.monthly_used >= k.monthly_limit {
             k.status = "quota_exceeded".to_string();
@@ -536,7 +588,9 @@ fn build_capability_coverage(pool: &[StoredGatewayKey]) -> serde_json::Value {
         let mut active_providers: BTreeSet<String> = BTreeSet::new();
         let mut active_keys: usize = 0;
         for k in pool {
+            let daily_ok = k.daily_limit <= 0 || k.daily_used < k.daily_limit;
             let usable = k.status == "active"
+                && daily_ok
                 && (k.monthly_limit <= 0 || k.monthly_used < k.monthly_limit);
             if usable && provider_capabilities(&k.provider).contains(cap) {
                 active_keys += 1;
@@ -568,20 +622,35 @@ pub fn build_gateway_snapshot(db: &Database) -> serde_json::Value {
     };
 
     let month_now = Utc::now().format("%Y-%m").to_string();
+    let today_now = Utc::now().format("%Y-%m-%d").to_string();
     let mode = normalize_mode(&get_str("relay_api_mode"));
     let plan = normalize_plan(&get_str("relay_api_plan"));
     let raw_url = get_str("relay_api_base_url");
-    let base_url = if raw_url.trim().is_empty() {
-        DEFAULT_BASE_URL.to_string()
+    let trimmed_url = raw_url.trim().trim_end_matches('/');
+    let base_url = if trimmed_url.is_empty() || trimmed_url.eq_ignore_ascii_case(DEFAULT_BASE_URL) {
+        String::new()
     } else {
-        validate_base_url(&raw_url).unwrap_or_else(|_| DEFAULT_BASE_URL.to_string())
+        validate_base_url(trimmed_url).unwrap_or_default()
     };
 
-    let pool = load_key_pool(db, &month_now, plan);
+    let pool = load_key_pool(db, &month_now, &today_now, plan);
     let has_key = !pool.is_empty();
     let active_key_count = pool
         .iter()
-        .filter(|k| k.status == "active" && k.monthly_used < k.monthly_limit)
+        .filter(|k| {
+            k.status == "active"
+                && (k.monthly_limit <= 0 || k.monthly_used < k.monthly_limit)
+                && (k.daily_limit <= 0 || k.daily_used < k.daily_limit)
+        })
+        .count();
+    let daily_limited_key_count = pool
+        .iter()
+        .filter(|k| {
+            k.status == "active"
+                && (k.monthly_limit <= 0 || k.monthly_used < k.monthly_limit)
+                && k.daily_limit > 0
+                && k.daily_used >= k.daily_limit
+        })
         .count();
     let exhausted_key_count = pool.iter().filter(|k| k.status == "quota_exceeded").count();
     let invalid_key_count = pool.iter().filter(|k| k.status == "invalid_key").count();
@@ -596,7 +665,7 @@ pub fn build_gateway_snapshot(db: &Database) -> serde_json::Value {
 
     let primary_masked = pool
         .iter()
-        .find(|k| k.status == "active")
+        .find(|k| k.status == "active" && (k.daily_limit <= 0 || k.daily_used < k.daily_limit))
         .or_else(|| pool.first())
         .map(|k| mask_api_key(&k.api_key))
         .unwrap_or_default();
@@ -610,12 +679,19 @@ pub fn build_gateway_snapshot(db: &Database) -> serde_json::Value {
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| {
-                    if k.provider == "scraperapi" || k.provider == "custom" {
+                    if k.provider == "custom" {
                         base_url.as_str()
+                    } else if k.provider == "scraperapi" {
+                        if !base_url.is_empty() {
+                            base_url.as_str()
+                        } else {
+                            DEFAULT_BASE_URL
+                        }
                     } else {
                         provider_default_base_url(&k.provider)
                     }
                 });
+            let is_daily_limit_reached = k.daily_limit > 0 && k.daily_used >= k.daily_limit;
             json!({
                 "id": k.id,
                 "label": k.label,
@@ -626,6 +702,11 @@ pub fn build_gateway_snapshot(db: &Database) -> serde_json::Value {
                 "credits_unit": k.credits_unit,
                 "monthly_used": k.monthly_used,
                 "monthly_limit": k.monthly_limit,
+                "daily_limit": k.daily_limit,
+                "daily_used": k.daily_used,
+                "usage_date": k.usage_date,
+                "is_daily_limit_reached": is_daily_limit_reached,
+                "supports_zero_credit_sync": provider_supports_zero_credit_sync(&k.provider),
                 "status": k.status,
                 "cooldown_until": k.cooldown_until,
                 "last_status": k.last_status,
@@ -656,6 +737,7 @@ pub fn build_gateway_snapshot(db: &Database) -> serde_json::Value {
         "keys": masked_keys,
         "max_keys": MAX_KEYS,
         "active_key_count": active_key_count,
+        "daily_limited_key_count": daily_limited_key_count,
         "exhausted_key_count": exhausted_key_count,
         "invalid_key_count": invalid_key_count,
         "paused_key_count": paused_key_count,
@@ -698,28 +780,28 @@ pub async fn update_gateway(
 ) -> impl IntoResponse {
     if let Some(ref raw_url) = payload.base_url {
         let trimmed = raw_url.trim();
-        let target = if trimmed.is_empty() {
-            DEFAULT_BASE_URL
+        if trimmed.is_empty() {
+            let _ = state.db.set_setting("relay_api_base_url", "");
         } else {
-            trimmed
-        };
-        match validate_base_url(target) {
-            Ok(valid) => {
-                let _ = state.db.set_setting("relay_api_base_url", &valid);
-            }
-            Err(err_msg) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({
-                        "status": "error",
-                        "message": err_msg
-                    })),
-                );
+            match validate_base_url(trimmed) {
+                Ok(valid) => {
+                    let _ = state.db.set_setting("relay_api_base_url", &valid);
+                }
+                Err(err_msg) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "status": "error",
+                            "message": err_msg
+                        })),
+                    );
+                }
             }
         }
     }
 
     let month_now = Utc::now().format("%Y-%m").to_string();
+    let today_now = Utc::now().format("%Y-%m-%d").to_string();
     let default_plan = normalize_plan(
         &state
             .db
@@ -727,7 +809,7 @@ pub async fn update_gateway(
             .unwrap_or(None)
             .unwrap_or_default(),
     );
-    let mut pool = load_key_pool(&state.db, &month_now, default_plan);
+    let mut pool = load_key_pool(&state.db, &month_now, &today_now, default_plan);
     let mut pool_dirty = false;
 
     if payload.clear_api_key.unwrap_or(false) {
@@ -794,6 +876,7 @@ pub async fn update_gateway(
             .filter(|&v| v > 0)
             .map(|v| v.clamp(1, 10_000_000))
             .unwrap_or_else(|| provider_default_limit(provider, plan));
+        let daily_limit = add.daily_limit.unwrap_or(0).clamp(0, 1_000_000);
         let priority = add.priority.unwrap_or(0).clamp(0, 100);
         let label = add
             .label
@@ -814,6 +897,9 @@ pub async fn update_gateway(
             monthly_limit,
             monthly_used: 0,
             usage_month: month_now.clone(),
+            daily_limit,
+            daily_used: 0,
+            usage_date: today_now.clone(),
             status: "active".to_string(),
             cooldown_until: 0,
             last_status: "idle".to_string(),
@@ -852,6 +938,9 @@ pub async fn update_gateway(
                     monthly_limit: provider_default_limit(provider, plan),
                     monthly_used: 0,
                     usage_month: month_now.clone(),
+                    daily_limit: 0,
+                    daily_used: 0,
+                    usage_date: today_now.clone(),
                     status: "active".to_string(),
                     cooldown_until: 0,
                     last_status: "idle".to_string(),
@@ -901,6 +990,8 @@ pub async fn update_gateway(
         if let Some(slot) = pool.iter_mut().find(|k| k.id == *reset_id) {
             slot.monthly_used = 0;
             slot.usage_month = month_now.clone();
+            slot.daily_used = 0;
+            slot.usage_date = today_now.clone();
             slot.cooldown_until = 0;
             slot.last_error.clear();
             slot.last_status = "idle".to_string();
@@ -912,6 +1003,17 @@ pub async fn update_gateway(
     }
 
     if let Some(ref upd_plan) = payload.update_key_plan {
+        if let Some(ref raw_base) = upd_plan.base_url {
+            let trimmed_base = raw_base.trim();
+            if !trimmed_base.is_empty() {
+                if let Err(err_msg) = validate_base_url(trimmed_base) {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "status": "error", "message": err_msg })),
+                    );
+                }
+            }
+        }
         if let Some(slot) = pool.iter_mut().find(|k| k.id == upd_plan.id) {
             if let Some(ref raw_label) = upd_plan.label {
                 let trimmed_label = raw_label.trim();
@@ -919,8 +1021,35 @@ pub async fn update_gateway(
                     slot.label = trimmed_label.chars().take(40).collect();
                 }
             }
+            if let Some(ref raw_prov) = upd_plan.provider {
+                let norm_p = normalize_provider(raw_prov);
+                if norm_p != slot.provider {
+                    slot.provider = norm_p.to_string();
+                    slot.credits_unit = provider_credits_unit(norm_p).to_string();
+                    slot.remote_remaining = None;
+                    slot.remote_synced_at = None;
+                    if norm_p != "custom" && norm_p != "scraperapi" {
+                        slot.base_url = None;
+                    }
+                    if slot.status == "invalid_key" {
+                        slot.status = "active".to_string();
+                        slot.last_error.clear();
+                    }
+                }
+            }
+            if let Some(ref raw_base) = upd_plan.base_url {
+                let trimmed_base = raw_base.trim();
+                if trimmed_base.is_empty() {
+                    slot.base_url = None;
+                } else if let Ok(valid) = validate_base_url(trimmed_base) {
+                    slot.base_url = Some(valid);
+                }
+            }
             if let Some(prio) = upd_plan.priority {
                 slot.priority = prio.clamp(0, 100);
+            }
+            if let Some(dlim) = upd_plan.daily_limit {
+                slot.daily_limit = dlim.clamp(0, 1_000_000);
             }
             let explicit_limit = upd_plan
                 .monthly_limit
@@ -996,6 +1125,8 @@ pub async fn update_gateway(
         for slot in pool.iter_mut() {
             slot.monthly_used = 0;
             slot.usage_month = month_now.clone();
+            slot.daily_used = 0;
+            slot.usage_date = today_now.clone();
             slot.cooldown_until = 0;
             slot.last_error.clear();
             if slot.status == "quota_exceeded" {

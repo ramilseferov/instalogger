@@ -4,7 +4,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
 use ratatui::Frame;
 
-use crate::i18n::{tr, Key};
+use crate::i18n::{t_download_status, tr, Key};
 use crate::output::table::truncate_display;
 use crate::output::{format_bytes, format_speed};
 use crate::tui::app::{App, DownloadFilter};
@@ -139,7 +139,10 @@ pub(super) fn render_downloads(f: &mut Frame, area: Rect, app: &App, bp: Breakpo
                     ),
                     Style::default().fg(app.palette.danger),
                 )),
-                _ => Line::from(Span::styled(format!("  {}", d.status), app.palette.style_muted())),
+                _ => Line::from(Span::styled(
+                    format!("  {}", t_download_status(l, &d.status)),
+                    app.palette.style_muted(),
+                )),
             };
 
             ListItem::new(vec![title_line, detail_line])

@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use crate::api::ApiError;
 use crate::daemon;
-use crate::i18n::{tr, Key};
+use crate::i18n::{loc, tr, Key};
 
 use super::{App, BgResult, Modal, Screen, ToastKind, Workspace};
 
@@ -33,7 +33,16 @@ impl App {
 
     pub fn lock_now(&mut self) {
         if !self.auth.enabled {
-            self.toast(ToastKind::Warn, "PIN lock is disabled. Set up a PIN in Account & PIN.");
+            self.toast(
+                ToastKind::Warn,
+                loc(
+                    self.lang,
+                    "PIN kilidi söndürülüb. Hesab və PIN bölməsindən qurun.",
+                    "PIN lock is disabled. Set up a PIN in Account & PIN.",
+                    "PIN-блокировка отключена. Настройте PIN в разделе Аккаунт и PIN.",
+                    "PIN kilidi kapalı. Hesap ve PIN bölümünden ayarlayın.",
+                ),
+            );
             return;
         }
         let api = self.api.clone();
@@ -81,7 +90,16 @@ impl App {
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => self.should_quit = true,
             KeyCode::Char('r') | KeyCode::Char('R') => {
-                self.toast(ToastKind::Info, "Checking connection...");
+                self.toast(
+                    ToastKind::Info,
+                    loc(
+                        self.lang,
+                        "Bağlantı yoxlanılır...",
+                        "Checking connection...",
+                        "Проверка подключения...",
+                        "Bağlantı kontrol ediliyor...",
+                    ),
+                );
                 self.spawn_rebootstrap();
             }
             KeyCode::Enter | KeyCode::Char('s') | KeyCode::Char('S') => {
@@ -89,7 +107,16 @@ impl App {
                     return;
                 }
                 self.starting_daemon = true;
-                self.toast(ToastKind::Info, "Starting InstaLogger service...");
+                self.toast(
+                    ToastKind::Info,
+                    loc(
+                        self.lang,
+                        "InstaLogger xidməti başladılır...",
+                        "Starting InstaLogger service...",
+                        "Запуск службы InstaLogger...",
+                        "InstaLogger servisi başlatılıyor...",
+                    ),
+                );
                 let (cfg, api, tx) = (self.cfg.clone(), self.api.clone(), self.bg_tx.clone());
                 tokio::spawn(async move {
                     let res = daemon::start_daemon(&cfg, &api, false)
@@ -131,7 +158,16 @@ impl App {
             }
             KeyCode::Enter | KeyCode::Char('\n') | KeyCode::Char('\r') => {
                 if self.pin_buffer.len() < 4 {
-                    self.lock_error = Some("PIN must be 4-12 digits".into());
+                    self.lock_error = Some(
+                        loc(
+                            self.lang,
+                            "PIN 4-12 rəqəmdən ibarət olmalıdır",
+                            "PIN must be 4-12 digits",
+                            "PIN должен содержать 4-12 цифр",
+                            "PIN 4-12 haneli olmalıdır",
+                        )
+                        .into(),
+                    );
                     return;
                 }
                 self.pin_submitting = true;
@@ -277,7 +313,16 @@ impl App {
     }
 
     pub(in crate::tui::app) fn restart_daemon_bg(&mut self) {
-        self.toast(ToastKind::Info, "Restarting background service...");
+        self.toast(
+            ToastKind::Info,
+            loc(
+                self.lang,
+                "Arxa plan xidməti yenidən başladılır...",
+                "Restarting background service...",
+                "Перезапуск фоновой службы...",
+                "Arka plan servisi yeniden başlatılıyor...",
+            ),
+        );
         let (cfg, api, tx) = (self.cfg.clone(), self.api.clone(), self.bg_tx.clone());
         tokio::spawn(async move {
             let _ = daemon::stop_daemon(&cfg).await;

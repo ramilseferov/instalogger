@@ -4,7 +4,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Padding, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::i18n::{tr, Key};
+use crate::i18n::{loc, t_shield_mode, t_tor_state, tr, Key};
 use crate::output::human_provider_name;
 use crate::output::table::truncate_display;
 use crate::tui::app::{App, SystemTab};
@@ -60,7 +60,7 @@ fn render_settings_tab(f: &mut Frame, area: Rect, app: &App) {
 
     let limit_fmt = |v: i64| -> String {
         if v <= 0 {
-            "Unlimited".into()
+            loc(l, "Limitsiz", "Unlimited", "Без лимита", "Sınırsız").into()
         } else {
             v.to_string()
         }
@@ -113,7 +113,14 @@ fn render_settings_tab(f: &mut Frame, area: Rect, app: &App) {
         (
             tr(l, Key::SetExportDir),
             if app.cfg.default_export_dir.trim().is_empty() {
-                "./ (current dir)".into()
+                loc(
+                    l,
+                    "./ (cari qovluq)",
+                    "./ (current dir)",
+                    "./ (текущая папка)",
+                    "./ (mevcut klasör)",
+                )
+                .into()
             } else {
                 app.cfg.default_export_dir.clone()
             },
@@ -139,7 +146,11 @@ fn render_settings_tab(f: &mut Frame, area: Rect, app: &App) {
                 Block::default()
                     .borders(Borders::ALL)
                     .border_style(p.style_border(true))
-                    .title(format!(" {} · [Enter/Space] Edit ", tr(l, Key::SysTabSettings))),
+                    .title(format!(
+                        " {} · [Enter/Space] {} ",
+                        tr(l, Key::SysTabSettings),
+                        loc(l, "Düzəliş", "Edit", "Изменить", "Düzenle")
+                    )),
             )
             .highlight_style(p.style_selected()),
         area,
@@ -159,14 +170,11 @@ fn render_logs_tab(f: &mut Frame, area: Rect, app: &App) {
     let session_ok = app.settings.has_session_cookie;
     let gw_ok = app.gateway.is_operational;
     let shield_lbl = if app.shield.kill_switch_blocking {
-        "BLOCKED".to_string()
+        tr(l, Key::ShieldBlocked).to_string()
     } else if app.shield.config.mode == "tor" {
-        format!(
-            "TOR ({})",
-            if app.shield.tor.state.is_empty() { "stopped" } else { &app.shield.tor.state }
-        )
+        format!("TOR ({})", t_tor_state(l, &app.shield.tor.state))
     } else {
-        app.shield.config.mode.to_uppercase()
+        t_shield_mode(l, &app.shield.config.mode).to_string()
     };
 
     let lvl_lbl = app.logs_level.as_deref().unwrap_or(tr(l, Key::All));
@@ -242,9 +250,12 @@ fn render_logs_tab(f: &mut Frame, area: Rect, app: &App) {
         .borders(Borders::ALL)
         .border_style(p.style_border(true))
         .title(format!(
-            " {} · [/] {}  [Enter] Inspect  [e] Export  [C] Clear ",
+            " {} · [/] {}  [Enter] {}  [e] {}  [C] {} ",
             tr(l, Key::SysTabLogs),
-            tr(l, Key::Search)
+            tr(l, Key::Search),
+            loc(l, "Bax", "Inspect", "Детали", "İncele"),
+            loc(l, "İxrac", "Export", "Экспорт", "Dışa Aktar"),
+            loc(l, "Təmizlə", "Clear", "Очистить", "Temizle")
         ));
 
     if app.logs.is_empty() {
@@ -311,7 +322,13 @@ fn render_daemon_tab(f: &mut Frame, area: Rect, app: &App) {
             Span::styled(format!("   v{}", app.service_version), p.style_accent()),
         ]),
         Line::from(Span::styled(
-            "[u] Check Updates   [r] Reset Engine Cooldowns   [d] Restart Service",
+            loc(
+                l,
+                "[u] Yeniləmələri Yoxla   [r] Mühərrik Gözləmələrini Sıfırla   [d] Xidməti Yenidən Başlat",
+                "[u] Check Updates   [r] Reset Engine Cooldowns   [d] Restart Service",
+                "[u] Проверить обновления   [r] Сбросить паузы движков   [d] Перезапустить службу",
+                "[u] Güncellemeleri Kontrol Et   [r] Motor Beklemelerini Sıfırla   [d] Servisi Yeniden Başlat",
+            ),
             p.style_accent(),
         )),
     ];
@@ -330,7 +347,11 @@ fn render_daemon_tab(f: &mut Frame, area: Rect, app: &App) {
                     "{} -> {} ({})",
                     info.current_version,
                     info.latest_tag,
-                    if info.update_available { "Update available" } else { "Up to date" }
+                    if info.update_available {
+                        loc(l, "Yeniləmə mövcuddur", "Update available", "Доступно обновление", "Güncelleme mevcut")
+                    } else {
+                        loc(l, "Ən son versiyadır", "Up to date", "Актуальная версия", "Güncel")
+                    }
                 ),
                 upd_style,
             ),
@@ -357,7 +378,16 @@ fn render_daemon_tab(f: &mut Frame, area: Rect, app: &App) {
 
     if app.providers.is_empty() {
         f.render_widget(
-            Paragraph::new("\n  No engine health telemetry yet.")
+            Paragraph::new(format!(
+                "\n  {}",
+                loc(
+                    l,
+                    "Hələ mühərrik sağlamlığı telemetriyası yoxdur.",
+                    "No engine health telemetry yet.",
+                    "Телеметрия движков пока отсутствует.",
+                    "Henüz motor sağlık telemetrisi yok.",
+                )
+            ))
                 .style(p.style_muted())
                 .block(eng_block),
             chunks[1],

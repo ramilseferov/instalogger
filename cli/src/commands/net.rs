@@ -5,10 +5,12 @@ use crate::api::dto::NetworkShieldStatus;
 use crate::api::ApiError;
 use crate::cli::{NetCmd, NetProxyCmd, NetTorCmd};
 use crate::commands::{with_auth, AppCtx};
+use crate::i18n::{loc, t_proxy_status, t_shield_mode, t_tor_state, tr, Key};
 use crate::output::progress::spinner;
 use crate::output::table::{render_responsive, Column};
 
 pub async fn run(ctx: &AppCtx, action: NetCmd) -> Result<(), ApiError> {
+    let l = ctx.lang;
     match action {
         NetCmd::Status => {
             let st = with_auth(ctx, || ctx.api.get_network_status()).await?;
@@ -23,7 +25,14 @@ pub async fn run(ctx: &AppCtx, action: NetCmd) -> Result<(), ApiError> {
             let norm = mode.trim().to_lowercase();
             if !matches!(norm.as_str(), "direct" | "tor" | "proxy" | "smart") {
                 return Err(ApiError::BadRequest(
-                    "Invalid mode. Use: direct | tor | proxy | smart".into(),
+                    loc(
+                        l,
+                        "Yanlış rejim. İstifadə edin: direct | tor | proxy | smart",
+                        "Invalid mode. Use: direct | tor | proxy | smart",
+                        "Неверный режим. Используйте: direct | tor | proxy | smart",
+                        "Geçersiz mod. Kullanım: direct | tor | proxy | smart",
+                    )
+                    .into(),
                 ));
             }
             let current = with_auth(ctx, || ctx.api.get_network_status()).await?;
@@ -38,21 +47,37 @@ pub async fn run(ctx: &AppCtx, action: NetCmd) -> Result<(), ApiError> {
                     .error_message
                     .as_deref()
                     .filter(|m| !m.trim().is_empty())
-                    .unwrap_or("Tor failed to start");
-                ctx.out.err(&format!("Network Shield set to Tor, but Tor failed: {}", reason));
+                    .unwrap_or(loc(l, "Tor başlamadı", "Tor failed to start", "Не удалось запустить Tor", "Tor başlatılamadı"));
+                ctx.out.err(&format!(
+                    "{}: {}",
+                    loc(l, "Şəbəkə Qalxanı Tor seçildi, lakin Tor xətası", "Network Shield set to Tor, but Tor failed", "Режим Tor задан, но ошибка Tor", "Ağ Kalkanı Tor seçildi ancak Tor hatası"),
+                    reason
+                ));
                 if !st.tor_binary_installed {
-                    ctx.out.info("Install Tor with `instalogger net tor setup`, or configure external Tor with `instalogger net tor source external --host 127.0.0.1 --port 9050`.");
+                    ctx.out.info(loc(
+                        l,
+                        "Tor quraşdırmaq üçün `instalogger net tor setup`, və ya xarici Tor üçün `instalogger net tor source external --host 127.0.0.1 --port 9050` icra edin.",
+                        "Install Tor with `instalogger net tor setup`, or configure external Tor with `instalogger net tor source external --host 127.0.0.1 --port 9050`.",
+                        "Установите Tor (`instalogger net tor setup`) или настройте внешний Tor (`instalogger net tor source external --host 127.0.0.1 --port 9050`).",
+                        "Tor kurmak için `instalogger net tor setup`, harici Tor için `instalogger net tor source external --host 127.0.0.1 --port 9050` çalıştırın.",
+                    ));
                 }
             } else {
                 ctx.out.ok(&format!(
-                    "Network Shield mode: {} (route: {})",
-                    st.config.mode, st.active_route_label
+                    "{}: {} ({}: {})",
+                    tr(l, Key::ShieldMode),
+                    t_shield_mode(l, &st.config.mode),
+                    loc(l, "marşrut", "route", "маршрут", "rota"),
+                    st.active_route_label
                 ));
             }
             Ok(())
         }
         NetCmd::Rotate => {
-            let sp = spinner(&ctx.out, "Rotating Network Shield exit IP...");
+            let sp = spinner(
+                &ctx.out,
+                loc(l, "Şəbəkə Qalxanı çıxış IP-si dəyişdirilir...", "Rotating Network Shield exit IP...", "Смена выходного IP Сетевого щита...", "Ağ Kalkanı çıkış IP'si değiştiriliyor..."),
+            );
             let (probe, st) = with_auth(ctx, || ctx.api.rotate_network_ip()).await?;
             sp.finish_and_clear();
             if ctx.out.json {
@@ -61,19 +86,27 @@ pub async fn run(ctx: &AppCtx, action: NetCmd) -> Result<(), ApiError> {
                 let ip = probe.exit_ip.unwrap_or_else(|| "—".into());
                 let cc = probe.exit_country.unwrap_or_default();
                 ctx.out.ok(&format!(
-                    "Rotated -> {} ({} {}) · {}ms",
-                    probe.route_label, ip, cc, probe.latency_ms
+                    "{} -> {} ({} {}) · {}ms",
+                    loc(l, "Dəyişdirildi", "Rotated", "Обновлено", "Değiştirildi"),
+                    probe.route_label,
+                    ip,
+                    cc,
+                    probe.latency_ms
                 ));
             } else {
                 ctx.out.warn(&format!(
-                    "Rotation completed but probe failed: {}",
-                    probe.error_message.unwrap_or_else(|| "unreachable".into())
+                    "{}: {}",
+                    loc(l, "Rotasiya bitdi, lakin test uğursuz oldu", "Rotation completed but probe failed", "Ротация выполнена, но проверка не удалась", "Rotasyon bitti ancak test başarısız"),
+                    probe.error_message.unwrap_or_else(|| loc(l, "əlçatan deyil", "unreachable", "недоступно", "ulaşılamıyor").into())
                 ));
             }
             Ok(())
         }
         NetCmd::Test => {
-            let sp = spinner(&ctx.out, "Testing active Network Shield route...");
+            let sp = spinner(
+                &ctx.out,
+                loc(l, "Aktiv Şəbəkə Qalxanı marşrutu yoxlanır...", "Testing active Network Shield route...", "Проверка активного маршрута Сетевого щита...", "Aktif Ağ Kalkanı rotası test ediliyor..."),
+            );
             let (probe, st) = with_auth(ctx, || ctx.api.test_network_route()).await?;
             sp.finish_and_clear();
             if ctx.out.json {
@@ -82,14 +115,19 @@ pub async fn run(ctx: &AppCtx, action: NetCmd) -> Result<(), ApiError> {
                 let ip = probe.exit_ip.unwrap_or_else(|| "—".into());
                 let cc = probe.exit_country.unwrap_or_default();
                 ctx.out.ok(&format!(
-                    "Route OK: {} · IP {} {} · {}ms",
-                    probe.route_label, ip, cc, probe.latency_ms
+                    "{}: {} · IP {} {} · {}ms",
+                    loc(l, "Marşrut OK", "Route OK", "Маршрут OK", "Rota OK"),
+                    probe.route_label,
+                    ip,
+                    cc,
+                    probe.latency_ms
                 ));
             } else {
                 ctx.out.err(&format!(
-                    "Route test failed ({}): {}",
+                    "{} ({}): {}",
+                    loc(l, "Marşrut testi uğursuz oldu", "Route test failed", "Проверка маршрута не удалась", "Rota testi başarısız"),
                     probe.route_label,
-                    probe.error_message.unwrap_or_else(|| "unreachable".into())
+                    probe.error_message.unwrap_or_else(|| loc(l, "əlçatan deyil", "unreachable", "недоступно", "ulaşılamıyor").into())
                 ));
             }
             Ok(())
@@ -103,8 +141,9 @@ pub async fn run(ctx: &AppCtx, action: NetCmd) -> Result<(), ApiError> {
                 ctx.out.print_json(&st);
             } else {
                 ctx.out.ok(&format!(
-                    "Kill-Switch: {}",
-                    if st.config.kill_switch_enabled { "ON" } else { "OFF" }
+                    "{}: {}",
+                    tr(l, Key::ShieldKillSwitch),
+                    if st.config.kill_switch_enabled { tr(l, Key::Enabled) } else { tr(l, Key::Disabled) }
                 ));
             }
             Ok(())
@@ -137,7 +176,13 @@ pub async fn run(ctx: &AppCtx, action: NetCmd) -> Result<(), ApiError> {
             if ctx.out.json {
                 ctx.out.print_json(&st);
             } else {
-                ctx.out.ok("Updated Network Shield traffic scope & protection settings.");
+                ctx.out.ok(loc(
+                    l,
+                    "Şəbəkə Qalxanı trafik əhatəsi və qoruma ayarları yeniləndi.",
+                    "Updated Network Shield traffic scope & protection settings.",
+                    "Настройки области трафика и защиты Сетевого щита обновлены.",
+                    "Ağ Kalkanı trafik kapsamı ve koruma ayarları güncellendi.",
+                ));
             }
             Ok(())
         }
@@ -147,6 +192,7 @@ pub async fn run(ctx: &AppCtx, action: NetCmd) -> Result<(), ApiError> {
 }
 
 async fn run_proxy(ctx: &AppCtx, action: NetProxyCmd) -> Result<(), ApiError> {
+    let l = ctx.lang;
     match action {
         NetProxyCmd::Ls => {
             let st = with_auth(ctx, || ctx.api.get_network_status()).await?;
@@ -167,9 +213,19 @@ async fn run_proxy(ctx: &AppCtx, action: NetProxyCmd) -> Result<(), ApiError> {
             } else {
                 let count = v.get("added_count").and_then(|c| c.as_u64()).unwrap_or(0);
                 if count > 0 {
-                    ctx.out.ok(&format!("Added {} proxy node(s) to encrypted pool.", count));
+                    ctx.out.ok(&format!(
+                        "{}: {}",
+                        loc(l, "Şifrələnmiş hovuza əlavə edilən proksi sayı", "Added proxy node(s) to encrypted pool", "Добавлено прокси в зашифрованный пул", "Şifreli havuza eklenen proxy sayısı"),
+                        count
+                    ));
                 } else {
-                    ctx.out.err("Invalid proxy URI format. Expected socks5h://[user:pass@]host:port or host:port.");
+                    ctx.out.err(loc(
+                        l,
+                        "Yanlış proksi URI formatı. Gözlənilir: socks5h://[user:pass@]host:port və ya host:port.",
+                        "Invalid proxy URI format. Expected socks5h://[user:pass@]host:port or host:port.",
+                        "Неверный формат URI прокси. Ожидается socks5h://[user:pass@]host:port или host:port.",
+                        "Geçersiz proxy URI biçimi. Beklenen: socks5h://[user:pass@]host:port veya host:port.",
+                    ));
                 }
             }
             Ok(())
@@ -189,8 +245,11 @@ async fn run_proxy(ctx: &AppCtx, action: NetProxyCmd) -> Result<(), ApiError> {
                     .map(|a| a.len())
                     .unwrap_or(0);
                 ctx.out.ok(&format!(
-                    "Imported {} proxy node(s) ({} invalid lines skipped).",
-                    count, errs
+                    "{}: {} ({}: {})",
+                    loc(l, "İdxal edilən proksi", "Imported proxies", "Импортировано прокси", "İçe aktarılan proxy"),
+                    count,
+                    loc(l, "ötürülən yanlış sətir", "invalid lines skipped", "пропущено неверных строк", "atlanan geçersiz satır"),
+                    errs
                 ));
             }
             Ok(())
@@ -200,7 +259,11 @@ async fn run_proxy(ctx: &AppCtx, action: NetProxyCmd) -> Result<(), ApiError> {
             if ctx.out.json {
                 ctx.out.print_json(&st);
             } else {
-                ctx.out.ok(&format!("Toggled proxy {}.", id));
+                ctx.out.ok(&format!(
+                    "{}: {}",
+                    loc(l, "Proksi dəyişdirildi", "Toggled proxy", "Переключён прокси", "Proxy değiştirildi"),
+                    id
+                ));
             }
             Ok(())
         }
@@ -209,27 +272,36 @@ async fn run_proxy(ctx: &AppCtx, action: NetProxyCmd) -> Result<(), ApiError> {
             if ctx.out.json {
                 ctx.out.print_json(&st);
             } else {
-                ctx.out.ok(&format!("Selected active proxy {}.", id));
+                ctx.out.ok(&format!(
+                    "{}: {}",
+                    loc(l, "Aktiv proksi seçildi", "Selected active proxy", "Выбран активный прокси", "Aktif proxy seçildi"),
+                    id
+                ));
             }
             Ok(())
         }
         NetProxyCmd::Test { id } => {
-            let sp = spinner(&ctx.out, &format!("Testing proxy {}...", id));
+            let sp = spinner(
+                &ctx.out,
+                &format!("{} {}...", loc(l, "Proksi yoxlanır:", "Testing proxy", "Проверка прокси", "Proxy test ediliyor:"), id),
+            );
             let (probe, st) = with_auth(ctx, || ctx.api.test_network_proxy(&id)).await?;
             sp.finish_and_clear();
             if ctx.out.json {
                 ctx.out.print_json(&serde_json::json!({ "probe": probe, "status": st }));
             } else if probe.ok {
                 ctx.out.ok(&format!(
-                    "Proxy OK: {} {} · {}ms",
+                    "{}: {} {} · {}ms",
+                    loc(l, "Proksi OK", "Proxy OK", "Прокси OK", "Proxy OK"),
                     probe.exit_ip.unwrap_or_default(),
                     probe.exit_country.unwrap_or_default(),
                     probe.latency_ms
                 ));
             } else {
                 ctx.out.err(&format!(
-                    "Proxy offline: {}",
-                    probe.error_message.unwrap_or_else(|| "timeout".into())
+                    "{}: {}",
+                    loc(l, "Proksi oflayndır", "Proxy offline", "Прокси недоступен", "Proxy çevrimdışı"),
+                    probe.error_message.unwrap_or_else(|| loc(l, "vaxt aşımı", "timeout", "таймаут", "zaman aşımı").into())
                 ));
             }
             Ok(())
@@ -239,7 +311,11 @@ async fn run_proxy(ctx: &AppCtx, action: NetProxyCmd) -> Result<(), ApiError> {
             if ctx.out.json {
                 ctx.out.print_json(&st);
             } else {
-                ctx.out.ok(&format!("Removed proxy {}.", id));
+                ctx.out.ok(&format!(
+                    "{}: {}",
+                    loc(l, "Proksi silindi", "Removed proxy", "Прокси удалён", "Proxy silindi"),
+                    id
+                ));
             }
             Ok(())
         }
@@ -247,6 +323,7 @@ async fn run_proxy(ctx: &AppCtx, action: NetProxyCmd) -> Result<(), ApiError> {
 }
 
 async fn run_tor(ctx: &AppCtx, action: NetTorCmd) -> Result<(), ApiError> {
+    let l = ctx.lang;
     match action {
         NetTorCmd::Setup => {
             let is_termux = std::env::var("PREFIX")
@@ -255,18 +332,18 @@ async fn run_tor(ctx: &AppCtx, action: NetTorCmd) -> Result<(), ApiError> {
                 || PathBuf::from("/data/data/com.termux/files/usr/bin/pkg").exists();
 
             if is_termux {
-                ctx.out.info("Detected Termux environment — installing tor package...");
+                ctx.out.info(loc(l, "Termux mühiti aşkarlandı — tor paketi quraşdırılır...", "Detected Termux environment — installing tor package...", "Обнаружен Termux — установка пакета tor...", "Termux ortamı algılandı — tor paketi kuruluyor..."));
                 let status = Command::new("pkg")
                     .args(["install", "-y", "tor"])
                     .status()
                     .map_err(|e| ApiError::Server(format!("Failed to invoke pkg: {}", e)))?;
                 if status.success() {
-                    ctx.out.ok("Tor installed successfully. Start with: instalogger net mode tor");
+                    ctx.out.ok(loc(l, "Tor uğurla quraşdırıldı. Başlatmaq üçün: instalogger net mode tor", "Tor installed successfully. Start with: instalogger net mode tor", "Tor успешно установлен. Запуск: instalogger net mode tor", "Tor başarıyla kuruldu. Başlatmak için: instalogger net mode tor"));
                 } else {
-                    ctx.out.err("Termux pkg install tor failed. Run `pkg update && pkg install tor` manually.");
+                    ctx.out.err(loc(l, "Termux `pkg install tor` uğursuz oldu. Əl ilə `pkg update && pkg install tor` icra edin.", "Termux pkg install tor failed. Run `pkg update && pkg install tor` manually.", "Ошибка pkg install tor в Termux. Выполните `pkg update && pkg install tor` вручную.", "Termux pkg install tor başarısız. Elle `pkg update && pkg install tor` çalıştırın."));
                 }
             } else {
-                ctx.out.info("Install Tor using your system package manager:");
+                ctx.out.info(loc(l, "Sistem paket meneceri ilə Tor quraşdırın:", "Install Tor using your system package manager:", "Установите Tor через системный пакетный менеджер:", "Sistem paket yöneticinizle Tor kurun:"));
                 println!("  • Debian/Ubuntu: sudo apt install -y tor obfs4proxy");
                 println!("  • Arch Linux:    sudo pacman -S tor");
                 println!("  • macOS:         brew install tor");
@@ -275,7 +352,7 @@ async fn run_tor(ctx: &AppCtx, action: NetTorCmd) -> Result<(), ApiError> {
             Ok(())
         }
         NetTorCmd::Start => {
-            let sp = spinner(&ctx.out, "Starting isolated Tor engine...");
+            let sp = spinner(&ctx.out, loc(l, "İzolyasiya olunmuş Tor mühərriki başladılır...", "Starting isolated Tor engine...", "Запуск изолированного движка Tor...", "İzole Tor motoru başlatılıyor..."));
             let st = with_auth(ctx, || ctx.api.start_network_tor()).await?;
             sp.finish_and_clear();
             if ctx.out.json {
@@ -285,12 +362,12 @@ async fn run_tor(ctx: &AppCtx, action: NetTorCmd) -> Result<(), ApiError> {
                     st.tor
                         .error_message
                         .as_deref()
-                        .unwrap_or("Failed to start Tor"),
+                        .unwrap_or(loc(l, "Tor başlamadı", "Failed to start Tor", "Не удалось запустить Tor", "Tor başlatılamadı")),
                 );
             } else {
                 ctx.out.ok(&format!(
                     "Tor {}: {} ({}% · {}:{})",
-                    st.tor.state,
+                    t_tor_state(l, &st.tor.state),
                     st.tor.summary,
                     st.tor.bootstrap_percent,
                     st.tor.socks_host,
@@ -304,7 +381,7 @@ async fn run_tor(ctx: &AppCtx, action: NetTorCmd) -> Result<(), ApiError> {
             if ctx.out.json {
                 ctx.out.print_json(&st);
             } else {
-                ctx.out.ok("Isolated Tor engine stopped.");
+                ctx.out.ok(loc(l, "İzolyasiya olunmuş Tor mühərriki dayandırıldı.", "Isolated Tor engine stopped.", "Изолированный движок Tor остановлен.", "İzole Tor motoru durduruldu."));
             }
             Ok(())
         }
@@ -312,7 +389,7 @@ async fn run_tor(ctx: &AppCtx, action: NetTorCmd) -> Result<(), ApiError> {
             let norm = source.trim().to_lowercase();
             if !matches!(norm.as_str(), "embedded" | "external") {
                 return Err(ApiError::BadRequest(
-                    "Invalid Tor source. Use: embedded | external".into(),
+                    loc(l, "Yanlış Tor mənbəyi. İstifadə edin: embedded | external", "Invalid Tor source. Use: embedded | external", "Неверный источник Tor. Используйте: embedded | external", "Geçersiz Tor kaynağı. Kullanım: embedded | external").into(),
                 ));
             }
             let current = with_auth(ctx, || ctx.api.get_network_status()).await?;
@@ -329,7 +406,8 @@ async fn run_tor(ctx: &AppCtx, action: NetTorCmd) -> Result<(), ApiError> {
                 ctx.out.print_json(&st);
             } else {
                 ctx.out.ok(&format!(
-                    "Tor source: {} ({}:{})",
+                    "{}: {} ({}:{})",
+                    loc(l, "Tor mənbəyi", "Tor source", "Источник Tor", "Tor kaynağı"),
                     st.config.tor_engine_source,
                     st.config.external_tor_host,
                     st.config.external_tor_port
@@ -341,7 +419,7 @@ async fn run_tor(ctx: &AppCtx, action: NetTorCmd) -> Result<(), ApiError> {
             let norm = mode.trim().to_lowercase();
             if !matches!(norm.as_str(), "none" | "snowflake" | "obfs4") {
                 return Err(ApiError::BadRequest(
-                    "Invalid bridge mode. Use: none | snowflake | obfs4".into(),
+                    loc(l, "Yanlış körpü rejimi. İstifadə edin: none | snowflake | obfs4", "Invalid bridge mode. Use: none | snowflake | obfs4", "Неверный режим мостов. Используйте: none | snowflake | obfs4", "Geçersiz köprü modu. Kullanım: none | snowflake | obfs4").into(),
                 ));
             }
             let current = with_auth(ctx, || ctx.api.get_network_status()).await?;
@@ -355,9 +433,11 @@ async fn run_tor(ctx: &AppCtx, action: NetTorCmd) -> Result<(), ApiError> {
                 ctx.out.print_json(&st);
             } else {
                 ctx.out.ok(&format!(
-                    "Tor bridge mode: {} ({} custom bridge lines)",
+                    "{}: {} ({} {})",
+                    tr(l, Key::ShieldBridges),
                     st.config.tor_bridge_mode,
-                    st.config.custom_bridge_lines.len()
+                    st.config.custom_bridge_lines.len(),
+                    loc(l, "xüsusi körpü sətri", "custom bridge lines", "польз. мостов", "özel köprü satırı")
                 ));
             }
             Ok(())
@@ -366,13 +446,14 @@ async fn run_tor(ctx: &AppCtx, action: NetTorCmd) -> Result<(), ApiError> {
 }
 
 fn print_shield_status(ctx: &AppCtx, st: &NetworkShieldStatus) {
-    ctx.out.header("Network Shield (App-Scoped Tor & Proxy)");
+    let l = ctx.lang;
+    ctx.out.header(loc(l, "Şəbəkə Qalxanı (Tətbiq Daxili Tor və Proksi)", "Network Shield (App-Scoped Tor & Proxy)", "Сетевой щит (Tor и прокси внутри приложения)", "Ağ Kalkanı (Uygulama İçi Tor ve Proxy)"));
     let state_label = if st.kill_switch_blocking {
-        "BLOCKED (Kill-Switch)"
+        loc(l, "BLOKLANDI (Kill-Switch)", "BLOCKED (Kill-Switch)", "ЗАБЛОКИРОВАНО (Kill-Switch)", "ENGELLENDİ (Kill-Switch)")
     } else if st.config.mode == "direct" {
-        "Direct (Unproxied)"
+        loc(l, "Birbaşa (Proksisiz)", "Direct (Unproxied)", "Напрямую (без прокси)", "Doğrudan (Proxysiz)")
     } else {
-        "Protected"
+        loc(l, "Qorunur", "Protected", "Защищено", "Korunuyor")
     };
     let exit_str = match (&st.exit_ip, &st.exit_country) {
         (Some(ip), Some(cc)) if !cc.is_empty() => format!("{} ({})", ip, cc),
@@ -385,46 +466,57 @@ fn print_shield_status(ctx: &AppCtx, st: &NetworkShieldStatus) {
         "—".to_string()
     };
 
-    ctx.out.kv("Status", state_label);
-    ctx.out.kv("Mode", &st.config.mode);
-    ctx.out.kv("Active Route", &st.active_route_label);
-    ctx.out.kv("Exit IP", &exit_str);
-    ctx.out.kv("Latency", &lat);
+    ctx.out.kv(tr(l, Key::Status), state_label);
+    ctx.out.kv(tr(l, Key::ShieldMode), t_shield_mode(l, &st.config.mode));
+    ctx.out.kv(loc(l, "Aktiv Marşrut", "Active Route", "Активный маршрут", "Aktif Rota"), &st.active_route_label);
+    ctx.out.kv(loc(l, "Çıxış IP", "Exit IP", "Выходной IP", "Çıkış IP"), &exit_str);
+    ctx.out.kv(loc(l, "Gecikmə", "Latency", "Задержка", "Gecikme"), &lat);
     ctx.out.kv(
-        "Tor Engine",
+        loc(l, "Tor Mühərriki", "Tor Engine", "Движок Tor", "Tor Motoru"),
         &format!(
-            "{} ({} · {}% · bridges={})",
+            "{} ({} · {}% · {}={})",
             st.config.tor_engine_source,
-            st.tor.state,
+            t_tor_state(l, &st.tor.state),
             st.tor.bootstrap_percent,
+            tr(l, Key::ShieldBridges),
             st.config.tor_bridge_mode
         ),
     );
+    let on = tr(l, Key::Enabled);
+    let off = tr(l, Key::Disabled);
     ctx.out.kv(
-        "Protections",
+        loc(l, "Qorumalar", "Protections", "Защита", "Korumalar"),
         &format!(
-            "Kill-Switch={} · Auto-Rotate={} · Sticky-Session={}",
-            if st.config.kill_switch_enabled { "ON" } else { "OFF" },
-            if st.config.auto_rotate_on_rate_limit { "ON" } else { "OFF" },
-            if st.config.sticky_session_protection { "ON" } else { "OFF" },
+            "{}={} · {}={} · {}={}",
+            tr(l, Key::ShieldKillSwitch),
+            if st.config.kill_switch_enabled { on } else { off },
+            tr(l, Key::ShieldAutoRotate),
+            if st.config.auto_rotate_on_rate_limit { on } else { off },
+            tr(l, Key::ShieldSticky),
+            if st.config.sticky_session_protection { on } else { off },
         ),
     );
+    let via_sh = tr(l, Key::ShieldViaShield);
+    let direct = tr(l, Key::ShieldDirectFast);
     ctx.out.kv(
-        "Traffic Scope",
+        loc(l, "Trafik Əhatəsi", "Traffic Scope", "Охват трафика", "Trafik Kapsamı"),
         &format!(
             "API={} · Media={} · Gateway={}",
-            if st.config.routing_scope.instagram_api { "Shield" } else { "Direct" },
-            if st.config.routing_scope.media_downloads { "Shield" } else { "Direct" },
-            if st.config.routing_scope.gateway_and_updates { "Shield" } else { "Direct" },
+            if st.config.routing_scope.instagram_api { via_sh } else { direct },
+            if st.config.routing_scope.media_downloads { via_sh } else { direct },
+            if st.config.routing_scope.gateway_and_updates { via_sh } else { direct },
         ),
     );
     ctx.out.kv(
-        "Proxy Pool",
+        loc(l, "Proksi Hovuzu", "Proxy Pool", "Пул прокси", "Proxy Havuzu"),
         &format!(
-            "{} healthy / {} total · {} rotations",
+            "{} {} / {} {} · {} {}",
             st.healthy_proxy_count,
+            tr(l, Key::ShieldHealthy),
             st.proxies.len(),
-            st.total_rotations
+            loc(l, "cəmi", "total", "всего", "toplam"),
+            st.total_rotations,
+            loc(l, "rotasiya", "rotations", "ротаций", "rotasyon")
         ),
     );
     if !st.proxies.is_empty() {
@@ -434,16 +526,23 @@ fn print_shield_status(ctx: &AppCtx, st: &NetworkShieldStatus) {
 }
 
 fn print_proxies_table(ctx: &AppCtx, st: &NetworkShieldStatus) {
+    let l = ctx.lang;
     if st.proxies.is_empty() {
-        ctx.out.info("No proxies in pool. Add with: instalogger net proxy add <uri>");
+        ctx.out.info(loc(
+            l,
+            "Hovuzda proksi yoxdur. Əlavə edin: instalogger net proxy add <uri>",
+            "No proxies in pool. Add with: instalogger net proxy add <uri>",
+            "В пуле нет прокси. Добавьте: instalogger net proxy add <uri>",
+            "Havuzda proxy yok. Eklemek için: instalogger net proxy add <uri>",
+        ));
         return;
     }
     let cols = vec![
         Column::new("ID", 14, 1),
-        Column::new("Endpoint", 26, 1),
-        Column::new("Status", 10, 1),
-        Column::new("Latency", 8, 2).right(),
-        Column::new("Exit", 16, 2),
+        Column::new(loc(l, "Ünvan", "Endpoint", "Адрес", "Uç Nokta"), 26, 1),
+        Column::new(tr(l, Key::Status), 10, 1),
+        Column::new(loc(l, "Gecikmə", "Latency", "Задержка", "Gecikme"), 8, 2).right(),
+        Column::new(loc(l, "Çıxış", "Exit", "Выход", "Çıkış"), 16, 2),
     ];
     let rows: Vec<Vec<String>> = st
         .proxies
@@ -455,9 +554,9 @@ fn print_proxies_table(ctx: &AppCtx, st: &NetworkShieldStatus) {
                 ""
             };
             let status_txt = if !p.enabled {
-                "disabled".to_string()
+                tr(l, Key::Disabled).to_string()
             } else {
-                p.status.clone()
+                t_proxy_status(l, &p.status).to_string()
             };
             let lat = if p.latency_ms > 0 {
                 format!("{}ms", p.latency_ms)

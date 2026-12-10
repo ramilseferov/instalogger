@@ -8,7 +8,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 
-use crate::i18n::{tr, Key};
+use crate::i18n::{loc, t_target_status, tr, Key};
 use crate::output::table::truncate_display;
 use crate::tui::app::{App, ProfileTab};
 use crate::tui::layout::Breakpoint;
@@ -42,7 +42,7 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
             p.style_muted(),
         ),
         Span::styled(
-            format!("[{}] ", target.status.to_uppercase()),
+            format!("[{}] ", t_target_status(l, &target.status).to_uppercase()),
             Style::default().fg(status_color).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
@@ -103,15 +103,69 @@ pub(super) fn render_profile_detail(f: &mut Frame, area: Rect, app: &App, bp: Br
     }
 
     let hint = match app.detail_tab {
-        ProfileTab::Overview => "[←/→/Tab] Tabs  [v] Card  [[ / ]] Range  [m] Series  [c] Check  [s] Sync  [R] Refresh  [Esc] Back",
-        ProfileTab::Media => "[↑/↓] Select  [Enter] View  [f] Type  [/] Search  [d] Delete  [v] Card  [Esc] Back",
-        ProfileTab::Avatars => "[↑/↓] Select  [Enter] View  [c] Check & Archive  [d] Delete  [Esc] Back",
-        ProfileTab::Followers => "[↑/↓] Select  [f] Followers/Following/Audits  [/] Search  [s] Sync  [Esc] Back",
-        ProfileTab::Comments => "[↑/↓] Select  [Enter] Read  [p] Post  [f] Filter  [/] Search  [s] Sync Post  [A] Batch All  [X] Stop  [t] Track  [e] Export",
-        ProfileTab::Reposts => "[↑/↓] Select  [Enter/o] Open  [s] Sync Reposts  [Esc] Back",
-        ProfileTab::Timeline => "[↑/↓] Select  [Enter] Inspect Diff  [R] Refresh  [Esc] Back",
-        ProfileTab::Activity => "[[ / ]] Range  [f] Category  [v/m] Matrix/Calendar  [C] Card  [R] Refresh  [Esc] Back",
-        ProfileTab::Policies => "[↑/↓] Select  [Enter/Space] Edit  [f] Flush Follower Pool  [Esc] Back",
+        ProfileTab::Overview => loc(
+            l,
+            "[←/→/Tab] Vərəqlər  [v] Kart  [[ / ]] Aralıq  [m] Seriya  [c] Yoxla  [s] Sinxr  [R] Yenilə  [Esc] Geri",
+            "[←/→/Tab] Tabs  [v] Card  [[ / ]] Range  [m] Series  [c] Check  [s] Sync  [R] Refresh  [Esc] Back",
+            "[←/→/Tab] Вкладки  [v] Карта  [[ / ]] Период  [m] Серия  [c] Пров.  [s] Синхр  [R] Обнов.  [Esc] Назад",
+            "[←/→/Tab] Sekmeler  [v] Kart  [[ / ]] Aralık  [m] Seri  [c] Kontrol  [s] Eşitle  [R] Yenile  [Esc] Geri",
+        ),
+        ProfileTab::Media => loc(
+            l,
+            "[↑/↓] Seç  [Enter] Bax  [f] Növ  [/] Axtar  [d] Sil  [v] Kart  [Esc] Geri",
+            "[↑/↓] Select  [Enter] View  [f] Type  [/] Search  [d] Delete  [v] Card  [Esc] Back",
+            "[↑/↓] Выбор  [Enter] Просм.  [f] Тип  [/] Поиск  [d] Удал.  [v] Карта  [Esc] Назад",
+            "[↑/↓] Seç  [Enter] Görüntüle  [f] Tür  [/] Ara  [d] Sil  [v] Kart  [Esc] Geri",
+        ),
+        ProfileTab::Avatars => loc(
+            l,
+            "[↑/↓] Seç  [Enter] Bax  [c] Yoxla və Arxivlə  [d] Sil  [Esc] Geri",
+            "[↑/↓] Select  [Enter] View  [c] Check & Archive  [d] Delete  [Esc] Back",
+            "[↑/↓] Выбор  [Enter] Просм.  [c] Пров. и архив  [d] Удал.  [Esc] Назад",
+            "[↑/↓] Seç  [Enter] Görüntüle  [c] Kontrol ve Arşivle  [d] Sil  [Esc] Geri",
+        ),
+        ProfileTab::Followers => loc(
+            l,
+            "[↑/↓] Seç  [f] İzləyici/İzlənilən/Audit  [/] Axtar  [s] Sinxr  [Esc] Geri",
+            "[↑/↓] Select  [f] Followers/Following/Audits  [/] Search  [s] Sync  [Esc] Back",
+            "[↑/↓] Выбор  [f] Подписчики/Подписки/Аудит  [/] Поиск  [s] Синхр  [Esc] Назад",
+            "[↑/↓] Seç  [f] Takipçi/Takip/Denetim  [/] Ara  [s] Eşitle  [Esc] Geri",
+        ),
+        ProfileTab::Comments => loc(
+            l,
+            "[↑/↓] Seç  [Enter] Oxu  [p] Paylaşım  [f] Filtr  [/] Axtar  [s] Sinxr  [A] Hamısı  [X] Dayandır  [t] İzlə  [e] İxrac",
+            "[↑/↓] Select  [Enter] Read  [p] Post  [f] Filter  [/] Search  [s] Sync Post  [A] Batch All  [X] Stop  [t] Track  [e] Export",
+            "[↑/↓] Выбор  [Enter] Читать  [p] Пост  [f] Фильтр  [/] Поиск  [s] Синхр  [A] Все  [X] Стоп  [t] Следить  [e] Экспорт",
+            "[↑/↓] Seç  [Enter] Oku  [p] Gönderi  [f] Filtre  [/] Ara  [s] Eşitle  [A] Tümü  [X] Durdur  [t] Takip  [e] Dışa Aktar",
+        ),
+        ProfileTab::Reposts => loc(
+            l,
+            "[↑/↓] Seç  [Enter/o] Aç  [s] Repostları Sinxr  [Esc] Geri",
+            "[↑/↓] Select  [Enter/o] Open  [s] Sync Reposts  [Esc] Back",
+            "[↑/↓] Выбор  [Enter/o] Открыть  [s] Синхр репостов  [Esc] Назад",
+            "[↑/↓] Seç  [Enter/o] Aç  [s] Repostları Eşitle  [Esc] Geri",
+        ),
+        ProfileTab::Timeline => loc(
+            l,
+            "[↑/↓] Seç  [Enter] Fərqə Bax  [R] Yenilə  [Esc] Geri",
+            "[↑/↓] Select  [Enter] Inspect Diff  [R] Refresh  [Esc] Back",
+            "[↑/↓] Выбор  [Enter] Различия  [R] Обнов.  [Esc] Назад",
+            "[↑/↓] Seç  [Enter] Farkı İncele  [R] Yenile  [Esc] Geri",
+        ),
+        ProfileTab::Activity => loc(
+            l,
+            "[[ / ]] Aralıq  [f] Kateqoriya  [v/m] Matris/Təqvim  [C] Kart  [R] Yenilə  [Esc] Geri",
+            "[[ / ]] Range  [f] Category  [v/m] Matrix/Calendar  [C] Card  [R] Refresh  [Esc] Back",
+            "[[ / ]] Период  [f] Категория  [v/m] Матрица/Календарь  [C] Карта  [R] Обнов.  [Esc] Назад",
+            "[[ / ]] Aralık  [f] Kategori  [v/m] Matris/Takvim  [C] Kart  [R] Yenile  [Esc] Geri",
+        ),
+        ProfileTab::Policies => loc(
+            l,
+            "[↑/↓] Seç  [Enter/Space] Redaktə  [f] İzləyici Hovuzunu Təmizlə  [Esc] Geri",
+            "[↑/↓] Select  [Enter/Space] Edit  [f] Flush Follower Pool  [Esc] Back",
+            "[↑/↓] Выбор  [Enter/Space] Изменить  [f] Сбросить пул  [Esc] Назад",
+            "[↑/↓] Seç  [Enter/Space] Düzenle  [f] Takipçi Havuzunu Temizle  [Esc] Geri",
+        ),
     };
     f.render_widget(
         Paragraph::new(Span::styled(

@@ -3,13 +3,14 @@ use serde_json::json;
 use crate::api::ApiError;
 use crate::cli::StorageCmd;
 use crate::commands::{with_auth, AppCtx};
-use crate::i18n::{tr, Key};
+use crate::i18n::{loc, tr, Key};
 use crate::output::progress::byte_bar;
 use crate::output::prompt;
 use crate::output::table::{render_responsive, Column};
 use crate::output::{format_bytes, human_provider_name, render_bar};
 
 pub async fn run(ctx: &AppCtx, action: StorageCmd) -> Result<(), ApiError> {
+    let l = ctx.lang;
     match action {
         StorageCmd::Status => {
             let st = with_auth(ctx, || ctx.api.get_storage()).await?;
@@ -17,27 +18,31 @@ pub async fn run(ctx: &AppCtx, action: StorageCmd) -> Result<(), ApiError> {
                 ctx.out.print_json(&st);
                 return Ok(());
             }
-            ctx.out.section("Storage & Archive Vault");
+            ctx.out.section(loc(l, "Yaddaş və Arxiv Xəzinəsi", "Storage & Archive Vault", "Хранилище и архив", "Depolama ve Arşiv Kasası"));
             let vault_txt = if st.vault_isolated {
                 format!(
                     "{}{}",
-                    tr(ctx.lang, Key::VaultProtected),
-                    if st.vault_nomedia { " · Gallery Hidden" } else { "" }
+                    tr(l, Key::VaultProtected),
+                    if st.vault_nomedia {
+                        loc(l, " · Qalereyada gizli", " · Gallery Hidden", " · Скрыто из галереи", " · Galeriden Gizli")
+                    } else {
+                        ""
+                    }
                 )
             } else {
-                tr(ctx.lang, Key::VaultStandard).to_string()
+                tr(l, Key::VaultStandard).to_string()
             };
-            ctx.out.kv("Vault", &vault_txt);
-            ctx.out.kv("Total Used", &format_bytes(st.total_bytes));
+            ctx.out.kv(loc(l, "Xəzinə", "Vault", "Хранилище", "Kasa"), &vault_txt);
+            ctx.out.kv(loc(l, "Ümumi İstifadə", "Total Used", "Всего занято", "Toplam Kullanım"), &format_bytes(st.total_bytes));
 
             let denom = st.total_bytes.max(1) as f64;
             for (lbl, val) in [
-                ("Archives", st.archives_bytes),
-                ("Database", st.db_bytes),
-                ("Repost Cache", st.repost_cache_bytes),
-                ("Comment Media", st.comment_cache_bytes),
-                ("Logs", st.logs_bytes),
-                ("Orphan Folders", st.orphan_bytes),
+                (loc(l, "Arxivlər", "Archives", "Архивы", "Arşivler"), st.archives_bytes),
+                (loc(l, "Verilənlər Bazası", "Database", "База данных", "Veritabanı"), st.db_bytes),
+                (loc(l, "Repost Keşi", "Repost Cache", "Кэш репостов", "Repost Önbelleği"), st.repost_cache_bytes),
+                (loc(l, "Şərh Mediası", "Comment Media", "Медиа комментариев", "Yorum Medyası"), st.comment_cache_bytes),
+                (loc(l, "Loglar", "Logs", "Логи", "Günlükler"), st.logs_bytes),
+                (loc(l, "Sahibsiz Qovluqlar", "Orphan Folders", "Осиротевшие папки", "Sahipsiz Klasörler"), st.orphan_bytes),
             ] {
                 let ratio = val as f64 / denom;
                 ctx.out.kv(
@@ -52,17 +57,17 @@ pub async fn run(ctx: &AppCtx, action: StorageCmd) -> Result<(), ApiError> {
             }
 
             if !st.targets.is_empty() {
-                ctx.out.section("Per-Profile Storage");
+                ctx.out.section(loc(l, "Profil üzrə Yaddaş", "Per-Profile Storage", "Хранилище по профилям", "Profil Bazlı Depolama"));
                 let mut sorted = st.targets;
                 sorted.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
                 let cols = vec![
-                    Column::new("Profile", 16, 1),
-                    Column::new("Total", 10, 1).right(),
-                    Column::new("Files", 6, 1).right(),
-                    Column::new("Posts", 9, 2).right(),
+                    Column::new(loc(l, "Profil", "Profile", "Профиль", "Profil"), 16, 1),
+                    Column::new(loc(l, "Cəmi", "Total", "Всего", "Toplam"), 10, 1).right(),
+                    Column::new(loc(l, "Fayl", "Files", "Файлы", "Dosya"), 6, 1).right(),
+                    Column::new(tr(l, Key::LblPosts), 9, 2).right(),
                     Column::new("Reels", 9, 2).right(),
-                    Column::new("Stories", 9, 3).right(),
-                    Column::new("Comments", 8, 3).right(),
+                    Column::new(loc(l, "Hekayələr", "Stories", "Истории", "Hikayeler"), 9, 3).right(),
+                    Column::new(tr(l, Key::TabComments), 8, 3).right(),
                 ];
                 let rows = sorted
                     .iter()
@@ -88,7 +93,11 @@ pub async fn run(ctx: &AppCtx, action: StorageCmd) -> Result<(), ApiError> {
                 ctx.cfg
                     .default_export_path(&format!("instalogger_{}.zip", t.username))
             });
-            let pb = byte_bar(&ctx.out, None, &format!("Exporting @{}", t.username));
+            let pb = byte_bar(
+                &ctx.out,
+                None,
+                &format!("{} @{}", loc(l, "İxrac edilir:", "Exporting", "Экспорт", "Dışa aktarılıyor:"), t.username),
+            );
             let bytes = with_auth(ctx, || {
                 let pb_ref = pb.clone();
                 let dest_ref = dest.clone();
@@ -112,7 +121,8 @@ pub async fn run(ctx: &AppCtx, action: StorageCmd) -> Result<(), ApiError> {
                     .print_json(&json!({ "saved_to": dest, "bytes": written }));
             } else {
                 ctx.out.ok(&format!(
-                    "Archive exported to {:?} ({})",
+                    "{} {:?} ({})",
+                    loc(l, "Arxiv ixrac edildi:", "Archive exported to", "Архив сохранён в", "Arşiv dışa aktarıldı:"),
                     dest,
                     format_bytes(written)
                 ));
@@ -126,8 +136,17 @@ pub async fn run(ctx: &AppCtx, action: StorageCmd) -> Result<(), ApiError> {
                 None
             };
             let label = match target.as_deref() {
-                Some(u) => format!("Clean '{}' for @{}?", scope, u.trim_start_matches('@')),
-                None => format!("Run storage cleanup '{}'?", scope),
+                Some(u) => format!(
+                    "{} '{}' (@{})?",
+                    loc(l, "Təmizlənsin:", "Clean", "Очистить", "Temizlensin mi:"),
+                    scope,
+                    u.trim_start_matches('@')
+                ),
+                None => format!(
+                    "{} '{}'?",
+                    loc(l, "Yaddaş təmizliyi icra edilsin:", "Run storage cleanup", "Выполнить очистку хранилища", "Depolama temizliği çalıştırılsın mı:"),
+                    scope
+                ),
             };
             let confirmed = prompt::confirm(&label, yes, ctx.out.non_interactive)
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
@@ -139,7 +158,11 @@ pub async fn run(ctx: &AppCtx, action: StorageCmd) -> Result<(), ApiError> {
             if ctx.out.json {
                 ctx.out.print_json(&resp);
             } else {
-                ctx.out.ok(&format!("Storage cleanup '{}' completed.", scope));
+                ctx.out.ok(&format!(
+                    "{}: '{}'",
+                    loc(l, "Yaddaş təmizliyi tamamlandı", "Storage cleanup completed", "Очистка хранилища завершена", "Depolama temizliği tamamlandı"),
+                    scope
+                ));
             }
             Ok(())
         }
@@ -149,7 +172,7 @@ pub async fn run(ctx: &AppCtx, action: StorageCmd) -> Result<(), ApiError> {
                 if ctx.out.json {
                     ctx.out.print_json(&resp);
                 } else {
-                    ctx.out.ok("Download engine cooldowns reset.");
+                    ctx.out.ok(loc(l, "Yükləmə mühərriklərinin gözləmə müddəti sıfırlandı.", "Download engine cooldowns reset.", "Паузы движков загрузки сброшены.", "İndirme motoru beklemeleri sıfırlandı."));
                 }
                 return Ok(());
             }
@@ -158,13 +181,13 @@ pub async fn run(ctx: &AppCtx, action: StorageCmd) -> Result<(), ApiError> {
                 ctx.out.print_json(&json!({ "engines": list }));
                 return Ok(());
             }
-            ctx.out.section("Download Engines");
+            ctx.out.section(loc(l, "Yükləmə Mühərrikləri", "Download Engines", "Движки загрузки", "İndirme Motorları"));
             let cols = vec![
-                Column::new("Engine", 16, 1),
-                Column::new("Health", 10, 1),
+                Column::new(loc(l, "Mühərrik", "Engine", "Движок", "Motor"), 16, 1),
+                Column::new(loc(l, "Sağlamlıq", "Health", "Состояние", "Durum"), 10, 1),
                 Column::new("OK", 6, 1).right(),
-                Column::new("Fail", 6, 1).right(),
-                Column::new("Last Issue", 28, 2),
+                Column::new(loc(l, "Xəta", "Fail", "Ошибки", "Hata"), 6, 1).right(),
+                Column::new(loc(l, "Son Problem", "Last Issue", "Последняя ошибка", "Son Sorun"), 28, 2),
             ];
             let rows = list
                 .iter()

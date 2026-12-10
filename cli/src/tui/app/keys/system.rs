@@ -1,7 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent};
 use serde_json::json;
 
-use crate::i18n::{tr, Key};
+use crate::i18n::{loc, t_on_off, tr, Key};
 
 use super::super::{App, BgResult, ConfirmAction, InputAction, Modal, SystemTab, ToastKind, Workspace};
 
@@ -14,6 +14,7 @@ impl App {
             self.refresh_workspace(Workspace::System);
             return;
         }
+        let l = self.lang;
 
         match self.system_tab {
             SystemTab::Settings => match key.code {
@@ -47,8 +48,15 @@ impl App {
                     }
                     KeyCode::Char('/') => {
                         self.modal = Some(Modal::Input {
-                            title: "Search Logs".into(),
-                            hint: "Filter diagnostic logs by tag or message (empty to clear)".into(),
+                            title: loc(l, "Loglarda Axtar", "Search Logs", "Поиск в логах", "Loglarda Ara").into(),
+                            hint: loc(
+                                l,
+                                "Diaqnostika loglarını teq və ya mesajla filtrlə (təmizləmək üçün boş burax)",
+                                "Filter diagnostic logs by tag or message (empty to clear)",
+                                "Фильтр логов по тегу или сообщению (пусто — сброс)",
+                                "Tanılama loglarını etiket veya mesajla filtrele (temizlemek için boş bırak)",
+                            )
+                            .into(),
                             value: self.logs_search.clone(),
                             masked: false,
                             action: InputAction::SearchLogs,
@@ -57,15 +65,32 @@ impl App {
                     KeyCode::Enter => {
                         if let Some(entry) = self.logs.get(self.logs_selected) {
                             let lines = vec![
-                                format!("Timestamp: {}", entry.timestamp),
-                                format!("Level:     [{}]", entry.level),
-                                format!("Tag:       {}", entry.tag),
+                                format!(
+                                    "{:<11} {}",
+                                    loc(l, "Vaxt:", "Timestamp:", "Время:", "Zaman:"),
+                                    entry.timestamp
+                                ),
+                                format!(
+                                    "{:<11} [{}]",
+                                    format!("{}:", tr(l, Key::LogsLevel)),
+                                    entry.level
+                                ),
+                                format!(
+                                    "{:<11} {}",
+                                    loc(l, "Teq:", "Tag:", "Тег:", "Etiket:"),
+                                    entry.tag
+                                ),
                                 String::new(),
-                                "Message:".to_string(),
+                                loc(l, "Mesaj:", "Message:", "Сообщение:", "Mesaj:").to_string(),
                                 entry.message.clone(),
                             ];
                             self.modal = Some(Modal::DetailViewer {
-                                title: format!("Log Entry · [{}] {}", entry.level, entry.tag),
+                                title: format!(
+                                    "{} · [{}] {}",
+                                    loc(l, "Log Qeydi", "Log Entry", "Запись лога", "Log Kaydı"),
+                                    entry.level,
+                                    entry.tag
+                                ),
                                 lines,
                                 scroll: 0,
                             });
@@ -73,7 +98,14 @@ impl App {
                     }
                     KeyCode::Char('e') => {
                         self.prompt_or_run_export(
-                            "Export Logs (.txt or .json)".into(),
+                            loc(
+                                l,
+                                "Logları İxrac Et (.txt və ya .json)",
+                                "Export Logs (.txt or .json)",
+                                "Экспорт логов (.txt или .json)",
+                                "Logları Dışa Aktar (.txt veya .json)",
+                            )
+                            .into(),
                             "instalogger_logs.txt",
                             InputAction::ExportLogsPath,
                         );
@@ -110,8 +142,15 @@ impl App {
                     }
                     KeyCode::Char('C') => {
                         self.modal = Some(Modal::Confirm {
-                            title: tr(self.lang, Key::ConfirmDeleteTitle).into(),
-                            message: "Clear all diagnostic logs?".into(),
+                            title: tr(l, Key::ConfirmDeleteTitle).into(),
+                            message: loc(
+                                l,
+                                "Bütün diaqnostika logları təmizlənsin?",
+                                "Clear all diagnostic logs?",
+                                "Очистить все диагностические логи?",
+                                "Tüm tanılama logları temizlensin mi?",
+                            )
+                            .into(),
                             action: ConfirmAction::ClearLogs,
                         });
                     }
@@ -120,7 +159,16 @@ impl App {
             }
             SystemTab::Daemon => match key.code {
                 KeyCode::Char('u') => {
-                    self.toast(ToastKind::Info, "Checking GitHub releases...");
+                    self.toast(
+                        ToastKind::Info,
+                        loc(
+                            l,
+                            "GitHub buraxılışları yoxlanılır...",
+                            "Checking GitHub releases...",
+                            "Проверка релизов на GitHub...",
+                            "GitHub sürümleri kontrol ediliyor...",
+                        ),
+                    );
                     let (api, tx) = (self.api.clone(), self.bg_tx.clone());
                     tokio::spawn(async move {
                         match api.check_updates(true).await {
@@ -137,7 +185,19 @@ impl App {
                     let (api, tx) = (self.api.clone(), self.bg_tx.clone());
                     tokio::spawn(async move {
                         if api.reset_providers().await.is_ok() {
-                            let _ = tx.send(BgResult::Toast(ToastKind::Ok, "Download engine cooldowns reset".into())).await;
+                            let _ = tx
+                                .send(BgResult::Toast(
+                                    ToastKind::Ok,
+                                    loc(
+                                        l,
+                                        "Endirmə mühərriklərinin gözləməsi sıfırlandı",
+                                        "Download engine cooldowns reset",
+                                        "Паузы движков загрузки сброшены",
+                                        "İndirme motoru beklemeleri sıfırlandı",
+                                    )
+                                    .into(),
+                                ))
+                                .await;
                             let _ = tx.send(BgResult::NeedRefresh(Workspace::System)).await;
                         }
                     });
@@ -150,6 +210,7 @@ impl App {
 
     fn toggle_selected_setting(&mut self) {
         let s = self.settings.clone();
+        let l = self.lang;
         match self.settings_selected {
             0 => {
                 let next = match s.archiver_speed_preset.as_str() {
@@ -158,16 +219,31 @@ impl App {
                     "FAST" => "TURBO",
                     _ => "ECO",
                 };
-                self.spawn_update_setting("archiver_speed_preset", json!(next), format!("Speed preset: {}", next));
+                self.spawn_update_setting(
+                    "archiver_speed_preset",
+                    json!(next),
+                    format!("{}: {}", tr(l, Key::SetSpeedPreset), next),
+                );
             }
             1 => {
                 let next = if s.download_workers >= 10 { 1 } else { s.download_workers + 1 };
-                self.spawn_update_setting("download_workers", json!(next), format!("Workers: {}", next));
+                self.spawn_update_setting(
+                    "download_workers",
+                    json!(next),
+                    format!("{}: {}", tr(l, Key::SetDownloadWorkers), next),
+                );
             }
             2 => {
                 self.modal = Some(Modal::Input {
-                    title: tr(self.lang, Key::SetMaxPostsLimit).into(),
-                    hint: "0 = unlimited, or 10..10000".into(),
+                    title: tr(l, Key::SetMaxPostsLimit).into(),
+                    hint: loc(
+                        l,
+                        "0 = limitsiz, və ya 10..10000",
+                        "0 = unlimited, or 10..10000",
+                        "0 = без лимита или 10..10000",
+                        "0 = sınırsız veya 10..10000",
+                    )
+                    .into(),
                     value: s.max_posts_sync_limit.to_string(),
                     masked: false,
                     action: InputAction::EditMaxPostsLimit,
@@ -175,7 +251,11 @@ impl App {
             }
             3 => {
                 let next = !s.auto_download_media;
-                self.spawn_update_setting("auto_download_media", json!(next), format!("Auto download: {}", if next { "ON" } else { "OFF" }));
+                self.spawn_update_setting(
+                    "auto_download_media",
+                    json!(next),
+                    format!("{}: {}", tr(l, Key::SetAutoDownload), t_on_off(l, next)),
+                );
             }
             4 => {
                 let next = match s.yt_dlp_quality.as_str() {
@@ -184,20 +264,39 @@ impl App {
                     "HD_720" => "DATA_SAVER",
                     _ => "BEST",
                 };
-                self.spawn_update_setting("yt_dlp_quality", json!(next), format!("Video quality: {}", next));
+                self.spawn_update_setting(
+                    "yt_dlp_quality",
+                    json!(next),
+                    format!("{}: {}", tr(l, Key::SetVideoQuality), next),
+                );
             }
             5 => {
                 let next = !s.yt_dlp_enabled;
-                self.spawn_update_setting("yt_dlp_enabled", json!(next), format!("Video engine: {}", if next { "ON" } else { "OFF" }));
+                self.spawn_update_setting(
+                    "yt_dlp_enabled",
+                    json!(next),
+                    format!("{}: {}", tr(l, Key::SetVideoEngine), t_on_off(l, next)),
+                );
             }
             6 => {
                 let next = if s.comment_archive_concurrency >= 8 { 1 } else { s.comment_archive_concurrency.max(0) + 1 };
-                self.spawn_update_setting("comment_archive_concurrency", json!(next), format!("Comment workers: {}", next));
+                self.spawn_update_setting(
+                    "comment_archive_concurrency",
+                    json!(next),
+                    format!("{}: {}", tr(l, Key::SetCommentConcurrency), next),
+                );
             }
             7 => {
                 self.modal = Some(Modal::Input {
-                    title: tr(self.lang, Key::SetCommentMaxPerPost).into(),
-                    hint: "0 = unlimited, or 50..50000".into(),
+                    title: tr(l, Key::SetCommentMaxPerPost).into(),
+                    hint: loc(
+                        l,
+                        "0 = limitsiz, və ya 50..50000",
+                        "0 = unlimited, or 50..50000",
+                        "0 = без лимита или 50..50000",
+                        "0 = sınırsız veya 50..50000",
+                    )
+                    .into(),
                     value: s.comment_archive_max_per_post.to_string(),
                     masked: false,
                     action: InputAction::EditCommentMaxPerPost,
@@ -210,12 +309,23 @@ impl App {
                     "PERCENTAGE" => "AUTO_ADAPTIVE",
                     _ => "OFF",
                 };
-                self.spawn_update_setting("pool_mode", json!(next), format!("Follower pool: {}", next));
+                self.spawn_update_setting(
+                    "pool_mode",
+                    json!(next),
+                    format!("{}: {}", tr(l, Key::SetFollowerPool), next),
+                );
             }
             9 => {
                 self.modal = Some(Modal::Input {
-                    title: tr(self.lang, Key::SetPoolDigest).into(),
-                    hint: "Minutes (5..1440)".into(),
+                    title: tr(l, Key::SetPoolDigest).into(),
+                    hint: loc(
+                        l,
+                        "Dəqiqə (5..1440)",
+                        "Minutes (5..1440)",
+                        "Минуты (5..1440)",
+                        "Dakika (5..1440)",
+                    )
+                    .into(),
                     value: s.pool_digest_minutes.to_string(),
                     masked: false,
                     action: InputAction::EditPoolDigest,
@@ -223,8 +333,15 @@ impl App {
             }
             10 => {
                 self.modal = Some(Modal::Input {
-                    title: tr(self.lang, Key::SetPoolCooldown).into(),
-                    hint: "Minutes (1..1440)".into(),
+                    title: tr(l, Key::SetPoolCooldown).into(),
+                    hint: loc(
+                        l,
+                        "Dəqiqə (1..1440)",
+                        "Minutes (1..1440)",
+                        "Минуты (1..1440)",
+                        "Dakika (1..1440)",
+                    )
+                    .into(),
                     value: s.pool_cooldown_minutes.to_string(),
                     masked: false,
                     action: InputAction::EditPoolCooldown,
@@ -232,24 +349,47 @@ impl App {
             }
             11 => {
                 let next = !s.pool_anti_flicker;
-                self.spawn_update_setting("pool_anti_flicker", json!(next), format!("Anti-flicker: {}", if next { "ON" } else { "OFF" }));
+                self.spawn_update_setting(
+                    "pool_anti_flicker",
+                    json!(next),
+                    format!("{}: {}", tr(l, Key::SetAntiFlicker), t_on_off(l, next)),
+                );
             }
             12 => {
                 let next = !s.list_completeness_guard;
-                self.spawn_update_setting("list_completeness_guard", json!(next), format!("Completeness guard: {}", if next { "ON" } else { "OFF" }));
+                self.spawn_update_setting(
+                    "list_completeness_guard",
+                    json!(next),
+                    format!("{}: {}", tr(l, Key::SetCompletenessGuard), t_on_off(l, next)),
+                );
             }
             13 => {
                 let next = !s.reposts_enabled;
-                self.spawn_update_setting("reposts_enabled", json!(next), format!("Reposts: {}", if next { "ON" } else { "OFF" }));
+                self.spawn_update_setting(
+                    "reposts_enabled",
+                    json!(next),
+                    format!("{}: {}", tr(l, Key::SetRepostsTracking), t_on_off(l, next)),
+                );
             }
             14 => {
                 let next = !s.reposts_cache_on_open;
-                self.spawn_update_setting("reposts_cache_on_open", json!(next), format!("Cache reposts on open: {}", if next { "ON" } else { "OFF" }));
+                self.spawn_update_setting(
+                    "reposts_cache_on_open",
+                    json!(next),
+                    format!("{}: {}", tr(l, Key::SetCacheReposts), t_on_off(l, next)),
+                );
             }
             15 => {
                 self.modal = Some(Modal::Input {
-                    title: tr(self.lang, Key::SetLogMaxEntries).into(),
-                    hint: "0 = unlimited, or 100..50000".into(),
+                    title: tr(l, Key::SetLogMaxEntries).into(),
+                    hint: loc(
+                        l,
+                        "0 = limitsiz, və ya 100..50000",
+                        "0 = unlimited, or 100..50000",
+                        "0 = без лимита или 100..50000",
+                        "0 = sınırsız veya 100..50000",
+                    )
+                    .into(),
                     value: s.log_max_entries.to_string(),
                     masked: false,
                     action: InputAction::EditLogMaxEntries,
@@ -262,16 +402,31 @@ impl App {
                     "W" => "E",
                     _ => "D",
                 };
-                self.spawn_update_setting("log_min_level", json!(next), format!("Log min level: {}", next));
+                self.spawn_update_setting(
+                    "log_min_level",
+                    json!(next),
+                    format!("{}: {}", tr(l, Key::SetLogMinLevel), next),
+                );
             }
             17 => {
                 let next = !s.enable_termux_api;
-                self.spawn_update_setting("enable_termux_api", json!(next), format!("Termux notifications: {}", if next { "ON" } else { "OFF" }));
+                self.spawn_update_setting(
+                    "enable_termux_api",
+                    json!(next),
+                    format!("{}: {}", tr(l, Key::SetTermuxAlerts), t_on_off(l, next)),
+                );
             }
             18 => {
                 self.modal = Some(Modal::Input {
-                    title: tr(self.lang, Key::SetTelegramToken).into(),
-                    hint: "BotFather token (masked)".into(),
+                    title: tr(l, Key::SetTelegramToken).into(),
+                    hint: loc(
+                        l,
+                        "BotFather tokeni (gizli)",
+                        "BotFather token (masked)",
+                        "Токен BotFather (скрыто)",
+                        "BotFather tokenı (gizli)",
+                    )
+                    .into(),
                     value: String::new(),
                     masked: true,
                     action: InputAction::EditTelegramToken,
@@ -279,8 +434,8 @@ impl App {
             }
             19 => {
                 self.modal = Some(Modal::Input {
-                    title: tr(self.lang, Key::SetTelegramChatId).into(),
-                    hint: "Telegram chat ID".into(),
+                    title: tr(l, Key::SetTelegramChatId).into(),
+                    hint: tr(l, Key::SetTelegramChatId).into(),
                     value: s.telegram_chat_id,
                     masked: false,
                     action: InputAction::EditTelegramChatId,
@@ -305,8 +460,15 @@ impl App {
             }
             22 => {
                 self.modal = Some(Modal::Input {
-                    title: tr(self.lang, Key::SetExportDir).into(),
-                    hint: "Default folder for exports (e.g. /sdcard/Download, empty = current dir)".into(),
+                    title: tr(l, Key::SetExportDir).into(),
+                    hint: loc(
+                        l,
+                        "İxrac üçün standart qovluq (məs. /sdcard/Download, boş = cari qovluq)",
+                        "Default folder for exports (e.g. /sdcard/Download, empty = current dir)",
+                        "Папка экспорта по умолч. (напр. /sdcard/Download, пусто = текущая)",
+                        "Varsayılan dışa aktarma klasörü (örn. /sdcard/Download, boş = mevcut)",
+                    )
+                    .into(),
                     value: self.cfg.default_export_dir.clone(),
                     masked: false,
                     action: InputAction::EditExportDir,

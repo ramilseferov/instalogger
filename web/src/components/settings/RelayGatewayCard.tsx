@@ -5,7 +5,6 @@ import {
   RelayGatewayFeatures,
   RelayGatewayKeySlot,
   RelayGatewayMode,
-  RelayGatewayPlan,
   RelayGatewayProviderId,
   RelayGatewayTestResult,
 } from '../../types';
@@ -23,81 +22,26 @@ import {
   ChevronDown,
   ChevronUp,
   Lock,
-  Trash2,
   RefreshCw,
   SlidersHorizontal,
   Plus,
   Pause,
   Play,
-  RotateCcw,
-  Pencil,
-  Check,
-  X,
+  Sparkles,
 } from 'lucide-react';
-
-const LIMIT_PRESETS: { value: number; label: string }[] = [
-  { value: 1_000, label: '1K' },
-  { value: 2_500, label: '2.5K' },
-  { value: 5_000, label: '5K' },
-  { value: 10_000, label: '10K' },
-  { value: 25_000, label: '25K' },
-  { value: 50_000, label: '50K' },
-  { value: 100_000, label: '100K' },
-  { value: 250_000, label: '250K' },
-  { value: 500_000, label: '500K' },
-  { value: 1_000_000, label: '1M' },
-];
-
-const PROVIDER_DEFAULT_LIMITS: Record<string, number> = {
-  apish: 1_000,
-  extracto: 2_500,
-  hasdata: 1_000,
-  apify: 500,
-  scraperapi: 1_000,
-  custom: 1_000,
-};
-
-function resolvePlanForLimit(provider: string, limit: number): RelayGatewayPlan {
-  if (limit === (PROVIDER_DEFAULT_LIMITS[provider] ?? 1_000)) return 'free';
-  if (limit === 50_000) return 'pro';
-  if (limit === 250_000) return 'ultra';
-  if (limit === 1_000_000) return 'mega';
-  return 'custom';
-}
-
-function formatCompactLimit(limit: number): string {
-  if (limit >= 1_000_000) {
-    return limit % 1_000_000 === 0
-      ? `${limit / 1_000_000}M`
-      : `${(limit / 1_000_000).toFixed(1)}M`;
-  }
-  if (limit >= 1_000) {
-    return limit % 1_000 === 0
-      ? `${limit / 1_000}K`
-      : `${(limit / 1_000).toFixed(1)}K`;
-  }
-  return String(limit);
-}
-
-const PROVIDERS: { id: RelayGatewayProviderId; label: string; hint: string; zeroCredit: boolean }[] = [
-  { id: 'apish', label: 'API.SH', hint: '1K free · Profiles/Posts/Highlights', zeroCredit: true },
-  { id: 'extracto', label: 'Extracto', hint: '2.5K free · Active 24h Stories', zeroCredit: true },
-  { id: 'hasdata', label: 'HasData', hint: '1K free · Comments + GIFs', zeroCredit: false },
-  { id: 'apify', label: 'Apify', hint: '$5 free · Tagged/Posts/Profiles', zeroCredit: true },
-  { id: 'scraperapi', label: 'ScraperAPI', hint: 'All 11 endpoints + Audience', zeroCredit: false },
-  { id: 'custom', label: 'Custom', hint: 'Custom HTTPS Relay', zeroCredit: false },
-];
-
-const PROVIDER_LABELS: Record<string, string> = {
-  apish: 'API.SH',
-  extracto: 'Extracto',
-  hasdata: 'HasData',
-  apify: 'Apify',
-  scraperapi: 'ScraperAPI',
-  custom: 'Custom',
-};
-
-const ZERO_CREDIT_PROVIDERS = new Set(['apish', 'extracto', 'apify']);
+import {
+  DAILY_LIMIT_PRESETS,
+  EditGatewayKeyModal,
+  formatCompactLimit,
+  formatCredits,
+  GetApiKeyModal,
+  LIMIT_PRESETS,
+  PROVIDER_DEFAULT_LIMITS,
+  PROVIDER_LABELS,
+  PROVIDERS,
+  resolvePlanForLimit,
+  ZERO_CREDIT_PROVIDERS,
+} from './RelayGatewayModals';
 
 function detectProviderFromKey(rawKey: string): RelayGatewayProviderId | null {
   const k = rawKey.trim();
@@ -107,33 +51,38 @@ function detectProviderFromKey(rawKey: string): RelayGatewayProviderId | null {
   return null;
 }
 
-function formatCredits(value: number, unit?: string): string {
-  if (unit === 'usd_cents') {
-    return `$${(value / 100).toFixed(2)}`;
-  }
-  return value.toLocaleString();
-}
-
 interface GatewayCopy {
   sectionTitle: string;
   headerTitle: string;
   headerSub: string;
   notConfigured: string;
   off: string;
-  allExhausted: string;
+  quotaReached: string;
+  dailyLimitReached: string;
   activeRatio: (a: number, t: number) => string;
   combinedBudget: string;
-  exhaustedBanner: (n: number) => string;
   poolTitle: (n: number, max: number) => string;
-  syncBalances: string;
-  syncing: string;
+  getApiKey: string;
+  getApiKeyTitle: string;
+  getApiKeySub: string;
+  whereUsed: string;
+  zeroSyncBadge: string;
+  localCounterBadge: string;
+  copyLink: string;
+  copied: string;
+  openSite: string;
+  syncAllTitle: string;
+  syncSingleTitle: string;
   syncOk: (n: number) => string;
+  syncSingleResult: (used: string, rem: string) => string;
+  syncUnsupported: string;
   syncFail: string;
   addKey: string;
   providerLabel: string;
   labelPlaceholder: string;
   keyPlaceholder: string;
   customUrlPlaceholder: string;
+  priorityLabel: string;
   priorityPlaceholder: string;
   addConfirm: string;
   keyAdded: string;
@@ -144,15 +93,20 @@ interface GatewayCopy {
   keyUpdated: string;
   updateFailed: string;
   testFailed: string;
-  testing: string;
-  test: string;
-  edit: string;
+  testTitle: string;
+  editTitle: string;
+  editSubtitle: string;
+  quickActions: string;
   save: string;
   cancel: string;
   monthlyLimitLabel: string;
   monthlyLimitPlaceholder: string;
-  pause: string;
-  resume: string;
+  dailyLimitLabel: string;
+  dailyLimitPlaceholder: string;
+  unlimited: string;
+  todayProgress: (used: number, cap: number) => string;
+  pauseTitle: string;
+  resumeTitle: string;
   reset: string;
   remove: string;
   leftShort: string;
@@ -160,6 +114,7 @@ interface GatewayCopy {
   caps: Record<string, string>;
   statusActive: string;
   statusQuota: string;
+  statusDaily: string;
   statusInvalid: string;
   statusPaused: string;
   routingMode: string;
@@ -168,8 +123,11 @@ interface GatewayCopy {
   advanced: string;
   features: Record<keyof RelayGatewayFeatures, string>;
   endpointTitle: string;
+  endpointDesc: string;
   applyUrl: string;
+  clearUrl: string;
   urlSaved: string;
+  urlCleared: string;
   resetAll: string;
   resetAllOk: string;
 }
@@ -178,44 +136,61 @@ const GATEWAY_COPY: Record<'az' | 'en' | 'tr' | 'ru', GatewayCopy> = {
   az: {
     sectionTitle: 'Çox-Provayderli Bulud API Hovuzu',
     headerTitle: 'Bulud API Bağlantısı',
-    headerSub: 'API.SH, Extracto, HasData, Apify və ScraperAPI — avtomatik yönləndirmə və keçid',
+    headerSub: 'API.SH, Extracto, HasData, Apify və ScraperAPI — ağıllı yönləndirmə',
     notConfigured: 'Qurulmayıb',
-    off: 'Deaktiv',
-    allExhausted: 'Bütün açarlar dolub',
+    off: 'Bağlı',
+    quotaReached: 'Limit dolub',
+    dailyLimitReached: 'Gündəlik limit',
     activeRatio: (a, t) => `${a}/${t} Aktiv`,
     combinedBudget: 'Ümumi aylıq hovuz balansı',
-    exhaustedBanner: (n) => `${n} açar limiti dolduğu üçün avtomatik deaktiv edilib.`,
     poolTitle: (n, max) => `API Açarları (${n}/${max})`,
-    syncBalances: 'Balansları sinxron et (0 cr)',
-    syncing: 'Sinxron…',
+    getApiKey: 'API açarı al',
+    getApiKeyTitle: 'API Açarı Al',
+    getApiKeySub: 'Aşağıdakı servislərdən birini seçin, qeydiyyat linkini kopyalayın və açarı əlavə edin.',
+    whereUsed: 'Haralarda istifadə olunur',
+    zeroSyncBadge: 'Canlı balans · 0 kr',
+    localCounterBadge: 'Yerli sayğac',
+    copyLink: 'Linki kopyala',
+    copied: 'Kopyalandı',
+    openSite: 'Saytı aç',
+    syncAllTitle: 'Bütün balansları yenilə',
+    syncSingleTitle: 'Canlı balansı yenilə',
     syncOk: (n) => `${n} açarın canlı balansı yeniləndi (0 kredit)`,
-    syncFail: 'Balans sinxronizasiyası alınmadı',
+    syncSingleResult: (u, r) => `İstifadə: ${u} · Qalıq: ${r}`,
+    syncUnsupported: 'Bu provayder canlı balans sorğusunu dəstəkləmir — yerli sayğac istifadə olunur',
+    syncFail: 'Balans yenilənə bilmədi',
     addKey: 'Açar əlavə et',
     providerLabel: 'API Provayderi',
     labelPlaceholder: 'Etiket (məs. API.SH #1)',
     keyPlaceholder: 'API açarını yapışdırın (avtomatik tanınır)…',
-    customUrlPlaceholder: 'https://custom-relay.example.com/v1',
+    customUrlPlaceholder: 'https://api.example.com/v1',
+    priorityLabel: 'Prioritet (0 = avtomatik, böyük rəqəm əvvəl)',
     priorityPlaceholder: 'Prioritet (0–100)',
     addConfirm: 'Hovuza əlavə et',
     keyAdded: 'Yeni API açarı hovuza əlavə edildi',
     keyRemoved: 'Açar silindi',
     keyPaused: 'Açar dayandırıldı',
     keyResumed: 'Açar aktivləşdirildi',
-    keyReset: 'Açar sayğacı sıfırlandı',
-    keyUpdated: 'Açar parametrləri yeniləndi',
+    keyReset: 'Açar sayğacları sıfırlandı',
+    keyUpdated: 'Açar ayarları yeniləndi',
     updateFailed: 'Yeniləmə alınmadı',
     testFailed: 'Bağlantı testi alınmadı',
-    testing: 'Yoxlanır…',
-    test: 'Yoxla',
-    edit: 'Düzəliş',
+    testTitle: 'Açarı yoxla',
+    editTitle: 'Açar ayarlarını redaktə et',
+    editSubtitle: 'Bu açar üçün provayder, aylıq/gündəlik limit və prioriteti ayrıca tənzimləyin.',
+    quickActions: 'Sürətli əməliyyatlar',
     save: 'Saxla',
     cancel: 'Ləğv et',
-    monthlyLimitLabel: 'Aylıq limit (istənilən rəqəm)',
+    monthlyLimitLabel: 'Aylıq limit (kredit / sorğu)',
     monthlyLimitPlaceholder: 'Aylıq limit (məs. 5000, 15000)',
-    pause: 'Dayandır',
-    resume: 'Aktiv et',
-    reset: 'Sıfırla',
-    remove: 'Sil',
+    dailyLimitLabel: 'Gündəlik sorğu limiti (bu açar üçün)',
+    dailyLimitPlaceholder: '0 = limitsiz (məs. 50, 100, 250)',
+    unlimited: 'Limitsiz',
+    todayProgress: (u, c) => `Bu gün: ${u.toLocaleString()} / ${c.toLocaleString()}`,
+    pauseTitle: 'Dayandır',
+    resumeTitle: 'Aktiv et',
+    reset: 'Sayğacı sıfırla',
+    remove: 'Açarı sil',
     leftShort: 'qalıq',
     coverageTitle: 'Funksional Əhatə',
     caps: {
@@ -229,8 +204,9 @@ const GATEWAY_COPY: Record<'az' | 'en' | 'tr' | 'ru', GatewayCopy> = {
       audience: 'Auditoriya',
     },
     statusActive: 'Aktiv',
-    statusQuota: 'Limit doldu · Deaktiv',
-    statusInvalid: 'Yanlış açar · Deaktiv',
+    statusQuota: 'Limit dolub',
+    statusDaily: 'Gündəlik limit',
+    statusInvalid: 'Yanlış açar',
     statusPaused: 'Dayandırılıb',
     routingMode: 'İşləmə Rejimi',
     modeLabels: { off: 'Bağlı', fallback: 'Ehtiyat', priority: 'Öncəlikli' },
@@ -247,9 +223,12 @@ const GATEWAY_COPY: Record<'az' | 'en' | 'tr' | 'ru', GatewayCopy> = {
       posts: 'Postlar və Reels',
       audience: 'İzləyicilər / İzlənilənlər',
     },
-    endpointTitle: 'Standart Relay Ünvanı (HTTPS)',
+    endpointTitle: 'Xüsusi API Ünvanı (HTTPS)',
+    endpointDesc: 'İxtiyari. Öz xüsusi API servisinizi qoşmaq istəmirsinizsə boş saxlayın.',
     applyUrl: 'Tətbiq et',
-    urlSaved: 'API ünvanı yeniləndi',
+    clearUrl: 'Təmizlə',
+    urlSaved: 'Xüsusi API ünvanı yadda saxlanıldı',
+    urlCleared: 'Xüsusi API ünvanı təmizləndi',
     resetAll: 'Bütün Sayğacları Sıfırla',
     resetAllOk: 'Bütün sayğaclar sıfırlandı',
   },
@@ -259,41 +238,58 @@ const GATEWAY_COPY: Record<'az' | 'en' | 'tr' | 'ru', GatewayCopy> = {
     headerSub: 'API.SH, Extracto, HasData, Apify & ScraperAPI — smart routing and failover',
     notConfigured: 'Not configured',
     off: 'Off',
-    allExhausted: 'All keys exhausted',
+    quotaReached: 'Quota reached',
+    dailyLimitReached: 'Daily limit',
     activeRatio: (a, t) => `${a}/${t} Active`,
     combinedBudget: 'Combined monthly budget',
-    exhaustedBanner: (n) => `${n} key(s) auto-deactivated due to monthly quota limit.`,
     poolTitle: (n, max) => `API Keys Pool (${n}/${max})`,
-    syncBalances: 'Sync Balances (0 cr)',
-    syncing: 'Syncing…',
+    getApiKey: 'Get API Key',
+    getApiKeyTitle: 'Get an API Key',
+    getApiKeySub: 'Pick a provider below, copy its signup link, and paste your key into the pool.',
+    whereUsed: 'Supported data',
+    zeroSyncBadge: 'Live balance · 0 cr',
+    localCounterBadge: 'Local counter',
+    copyLink: 'Copy link',
+    copied: 'Copied',
+    openSite: 'Open website',
+    syncAllTitle: 'Refresh all live balances',
+    syncSingleTitle: 'Refresh live balance',
     syncOk: (n) => `Synced live balance for ${n} key(s) (0 credits)`,
+    syncSingleResult: (u, r) => `Used: ${u} · Remaining: ${r}`,
+    syncUnsupported: 'This provider tracks usage locally — live balance check is not supported',
     syncFail: 'Could not sync provider balances',
     addKey: 'Add Key',
     providerLabel: 'API Provider',
     labelPlaceholder: 'Label (e.g. API.SH #1)',
     keyPlaceholder: 'Paste your API key (auto-detects provider)…',
-    customUrlPlaceholder: 'https://custom-relay.example.com/v1',
+    customUrlPlaceholder: 'https://api.example.com/v1',
+    priorityLabel: 'Priority (0 = auto, higher runs first)',
     priorityPlaceholder: 'Priority (0–100)',
     addConfirm: 'Add to Pool',
     keyAdded: 'API key added to pool',
     keyRemoved: 'Key removed',
     keyPaused: 'Key paused',
     keyResumed: 'Key resumed',
-    keyReset: 'Key counter reset',
+    keyReset: 'Key counters reset',
     keyUpdated: 'Key settings updated',
     updateFailed: 'Update failed',
     testFailed: 'Connection test failed',
-    testing: 'Testing…',
-    test: 'Test',
-    edit: 'Edit',
+    testTitle: 'Test API key',
+    editTitle: 'Edit API Key Settings',
+    editSubtitle: 'Configure provider, monthly & daily limits, priority, and counters for this key.',
+    quickActions: 'Quick actions',
     save: 'Save',
     cancel: 'Cancel',
-    monthlyLimitLabel: 'Monthly limit (any number)',
+    monthlyLimitLabel: 'Monthly limit (credits / requests)',
     monthlyLimitPlaceholder: 'Monthly limit (e.g. 5000, 15000)',
-    pause: 'Pause',
-    resume: 'Resume',
-    reset: 'Reset',
-    remove: 'Remove',
+    dailyLimitLabel: 'Daily request limit (per key)',
+    dailyLimitPlaceholder: '0 = unlimited (e.g. 50, 100, 250)',
+    unlimited: 'Unlimited',
+    todayProgress: (u, c) => `Today: ${u.toLocaleString()} / ${c.toLocaleString()}`,
+    pauseTitle: 'Pause key',
+    resumeTitle: 'Resume key',
+    reset: 'Reset counters',
+    remove: 'Delete key',
     leftShort: 'left',
     coverageTitle: 'Capability Coverage',
     caps: {
@@ -307,8 +303,9 @@ const GATEWAY_COPY: Record<'az' | 'en' | 'tr' | 'ru', GatewayCopy> = {
       audience: 'Audience',
     },
     statusActive: 'Active',
-    statusQuota: 'Quota full · Deactivated',
-    statusInvalid: 'Invalid · Deactivated',
+    statusQuota: 'Quota reached',
+    statusDaily: 'Daily limit',
+    statusInvalid: 'Invalid key',
     statusPaused: 'Paused',
     routingMode: 'Routing Mode',
     modeLabels: { off: 'Off', fallback: 'Fallback', priority: 'Priority' },
@@ -325,53 +322,73 @@ const GATEWAY_COPY: Record<'az' | 'en' | 'tr' | 'ru', GatewayCopy> = {
       posts: 'Posts & Reels',
       audience: 'Followers & Following',
     },
-    endpointTitle: 'Default Relay Endpoint (HTTPS)',
+    endpointTitle: 'Custom API Endpoint (HTTPS)',
+    endpointDesc: 'Optional. Leave empty unless you want to connect your own custom API service.',
     applyUrl: 'Apply URL',
-    urlSaved: 'Endpoint URL updated',
+    clearUrl: 'Clear',
+    urlSaved: 'Custom endpoint saved',
+    urlCleared: 'Custom endpoint cleared',
     resetAll: 'Reset All Counters',
-    resetAllOk: 'All monthly counters reset',
+    resetAllOk: 'All counters reset',
   },
   tr: {
     sectionTitle: 'Çok Sağlayıcılı Bulut API Havuzu',
     headerTitle: 'Bulut API Ağ Geçidi',
-    headerSub: 'API.SH, Extracto, HasData, Apify ve ScraperAPI — akıllı yönlendirme ve yedekleme',
+    headerSub: 'API.SH, Extracto, HasData, Apify ve ScraperAPI — akıllı yönlendirme',
     notConfigured: 'Yapılandırılmadı',
     off: 'Kapalı',
-    allExhausted: 'Tüm anahtarlar doldu',
+    quotaReached: 'Limit doldu',
+    dailyLimitReached: 'Günlük limit',
     activeRatio: (a, t) => `${a}/${t} Aktif`,
     combinedBudget: 'Toplam aylık havuz kotası',
-    exhaustedBanner: (n) => `${n} anahtar aylık limit nedeniyle otomatik devre dışı bırakıldı.`,
     poolTitle: (n, max) => `API Anahtarları (${n}/${max})`,
-    syncBalances: 'Bakiyeleri Eşitle (0 kr)',
-    syncing: 'Eşitleniyor…',
+    getApiKey: 'API anahtarı al',
+    getApiKeyTitle: 'API Anahtarı Al',
+    getApiKeySub: 'Aşağıdaki sağlayıcılardan birini seçin, kayıt linkini kopyalayın ve anahtarınızı ekleyin.',
+    whereUsed: 'Nerelerde kullanılır',
+    zeroSyncBadge: 'Canlı bakiye · 0 kr',
+    localCounterBadge: 'Yerel sayaç',
+    copyLink: 'Linki kopyala',
+    copied: 'Kopyalandı',
+    openSite: 'Siteyi aç',
+    syncAllTitle: 'Tüm bakiyeleri yenile',
+    syncSingleTitle: 'Canlı bakiyeyi yenile',
     syncOk: (n) => `${n} anahtarın canlı bakiyesi güncellendi (0 kredi)`,
-    syncFail: 'Sağlayıcı bakiyeleri eşitlenemedi',
+    syncSingleResult: (u, r) => `Kullanılan: ${u} · Kalan: ${r}`,
+    syncUnsupported: 'Bu sağlayıcı canlı bakiye sorgulamasını desteklemiyor — yerel sayaç kullanılıyor',
+    syncFail: 'Bakiye yenilenemedi',
     addKey: 'Anahtar Ekle',
     providerLabel: 'API Sağlayıcı',
     labelPlaceholder: 'Etiket (örn. API.SH #1)',
     keyPlaceholder: 'API anahtarını yapıştırın (otomatik algılanır)…',
-    customUrlPlaceholder: 'https://custom-relay.example.com/v1',
+    customUrlPlaceholder: 'https://api.example.com/v1',
+    priorityLabel: 'Öncelik (0 = otomatik, yüksek önce çalışır)',
     priorityPlaceholder: 'Öncelik (0–100)',
     addConfirm: 'Havuza Ekle',
     keyAdded: 'API anahtarı havuza eklendi',
     keyRemoved: 'Anahtar silindi',
     keyPaused: 'Anahtar duraklatıldı',
     keyResumed: 'Anahtar etkinleştirildi',
-    keyReset: 'Anahtar sayacı sıfırlandı',
+    keyReset: 'Anahtar sayaçları sıfırlandı',
     keyUpdated: 'Anahtar ayarları güncellendi',
     updateFailed: 'Güncelleme başarısız',
     testFailed: 'Bağlantı testi başarısız',
-    testing: 'Test ediliyor…',
-    test: 'Test Et',
-    edit: 'Düzenle',
+    testTitle: 'Anahtarı test et',
+    editTitle: 'Anahtar Ayarlarını Düzenle',
+    editSubtitle: 'Bu anahtar için sağlayıcı, aylık/günlük limit ve önceliği özelleştirin.',
+    quickActions: 'Hızlı işlemler',
     save: 'Kaydet',
     cancel: 'İptal',
-    monthlyLimitLabel: 'Aylık limit (herhangi bir sayı)',
+    monthlyLimitLabel: 'Aylık limit (kredi / istek)',
     monthlyLimitPlaceholder: 'Aylık limit (örn. 5000, 15000)',
-    pause: 'Duraklat',
-    resume: 'Devam Et',
-    reset: 'Sıfırla',
-    remove: 'Sil',
+    dailyLimitLabel: 'Günlük istek limiti (bu anahtar için)',
+    dailyLimitPlaceholder: '0 = sınırsız (örn. 50, 100, 250)',
+    unlimited: 'Sınırsız',
+    todayProgress: (u, c) => `Bugün: ${u.toLocaleString()} / ${c.toLocaleString()}`,
+    pauseTitle: 'Duraklat',
+    resumeTitle: 'Devam ettir',
+    reset: 'Sayaçları sıfırla',
+    remove: 'Anahtarı sil',
     leftShort: 'kaldı',
     coverageTitle: 'Kapsam Durumu',
     caps: {
@@ -385,8 +402,9 @@ const GATEWAY_COPY: Record<'az' | 'en' | 'tr' | 'ru', GatewayCopy> = {
       audience: 'Kitle',
     },
     statusActive: 'Aktif',
-    statusQuota: 'Kota doldu · Devre dışı',
-    statusInvalid: 'Geçersiz · Devre dışı',
+    statusQuota: 'Limit doldu',
+    statusDaily: 'Günlük limit',
+    statusInvalid: 'Geçersiz anahtar',
     statusPaused: 'Duraklatıldı',
     routingMode: 'Çalışma Modu',
     modeLabels: { off: 'Kapalı', fallback: 'Yedek', priority: 'Öncelikli' },
@@ -403,53 +421,73 @@ const GATEWAY_COPY: Record<'az' | 'en' | 'tr' | 'ru', GatewayCopy> = {
       posts: 'Gönderiler ve Reels',
       audience: 'Takipçiler / Takip Edilenler',
     },
-    endpointTitle: 'Varsayılan Relay Adresi (HTTPS)',
+    endpointTitle: 'Özel API Adresi (HTTPS)',
+    endpointDesc: 'İsteğe bağlı. Kendi özel API servisinizi bağlamıyorsanız boş bırakın.',
     applyUrl: 'URL Uygula',
-    urlSaved: 'Uç nokta güncellendi',
+    clearUrl: 'Temizle',
+    urlSaved: 'Özel API adresi kaydedildi',
+    urlCleared: 'Özel API adresi temizlendi',
     resetAll: 'Tüm Sayaçları Sıfırla',
-    resetAllOk: 'Tüm aylık sayaçlar sıfırlandı',
+    resetAllOk: 'Tüm sayaçlar sıfırlandı',
   },
   ru: {
     sectionTitle: 'Мультипровайдерный пул Облачного API',
     headerTitle: 'Облачный API Шлюз',
-    headerSub: 'API.SH, Extracto, HasData, Apify и ScraperAPI — умная маршрутизация и резерв',
+    headerSub: 'API.SH, Extracto, HasData, Apify и ScraperAPI — умная маршрутизация',
     notConfigured: 'Не настроен',
     off: 'Выкл',
-    allExhausted: 'Все ключи исчерпаны',
+    quotaReached: 'Лимит исчерпан',
+    dailyLimitReached: 'Дневной лимит',
     activeRatio: (a, t) => `${a}/${t} Актив.`,
     combinedBudget: 'Общий месячный баланс пула',
-    exhaustedBanner: (n) => `${n} ключ(ей) автоматически отключены из-за исчерпания квоты.`,
     poolTitle: (n, max) => `Пул API-ключей (${n}/${max})`,
-    syncBalances: 'Синхр. балансы (0 кр)',
-    syncing: 'Синхр…',
+    getApiKey: 'Получить ключ',
+    getApiKeyTitle: 'Получить API-ключ',
+    getApiKeySub: 'Выберите провайдера, скопируйте ссылку регистрации и добавьте ключ в пул.',
+    whereUsed: 'Где используется',
+    zeroSyncBadge: 'Баланс · 0 кр',
+    localCounterBadge: 'Локальный счётчик',
+    copyLink: 'Копировать',
+    copied: 'Скопировано',
+    openSite: 'Открыть сайт',
+    syncAllTitle: 'Обновить все балансы',
+    syncSingleTitle: 'Обновить баланс',
     syncOk: (n) => `Баланс обновлён для ${n} ключ(ей) (0 кредитов)`,
-    syncFail: 'Не удалось обновить балансы провайдеров',
+    syncSingleResult: (u, r) => `Использовано: ${u} · Осталось: ${r}`,
+    syncUnsupported: 'Этот провайдер использует локальный счётчик — онлайн-баланс недоступен',
+    syncFail: 'Не удалось обновить баланс',
     addKey: 'Добавить ключ',
     providerLabel: 'API провайдер',
     labelPlaceholder: 'Метка (напр. API.SH #1)',
     keyPlaceholder: 'Вставьте API-ключ (автоопределение)…',
-    customUrlPlaceholder: 'https://custom-relay.example.com/v1',
+    customUrlPlaceholder: 'https://api.example.com/v1',
+    priorityLabel: 'Приоритет (0 = авто, больше = выше)',
     priorityPlaceholder: 'Приоритет (0–100)',
     addConfirm: 'Добавить в пул',
     keyAdded: 'API-ключ добавлен в пул',
     keyRemoved: 'Ключ удалён',
     keyPaused: 'Ключ на паузе',
     keyResumed: 'Ключ возобновлён',
-    keyReset: 'Счётчик ключа сброшен',
+    keyReset: 'Счётчики ключа сброшены',
     keyUpdated: 'Параметры ключа обновлены',
     updateFailed: 'Ошибка обновления',
     testFailed: 'Ошибка проверки соединения',
-    testing: 'Проверка…',
-    test: 'Тест',
-    edit: 'Изменить',
+    testTitle: 'Проверить ключ',
+    editTitle: 'Настройки API-ключа',
+    editSubtitle: 'Настройте провайдера, месячный и дневной лимиты, приоритет и счётчики этого ключа.',
+    quickActions: 'Быстрые действия',
     save: 'Сохранить',
     cancel: 'Отмена',
-    monthlyLimitLabel: 'Месячный лимит (любое число)',
+    monthlyLimitLabel: 'Месячный лимит (кредиты / запросы)',
     monthlyLimitPlaceholder: 'Месячный лимит (напр. 5000, 15000)',
-    pause: 'Пауза',
-    resume: 'Возобновить',
-    reset: 'Сброс',
-    remove: 'Удалить',
+    dailyLimitLabel: 'Дневной лимит запросов (для ключа)',
+    dailyLimitPlaceholder: '0 = без лимита (напр. 50, 100, 250)',
+    unlimited: 'Без лимита',
+    todayProgress: (u, c) => `Сегодня: ${u.toLocaleString()} / ${c.toLocaleString()}`,
+    pauseTitle: 'Приостановить',
+    resumeTitle: 'Возобновить',
+    reset: 'Сбросить счётчики',
+    remove: 'Удалить ключ',
     leftShort: 'ост.',
     coverageTitle: 'Покрытие функций',
     caps: {
@@ -463,8 +501,9 @@ const GATEWAY_COPY: Record<'az' | 'en' | 'tr' | 'ru', GatewayCopy> = {
       audience: 'Аудитория',
     },
     statusActive: 'Активен',
-    statusQuota: 'Квота исчерпана · Откл.',
-    statusInvalid: 'Неверный ключ · Откл.',
+    statusQuota: 'Лимит исчерпан',
+    statusDaily: 'Дневной лимит',
+    statusInvalid: 'Неверный ключ',
     statusPaused: 'На паузе',
     routingMode: 'Режим маршрутизации',
     modeLabels: { off: 'Выкл', fallback: 'Резерв', priority: 'Приоритет' },
@@ -481,47 +520,53 @@ const GATEWAY_COPY: Record<'az' | 'en' | 'tr' | 'ru', GatewayCopy> = {
       posts: 'Посты и Reels',
       audience: 'Подписчики и Подписки',
     },
-    endpointTitle: 'Адрес Relay по умолчанию (HTTPS)',
+    endpointTitle: 'Пользовательский API URL (HTTPS)',
+    endpointDesc: 'Необязательно. Оставьте пустым, если не подключаете собственный API-сервер.',
     applyUrl: 'Применить URL',
-    urlSaved: 'URL шлюза обновлён',
+    clearUrl: 'Очистить',
+    urlSaved: 'Пользовательский URL сохранён',
+    urlCleared: 'Пользовательский URL очищен',
     resetAll: 'Сбросить все счётчики',
-    resetAllOk: 'Все месячные счётчики сброшены',
+    resetAllOk: 'Все счётчики сброшены',
   },
 };
 
 export const RelayGatewayCard: React.FC = () => {
   const { language } = useI18n();
-  const copy = GATEWAY_COPY[(language in GATEWAY_COPY ? language : 'en') as keyof typeof GATEWAY_COPY];
+  const langKey = (language in GATEWAY_COPY ? language : 'en') as keyof typeof GATEWAY_COPY;
+  const copy = GATEWAY_COPY[langKey];
 
   const [config, setConfig] = useState<RelayGatewayConfig | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [getKeyModalOpen, setGetKeyModalOpen] = useState(false);
+  const [editingKeyId, setEditingKeyId] = useState<string | null>(null);
+
   const [providerInput, setProviderInput] = useState<RelayGatewayProviderId>('apish');
   const [labelInput, setLabelInput] = useState('');
   const [keyInput, setKeyInput] = useState('');
   const [customBaseUrlInput, setCustomBaseUrlInput] = useState('');
   const [priorityInput, setPriorityInput] = useState('');
   const [limitInput, setLimitInput] = useState('1000');
+  const [dailyLimitInput, setDailyLimitInput] = useState('0');
   const [limitTouched, setLimitTouched] = useState(false);
   const [showKey, setShowKey] = useState(false);
+
   const [endpointDraft, setEndpointDraft] = useState('');
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
-  const [editingKeyId, setEditingKeyId] = useState<string | null>(null);
-  const [editLabel, setEditLabel] = useState('');
-  const [editLimit, setEditLimit] = useState('');
-  const [editPriority, setEditPriority] = useState('0');
-
   const [saving, setSaving] = useState(false);
-  const [syncingQuotas, setSyncingQuotas] = useState(false);
+  const [syncingAll, setSyncingAll] = useState(false);
+  const [syncingKeyId, setSyncingKeyId] = useState<string | null>(null);
+  const [syncFeedbackByKey, setSyncFeedbackByKey] = useState<Record<string, string>>({});
   const [testingKeyId, setTestingKeyId] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<RelayGatewayTestResult | null>(null);
-  const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'err'; text: string } | null>(null);
 
   const loadConfig = async () => {
     try {
       const gw = await api.getGatewayStatus();
       setConfig(gw);
-      setEndpointDraft(gw.base_url);
+      setEndpointDraft(gw.base_url || '');
       if (!gw.keys || gw.keys.length === 0) {
         setAddOpen(true);
       }
@@ -534,9 +579,9 @@ export const RelayGatewayCard: React.FC = () => {
     loadConfig();
   }, []);
 
-  const flashNotice = (kind: 'ok' | 'err', text: string) => {
+  const flashNotice = (kind: 'ok' | 'info' | 'err', text: string) => {
     setNotice({ kind, text });
-    window.setTimeout(() => setNotice(null), 3500);
+    window.setTimeout(() => setNotice(null), 3800);
   };
 
   const applyUpdate = async (
@@ -547,7 +592,7 @@ export const RelayGatewayCard: React.FC = () => {
     try {
       const next = await api.updateGatewayConfig(payload);
       setConfig(next);
-      setEndpointDraft(next.base_url);
+      setEndpointDraft(next.base_url || '');
       if (okMessage) flashNotice('ok', okMessage);
     } catch (err: any) {
       flashNotice('err', err?.message || copy.updateFailed);
@@ -568,11 +613,16 @@ export const RelayGatewayCard: React.FC = () => {
     if (!trimmed) return;
     const parsedPriority = Number.parseInt(priorityInput.trim(), 10);
     const rawLimit = Number.parseInt(limitInput.replace(/[^0-9]/g, ''), 10);
+    const rawDaily = Number.parseInt(dailyLimitInput.replace(/[^0-9]/g, ''), 10);
     const defaultLim = PROVIDER_DEFAULT_LIMITS[providerInput] ?? 1_000;
     const effectiveLimit =
       Number.isFinite(rawLimit) && rawLimit > 0
         ? Math.max(1, Math.min(10_000_000, rawLimit))
         : defaultLim;
+    const effectiveDaily =
+      Number.isFinite(rawDaily) && rawDaily >= 0
+        ? Math.max(0, Math.min(1_000_000, rawDaily))
+        : 0;
     const resolvedPlan = resolvePlanForLimit(providerInput, effectiveLimit);
     await applyUpdate(
       {
@@ -581,6 +631,7 @@ export const RelayGatewayCard: React.FC = () => {
           api_key: trimmed,
           plan: resolvedPlan,
           monthly_limit: effectiveLimit,
+          daily_limit: effectiveDaily,
           provider: providerInput,
           base_url:
             providerInput === 'custom' && customBaseUrlInput.trim()
@@ -597,6 +648,7 @@ export const RelayGatewayCard: React.FC = () => {
     setLabelInput('');
     setCustomBaseUrlInput('');
     setPriorityInput('');
+    setDailyLimitInput('0');
     setLimitTouched(false);
     setLimitInput(String(PROVIDER_DEFAULT_LIMITS[providerInput] ?? 1_000));
     setShowKey(false);
@@ -604,54 +656,55 @@ export const RelayGatewayCard: React.FC = () => {
     setTestResult(null);
   };
 
-  const startEditKey = (slot: RelayGatewayKeySlot) => {
-    setEditingKeyId(slot.id);
-    setEditLabel(slot.label || '');
-    setEditLimit(String(slot.monthly_limit || 1_000));
-    setEditPriority(String(slot.priority ?? 0));
-  };
-
-  const handleSaveEditKey = async (slot: RelayGatewayKeySlot) => {
-    const rawLimit = Number.parseInt(editLimit.replace(/[^0-9]/g, ''), 10);
-    const effectiveLimit =
-      Number.isFinite(rawLimit) && rawLimit > 0
-        ? Math.max(1, Math.min(10_000_000, rawLimit))
-        : slot.monthly_limit;
-    const parsedPriority = Number.parseInt(editPriority.trim(), 10);
-    const clampedPriority = Number.isFinite(parsedPriority)
-      ? Math.max(0, Math.min(100, parsedPriority))
-      : slot.priority ?? 0;
-    const resolvedPlan = resolvePlanForLimit(slot.provider || 'scraperapi', effectiveLimit);
-    await applyUpdate(
-      {
-        update_key_plan: {
-          id: slot.id,
-          plan: resolvedPlan,
-          monthly_limit: effectiveLimit,
-          label: editLabel.trim() || slot.label,
-          priority: clampedPriority,
-        },
-      },
-      copy.keyUpdated
-    );
-    setEditingKeyId(null);
-  };
-
-  const handleSyncQuotas = async () => {
-    if (syncingQuotas) return;
-    setSyncingQuotas(true);
+  const handleSyncAllQuotas = async () => {
+    if (syncingAll || syncingKeyId) return;
+    setSyncingAll(true);
     try {
       const res = await api.syncGatewayQuotas();
       if (res.gateway) setConfig(res.gateway);
       if (res.synced > 0) {
         flashNotice('ok', copy.syncOk(res.synced));
       } else {
-        flashNotice('err', copy.syncFail);
+        flashNotice('info', copy.syncFail);
       }
     } catch (err: any) {
       flashNotice('err', err?.message || copy.syncFail);
     } finally {
-      setSyncingQuotas(false);
+      setSyncingAll(false);
+    }
+  };
+
+  const handleSyncSingleKey = async (slot: RelayGatewayKeySlot) => {
+    const provId = slot.provider || 'scraperapi';
+    if (!ZERO_CREDIT_PROVIDERS.has(provId)) {
+      flashNotice('info', copy.syncUnsupported);
+      return;
+    }
+    if (syncingAll || syncingKeyId) return;
+    setSyncingKeyId(slot.id);
+    try {
+      const res = await api.syncGatewayQuotas(slot.id);
+      if (res.gateway) setConfig(res.gateway);
+      const updated = res.gateway?.keys?.find((k) => k.id === slot.id) || slot;
+      if (res.synced > 0) {
+        const usedVal = updated.monthly_used;
+        const remVal =
+          updated.remote_remaining !== undefined && updated.remote_remaining !== null
+            ? updated.remote_remaining
+            : Math.max(0, updated.monthly_limit - updated.monthly_used);
+        const text = copy.syncSingleResult(
+          formatCredits(usedVal, updated.credits_unit),
+          formatCredits(remVal, updated.credits_unit)
+        );
+        setSyncFeedbackByKey((prev) => ({ ...prev, [slot.id]: text }));
+        flashNotice('ok', `${updated.label}: ${text}`);
+      } else {
+        flashNotice('info', copy.syncFail);
+      }
+    } catch (err: any) {
+      flashNotice('err', err?.message || copy.syncFail);
+    } finally {
+      setSyncingKeyId(null);
     }
   };
 
@@ -682,16 +735,17 @@ export const RelayGatewayCard: React.FC = () => {
 
   const keys: RelayGatewayKeySlot[] = config?.keys || [];
   const maxKeys = config?.max_keys ?? 20;
-  const activeCount = config?.active_key_count ?? keys.filter((k) => k.status === 'active').length;
-  const exhaustedCount =
-    config?.exhausted_key_count ?? keys.filter((k) => k.status === 'quota_exceeded').length;
+  const activeCount = config?.active_key_count ?? keys.filter((k) => k.status === 'active' && !k.is_daily_limit_reached).length;
+  const dailyLimitedCount = config?.daily_limited_key_count ?? keys.filter((k) => k.is_daily_limit_reached).length;
   const hasZeroCreditSyncKey = keys.some((k) => ZERO_CREDIT_PROVIDERS.has(k.provider || 'scraperapi'));
+  const editingSlot = editingKeyId ? keys.find((k) => k.id === editingKeyId) || null : null;
 
   const usagePct =
     config && config.monthly_limit > 0
       ? Math.min(100, Math.round((config.monthly_used / config.monthly_limit) * 100))
       : 0;
 
+  // Single calm status badge — never red for simple quota exhaustion
   const statusBadge = (() => {
     if (!config || keys.length === 0) {
       return {
@@ -707,7 +761,7 @@ export const RelayGatewayCard: React.FC = () => {
     }
     if (activeCount === 0) {
       return {
-        label: copy.allExhausted,
+        label: dailyLimitedCount > 0 ? copy.dailyLimitReached : copy.quotaReached,
         cls: 'bg-amber-500/12 text-amber-700 dark:text-amber-400 border-amber-500/25',
       };
     }
@@ -718,16 +772,22 @@ export const RelayGatewayCard: React.FC = () => {
   })();
 
   const keyStatusMeta = (slot: RelayGatewayKeySlot) => {
+    if (slot.status === 'invalid_key') {
+      return {
+        label: copy.statusInvalid,
+        cls: 'bg-red-500/12 text-red-700 dark:text-red-400 border-red-500/25',
+      };
+    }
     if (slot.status === 'quota_exceeded') {
       return {
         label: copy.statusQuota,
         cls: 'bg-amber-500/12 text-amber-700 dark:text-amber-400 border-amber-500/25',
       };
     }
-    if (slot.status === 'invalid_key') {
+    if (slot.is_daily_limit_reached) {
       return {
-        label: copy.statusInvalid,
-        cls: 'bg-red-500/12 text-red-700 dark:text-red-400 border-red-500/25',
+        label: copy.statusDaily,
+        cls: 'bg-amber-500/12 text-amber-700 dark:text-amber-400 border-amber-500/25',
       };
     }
     if (slot.status === 'paused') {
@@ -744,14 +804,13 @@ export const RelayGatewayCard: React.FC = () => {
 
   const currentMode: RelayGatewayMode = config?.mode || 'fallback';
   const coverage = config?.capability_coverage || null;
-  const selectedProviderMeta = PROVIDERS.find((p) => p.id === providerInput);
 
   return (
     <section className="space-y-2.5">
       <h2 className="text-xs font-medium text-[var(--text-muted)] px-1">{copy.sectionTitle}</h2>
 
       <Card className="space-y-4">
-        {/* Header & Status Pill */}
+        {/* Header & Single Calm Status Pill */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div
@@ -782,7 +841,7 @@ export const RelayGatewayCard: React.FC = () => {
           </span>
         </div>
 
-        {/* Aggregate Quota Bar */}
+        {/* Aggregate Quota Bar (Calm amber when high/full — no red spam) */}
         {config && (
           <div className="space-y-1.5 rounded-xl bg-[var(--bg-subtle)]/65 px-3.5 py-2.5 border border-[var(--border-subtle)]">
             <div className="flex items-center justify-between text-xs">
@@ -796,16 +855,11 @@ export const RelayGatewayCard: React.FC = () => {
             <div className="h-1.5 w-full rounded-full bg-[var(--border-subtle)] overflow-hidden">
               <div
                 className={`h-full rounded-full transition-[width] duration-500 ease-out ${
-                  usagePct >= 92 ? 'bg-red-500' : usagePct >= 75 ? 'bg-amber-500' : 'bg-[#0C7FF2]'
+                  usagePct >= 85 ? 'bg-amber-500' : 'bg-[#0C7FF2]'
                 }`}
                 style={{ width: `${Math.max(config.monthly_used > 0 ? 3 : 0, usagePct)}%` }}
               />
             </div>
-            {exhaustedCount > 0 && (
-              <div className="text-[11px] text-amber-600 dark:text-amber-400">
-                {copy.exhaustedBanner(exhaustedCount)}
-              </div>
-            )}
           </div>
         )}
 
@@ -826,7 +880,7 @@ export const RelayGatewayCard: React.FC = () => {
                   <span
                     key={capKey}
                     title={provNames || undefined}
-                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] border ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] border ${
                       covered
                         ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25 font-medium'
                         : 'bg-[var(--bg-subtle)]/60 text-[var(--text-muted)] border-[var(--border-subtle)]'
@@ -849,7 +903,7 @@ export const RelayGatewayCard: React.FC = () => {
         )}
 
         {/* Multi-Key Pool List */}
-        <div className="space-y-2.5">
+        <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
               <Lock size={12} className="text-emerald-600 dark:text-emerald-400" />
@@ -857,16 +911,25 @@ export const RelayGatewayCard: React.FC = () => {
             </div>
             <div className="flex items-center gap-1.5">
               {hasZeroCreditSyncKey && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={syncingQuotas}
-                  onClick={handleSyncQuotas}
+                <button
+                  type="button"
+                  disabled={syncingAll}
+                  onClick={handleSyncAllQuotas}
+                  title={copy.syncAllTitle}
+                  aria-label={copy.syncAllTitle}
+                  className="p-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[#0C7FF2] dark:text-[#58A6FF] hover:bg-[var(--bg-subtle)] transition-colors"
                 >
-                  <RefreshCw size={12} className={`mr-1 ${syncingQuotas ? 'animate-spin' : ''}`} />
-                  {syncingQuotas ? copy.syncing : copy.syncBalances}
-                </Button>
+                  <RefreshCw size={14} className={syncingAll ? 'animate-spin' : ''} />
+                </button>
               )}
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setGetKeyModalOpen(true)}
+              >
+                <Sparkles size={13} className="mr-1.5 text-[#0C7FF2]" />
+                {copy.getApiKey}
+              </Button>
               {keys.length < maxKeys && (
                 <Button variant="secondary" size="sm" onClick={() => setAddOpen((v) => !v)}>
                   <Plus size={13} className="mr-1" />
@@ -877,199 +940,174 @@ export const RelayGatewayCard: React.FC = () => {
           </div>
 
           {keys.length > 0 && (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               {keys.map((slot) => {
                 const badge = keyStatusMeta(slot);
                 const slotPct =
                   slot.monthly_limit > 0
                     ? Math.min(100, Math.round((slot.monthly_used / slot.monthly_limit) * 100))
                     : 0;
+                const dailyLimitVal = slot.daily_limit ?? 0;
+                const dailyUsedVal = slot.daily_used ?? 0;
+                const dailyPct =
+                  dailyLimitVal > 0
+                    ? Math.min(100, Math.round((dailyUsedVal / dailyLimitVal) * 100))
+                    : 0;
                 const isTestingThis = testingKeyId === slot.id;
+                const isSyncingThis = syncingKeyId === slot.id;
                 const provId = slot.provider || 'scraperapi';
                 const provLabel = PROVIDER_LABELS[provId] || provId;
+                const supportsSync = ZERO_CREDIT_PROVIDERS.has(provId);
+                const remainingVal =
+                  slot.remote_remaining !== undefined && slot.remote_remaining !== null
+                    ? slot.remote_remaining
+                    : Math.max(0, slot.monthly_limit - slot.monthly_used);
+
                 return (
                   <div
                     key={slot.id}
-                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 px-3 py-2.5 space-y-2"
+                    className={`rounded-2xl border bg-[var(--bg-subtle)]/35 p-3.5 space-y-2.5 transition-colors ${
+                      slot.status === 'invalid_key'
+                        ? 'border-red-500/35'
+                        : 'border-[var(--border-subtle)]'
+                    }`}
                   >
+                    {/* Top Identity + Calm Status Pill */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#0C7FF2]/12 text-[#0C7FF2] dark:text-[#58A6FF] border border-[#0C7FF2]/25">
-                            {provLabel}
+                      <div className="min-w-0 flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-md bg-[#0C7FF2]/12 text-[#0C7FF2] dark:text-[#58A6FF]">
+                          {provLabel}
+                        </span>
+                        <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                          {slot.label}
+                        </span>
+                        <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                          {slot.key_masked}
+                        </span>
+                        {slot.priority && slot.priority > 0 ? (
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                            P{slot.priority}
                           </span>
-                          <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                            {slot.label}
-                          </span>
-                          <span className="text-[11px] font-mono text-[var(--text-muted)]">
-                            {slot.key_masked}
-                          </span>
-                          <span className="text-[10px] font-mono font-medium px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
-                            {formatCompactLimit(slot.monthly_limit)}
-                          </span>
-                          {slot.priority && slot.priority > 0 ? (
-                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/12 text-amber-700 dark:text-amber-400">
-                              P{slot.priority}
-                            </span>
-                          ) : null}
-                        </div>
-                        {slot.last_error && (
-                          <div className="text-[11px] text-amber-600 dark:text-amber-400 truncate mt-0.5">
-                            {slot.last_error}
-                          </div>
-                        )}
+                        ) : null}
                       </div>
                       <span
-                        className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${badge.cls}`}
+                        className={`text-[11px] font-medium px-2.5 py-0.5 rounded-full border ${badge.cls}`}
                       >
                         {badge.label}
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-3">
-                      <div className="flex-1 h-1 rounded-full bg-[var(--border-subtle)] overflow-hidden">
+                    {/* Monthly Progress + Remaining */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] font-mono text-[var(--text-muted)]">
+                        <span>
+                          {formatCredits(slot.monthly_used, slot.credits_unit)} /{' '}
+                          {formatCredits(slot.monthly_limit, slot.credits_unit)} ·{' '}
+                          {formatCredits(remainingVal, slot.credits_unit)} {copy.leftShort}
+                        </span>
+                        {slot.last_latency_ms > 0 && <span>{slot.last_latency_ms} ms</span>}
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-[var(--border-subtle)] overflow-hidden">
                         <div
-                          className={`h-full rounded-full ${
-                            slot.status === 'quota_exceeded' || slotPct >= 95
+                          className={`h-full rounded-full transition-[width] duration-300 ${
+                            slot.status === 'quota_exceeded' || slotPct >= 85
                               ? 'bg-amber-500'
-                              : slot.status === 'invalid_key'
-                                ? 'bg-red-500'
-                                : 'bg-[#0C7FF2]'
+                              : 'bg-[#0C7FF2]'
                           }`}
                           style={{ width: `${Math.max(slot.monthly_used > 0 ? 4 : 0, slotPct)}%` }}
                         />
                       </div>
-                      <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">
-                        {formatCredits(slot.monthly_used, slot.credits_unit)} /{' '}
-                        {formatCredits(slot.monthly_limit, slot.credits_unit)}
-                        {slot.remote_remaining !== undefined && slot.remote_remaining !== null
-                          ? ` · ${formatCredits(slot.remote_remaining, slot.credits_unit)} ${copy.leftShort}`
-                          : ''}
-                      </span>
                     </div>
 
-                    {editingKeyId === slot.id ? (
-                      <div className="rounded-lg border border-[#0C7FF2]/30 bg-[var(--bg-surface)] p-2.5 space-y-2">
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                          <input
-                            type="text"
-                            value={editLabel}
-                            onChange={(e) => setEditLabel(e.target.value)}
-                            placeholder={copy.labelPlaceholder}
-                            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#0C7FF2]"
-                          />
-                          <input
-                            type="number"
-                            min={1}
-                            max={10000000}
-                            value={editLimit}
-                            onChange={(e) => setEditLimit(e.target.value)}
-                            placeholder={copy.monthlyLimitPlaceholder}
-                            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 px-2.5 py-1.5 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[#0C7FF2]"
-                          />
-                          <input
-                            type="number"
-                            min={0}
-                            max={100}
-                            value={editPriority}
-                            onChange={(e) => setEditPriority(e.target.value)}
-                            placeholder={copy.priorityPlaceholder}
-                            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 px-2.5 py-1.5 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[#0C7FF2]"
+                    {/* Per-Key Daily Progress (when daily_limit > 0) */}
+                    {dailyLimitVal > 0 && (
+                      <div className="space-y-1">
+                        <div className="text-[11px] text-[var(--text-muted)]">
+                          {copy.todayProgress(dailyUsedVal, dailyLimitVal)}
+                        </div>
+                        <div className="h-1 w-full rounded-full bg-[var(--border-subtle)] overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-[width] duration-300 ${
+                              slot.is_daily_limit_reached || dailyPct >= 85
+                                ? 'bg-amber-500'
+                                : 'bg-emerald-500'
+                            }`}
+                            style={{ width: `${Math.max(dailyUsedVal > 0 ? 4 : 0, dailyPct)}%` }}
                           />
                         </div>
-                        <div className="flex flex-wrap gap-1">
-                          {LIMIT_PRESETS.map((preset) => {
-                            const selected = Number.parseInt(editLimit, 10) === preset.value;
-                            return (
-                              <button
-                                key={preset.value}
-                                type="button"
-                                onClick={() => setEditLimit(String(preset.value))}
-                                className={`px-2 py-0.5 rounded-md border text-[10px] font-medium transition-colors ${
-                                  selected
-                                    ? 'border-[#0C7FF2] bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
-                                    : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 text-[var(--text-secondary)]'
-                                }`}
-                              >
-                                {preset.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setEditingKeyId(null)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                          >
-                            <X size={11} />
-                            {copy.cancel}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={saving}
-                            onClick={() => handleSaveEditKey(slot)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-[#0C7FF2] text-white hover:opacity-90"
-                          >
-                            <Check size={11} />
-                            {copy.save}
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap items-center justify-end gap-1.5">
-                        <button
-                          type="button"
-                          disabled={saving || testingKeyId !== null}
-                          onClick={() => handleTest(slot.id)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-                        >
-                          <Zap size={11} />
-                          {isTestingThis ? copy.testing : copy.test}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() => startEditKey(slot)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-                        >
-                          <Pencil size={11} />
-                          {copy.edit}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() =>
-                            applyUpdate(
-                              { toggle_pause_key_id: slot.id },
-                              slot.status === 'paused' ? copy.keyResumed : copy.keyPaused
-                            )
-                          }
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-                        >
-                          {slot.status === 'paused' ? <Play size={11} /> : <Pause size={11} />}
-                          {slot.status === 'paused' ? copy.resume : copy.pause}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() => applyUpdate({ reset_key_id: slot.id }, copy.keyReset)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-                        >
-                          <RotateCcw size={11} />
-                          {copy.reset}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() => applyUpdate({ remove_key_id: slot.id }, copy.keyRemoved)}
-                          title={copy.remove}
-                          className="p-1.5 rounded-lg border border-[var(--border-subtle)] text-red-500 hover:bg-red-500/10 transition-colors"
-                        >
-                          <Trash2 size={12} />
-                        </button>
                       </div>
                     )}
+
+                    {/* Inline Live Balance Feedback */}
+                    {syncFeedbackByKey[slot.id] && (
+                      <div className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                        {syncFeedbackByKey[slot.id]}
+                      </div>
+                    )}
+
+                    {/* Error line ONLY for invalid_key (avoid quota spam) */}
+                    {slot.last_error && slot.status === 'invalid_key' && (
+                      <div className="text-[11px] text-red-600 dark:text-red-400 truncate">
+                        {slot.last_error}
+                      </div>
+                    )}
+
+                    {/* Spacious Icon-Only Action Toolbar (No cramped text beside icons) */}
+                    <div className="flex items-center justify-end gap-1 pt-1">
+                      <button
+                        type="button"
+                        disabled={isSyncingThis}
+                        onClick={() => handleSyncSingleKey(slot)}
+                        title={copy.syncSingleTitle}
+                        aria-label={copy.syncSingleTitle}
+                        className={`p-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors ${
+                          supportsSync
+                            ? 'text-[#0C7FF2] dark:text-[#58A6FF] hover:bg-[var(--bg-subtle)]'
+                            : 'text-[var(--text-muted)]/50 hover:text-[var(--text-muted)]'
+                        }`}
+                      >
+                        <RefreshCw size={14} className={isSyncingThis ? 'animate-spin' : ''} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving || testingKeyId !== null}
+                        onClick={() => handleTest(slot.id)}
+                        title={copy.testTitle}
+                        aria-label={copy.testTitle}
+                        className="p-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors"
+                      >
+                        <Zap size={14} className={isTestingThis ? 'animate-pulse text-[#0C7FF2]' : ''} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() =>
+                          applyUpdate(
+                            { toggle_pause_key_id: slot.id },
+                            slot.status === 'paused' ? copy.keyResumed : copy.keyPaused
+                          )
+                        }
+                        title={slot.status === 'paused' ? copy.resumeTitle : copy.pauseTitle}
+                        aria-label={slot.status === 'paused' ? copy.resumeTitle : copy.pauseTitle}
+                        className={`p-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] transition-colors ${
+                          slot.status === 'paused'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {slot.status === 'paused' ? <Play size={14} /> : <Pause size={14} />}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => setEditingKeyId(slot.id)}
+                        title={copy.editTitle}
+                        aria-label={copy.editTitle}
+                        className="p-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[#0C7FF2] dark:text-[#58A6FF] hover:bg-[var(--bg-subtle)] transition-colors"
+                      >
+                        <SlidersHorizontal size={14} />
+                      </button>
+                    </div>
                   </div>
                 );
               })}
@@ -1078,14 +1116,11 @@ export const RelayGatewayCard: React.FC = () => {
 
           {/* Expandable Add Key Form */}
           {addOpen && (
-            <div className="rounded-xl border border-[#0C7FF2]/30 bg-[var(--bg-subtle)]/50 p-3 space-y-2.5">
+            <div className="rounded-2xl border border-[#0C7FF2]/30 bg-[var(--bg-subtle)]/45 p-4 space-y-3">
               {/* Provider Selector */}
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-                  <span className="font-medium">{copy.providerLabel}</span>
-                  {selectedProviderMeta && (
-                    <span className="truncate opacity-85">{selectedProviderMeta.hint}</span>
-                  )}
+                <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                  {copy.providerLabel}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {PROVIDERS.map((p) => (
@@ -1093,7 +1128,7 @@ export const RelayGatewayCard: React.FC = () => {
                       key={p.id}
                       type="button"
                       onClick={() => handleProviderSelect(p.id)}
-                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
                         providerInput === p.id
                           ? 'border-[#0C7FF2] bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
                           : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -1136,7 +1171,7 @@ export const RelayGatewayCard: React.FC = () => {
                 />
               </div>
 
-              {/* Quick Monthly Limit Presets */}
+              {/* Monthly Limit Presets */}
               <div className="space-y-1">
                 <div className="text-[11px] text-[var(--text-muted)]">{copy.monthlyLimitLabel}</div>
                 <div className="flex flex-wrap gap-1">
@@ -1161,6 +1196,39 @@ export const RelayGatewayCard: React.FC = () => {
                     );
                   })}
                 </div>
+              </div>
+
+              {/* Per-Key Daily Limit Presets + Input */}
+              <div className="space-y-1.5">
+                <div className="text-[11px] text-[var(--text-muted)]">{copy.dailyLimitLabel}</div>
+                <div className="flex flex-wrap gap-1">
+                  {DAILY_LIMIT_PRESETS.map((preset) => {
+                    const selected = (Number.parseInt(dailyLimitInput, 10) || 0) === preset.value;
+                    return (
+                      <button
+                        key={preset.value}
+                        type="button"
+                        onClick={() => setDailyLimitInput(String(preset.value))}
+                        className={`px-2 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                          selected
+                            ? 'border-[#0C7FF2] bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {preset.value === 0 ? copy.unlimited : preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <input
+                  type="number"
+                  min={0}
+                  max={1000000}
+                  value={dailyLimitInput}
+                  onChange={(e) => setDailyLimitInput(e.target.value)}
+                  placeholder={copy.dailyLimitPlaceholder}
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#0C7FF2]"
+                />
               </div>
 
               {providerInput === 'custom' && (
@@ -1215,7 +1283,7 @@ export const RelayGatewayCard: React.FC = () => {
               className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs border transition-colors ${
                 testResult.ok
                   ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
-                  : 'bg-red-500/10 text-red-700 dark:text-red-300 border-red-500/25'
+                  : 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25'
               }`}
             >
               <div className="flex items-center gap-2 min-w-0">
@@ -1236,10 +1304,12 @@ export const RelayGatewayCard: React.FC = () => {
 
           {notice && (
             <div
-              className={`text-xs px-3 py-1.5 rounded-lg ${
+              className={`text-xs px-3 py-2 rounded-xl ${
                 notice.kind === 'ok'
                   ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-red-500/10 text-red-700 dark:text-red-300'
+                  : notice.kind === 'info'
+                    ? 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+                    : 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
               }`}
             >
               {notice.text}
@@ -1308,25 +1378,46 @@ export const RelayGatewayCard: React.FC = () => {
                 ))}
               </div>
 
+              {/* Clean Optional Custom Endpoint (Empty by default, NO legacy scraperapi.to) */}
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-[var(--text-secondary)]">
                   {copy.endpointTitle}
                 </label>
+                <p className="text-[11px] text-[var(--text-muted)]">{copy.endpointDesc}</p>
                 <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     type="url"
                     value={endpointDraft}
                     onChange={(e) => setEndpointDraft(e.target.value)}
-                    className="flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[#0C7FF2]"
+                    placeholder={copy.customUrlPlaceholder}
+                    className="flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#0C7FF2]"
                   />
                   <Button
                     variant="secondary"
                     size="sm"
                     disabled={saving}
-                    onClick={() => applyUpdate({ base_url: endpointDraft }, copy.urlSaved)}
+                    onClick={() =>
+                      applyUpdate(
+                        { base_url: endpointDraft.trim() },
+                        endpointDraft.trim() ? copy.urlSaved : copy.urlCleared
+                      )
+                    }
                   >
                     {copy.applyUrl}
                   </Button>
+                  {(endpointDraft.trim() || config.base_url) && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={saving}
+                      onClick={() => {
+                        setEndpointDraft('');
+                        applyUpdate({ base_url: '' }, copy.urlCleared);
+                      }}
+                    >
+                      {copy.clearUrl}
+                    </Button>
+                  )}
                 </div>
               </div>
 
@@ -1345,6 +1436,81 @@ export const RelayGatewayCard: React.FC = () => {
           )}
         </div>
       </Card>
+
+      {/* Sleek "API açarı al" Modal */}
+      {getKeyModalOpen && (
+        <GetApiKeyModal
+          lang={langKey}
+          caps={copy.caps}
+          labels={{
+            title: copy.getApiKeyTitle,
+            subtitle: copy.getApiKeySub,
+            whereUsed: copy.whereUsed,
+            zeroSyncBadge: copy.zeroSyncBadge,
+            localCounterBadge: copy.localCounterBadge,
+            copyLink: copy.copyLink,
+            copied: copy.copied,
+            openSite: copy.openSite,
+          }}
+          onClose={() => setGetKeyModalOpen(false)}
+        />
+      )}
+
+      {/* Individual Per-Key Settings Modal */}
+      {editingSlot && (
+        <EditGatewayKeyModal
+          slot={editingSlot}
+          saving={saving}
+          syncingThis={syncingKeyId === editingSlot.id}
+          syncFeedback={syncFeedbackByKey[editingSlot.id] || null}
+          labels={{
+            title: copy.editTitle,
+            subtitle: copy.editSubtitle,
+            providerLabel: copy.providerLabel,
+            labelPlaceholder: copy.labelPlaceholder,
+            customUrlPlaceholder: copy.customUrlPlaceholder,
+            monthlyLimitLabel: copy.monthlyLimitLabel,
+            monthlyLimitPlaceholder: copy.monthlyLimitPlaceholder,
+            dailyLimitLabel: copy.dailyLimitLabel,
+            dailyLimitPlaceholder: copy.dailyLimitPlaceholder,
+            unlimited: copy.unlimited,
+            priorityLabel: copy.priorityLabel,
+            quickActions: copy.quickActions,
+            syncBalance: copy.syncSingleTitle,
+            reset: copy.reset,
+            remove: copy.remove,
+            cancel: copy.cancel,
+            save: copy.save,
+          }}
+          onClose={() => setEditingKeyId(null)}
+          onSyncBalance={() => handleSyncSingleKey(editingSlot)}
+          onResetUsage={() => applyUpdate({ reset_key_id: editingSlot.id }, copy.keyReset)}
+          onDelete={() => {
+            const id = editingSlot.id;
+            setEditingKeyId(null);
+            applyUpdate({ remove_key_id: id }, copy.keyRemoved);
+          }}
+          onSave={(payload) => {
+            const resolvedPlan = resolvePlanForLimit(payload.provider, payload.monthly_limit);
+            applyUpdate(
+              {
+                update_key_plan: {
+                  id: editingSlot.id,
+                  plan: resolvedPlan,
+                  monthly_limit: payload.monthly_limit,
+                  daily_limit: payload.daily_limit,
+                  label: payload.label,
+                  priority: payload.priority,
+                  provider: payload.provider,
+                  base_url: payload.base_url,
+                },
+              },
+              copy.keyUpdated
+            );
+            setEditingKeyId(null);
+          }}
+        />
+      )}
     </section>
   );
 };

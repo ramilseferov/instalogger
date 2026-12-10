@@ -1,4 +1,5 @@
 use crate::api::dto::{ArchivedMedia, Target};
+use crate::i18n::loc;
 use crate::tui::media_viewer::{self, MediaSlide, MediaViewerKind, MediaViewerState};
 
 use super::{App, BgResult, Modal};
@@ -26,7 +27,11 @@ impl App {
             target_username: target.username.clone(),
             item_id: m.id.clone(),
             shortcode: if is_post_like { Some(m.id.clone()) } else { None },
-            title: format!("Media ({})", m.media_type),
+            title: format!(
+                "{} ({})",
+                loc(self.lang, "Media", "Media", "Медиа", "Medya"),
+                m.media_type
+            ),
             media_type: m.media_type.clone(),
             caption: m.caption.clone().unwrap_or_default(),
             status: m.download_status.clone(),
@@ -64,7 +69,11 @@ impl App {
             target_username: target.username.clone(),
             item_id: fname.clone(),
             shortcode: None,
-            title: format!("Avatar · {}", fname),
+            title: format!(
+                "{} · {}",
+                loc(self.lang, "Avatar", "Avatar", "Аватар", "Avatar"),
+                fname
+            ),
             media_type: "avatar".to_string(),
             caption: String::new(),
             status: "archived".to_string(),
@@ -96,6 +105,7 @@ impl App {
         let current_slide = state.current_slide().cloned();
         let state_slide_count_gt_one = state.slides.len() > 1;
         let kind = state.kind;
+        let l = self.lang;
 
         tokio::spawn(async move {
             let mut extra_slides: Option<Vec<MediaSlide>> = None;
@@ -127,7 +137,11 @@ impl App {
                                     0
                                 };
                                 MediaSlide {
-                                    label: format!("Slide {}", a.position + 1),
+                                    label: format!(
+                                        "{} {}",
+                                        loc(l, "Slayd", "Slide", "Слайд", "Slayt"),
+                                        a.position + 1
+                                    ),
                                     media_type: a.media_type,
                                     relative_path: rel,
                                     file_size_bytes: size,
@@ -151,7 +165,16 @@ impl App {
                         slides: extra_slides,
                         bytes: None,
                         local_path: None,
-                        error: Some("No media file associated with this item".into()),
+                        error: Some(
+                            loc(
+                                l,
+                                "Bu elementlə bağlı media faylı yoxdur",
+                                "No media file associated with this item",
+                                "С этим элементом не связан медиафайл",
+                                "Bu öğeyle ilişkili medya dosyası yok",
+                            )
+                            .into(),
+                        ),
                     })
                     .await;
                 return;
@@ -197,9 +220,16 @@ impl App {
                 }
             }
 
-            let error = bytes
-                .is_none()
-                .then(|| "Image not downloaded yet (press [o] or sync media)".into());
+            let error = bytes.is_none().then(|| {
+                loc(
+                    l,
+                    "Şəkil hələ yüklənməyib ([o] basın və ya medianı sinxronizasiya edin)",
+                    "Image not downloaded yet (press [o] or sync media)",
+                    "Изображение ещё не загружено (нажмите [o] или синхронизируйте медиа)",
+                    "Görsel henüz indirilmedi ([o] basın veya medyayı eşitleyin)",
+                )
+                .into()
+            });
             let _ = tx
                 .send(BgResult::MediaPreviewReady {
                     item_id,

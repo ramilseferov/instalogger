@@ -1460,14 +1460,19 @@ fun SettingsScreen(
                             !relayGatewayState.hasKey ||
                                 relayGatewayState.mode == com.instalogger.app.engine.gateway.GatewayRoutingMode.OFF ->
                                 MaterialTheme.colorScheme.onSurfaceVariant
-                            relayGatewayState.activeKeyCount == 0 ||
-                                relayGatewayState.isQuotaExceeded ||
+                            relayGatewayState.invalidKeyCount > 0 && relayGatewayState.activeKeyCount == 0 ||
                                 relayGatewayState.lastStatus == "auth_error" -> StatusRed
+                            relayGatewayState.activeKeyCount == 0 ||
+                                relayGatewayState.isQuotaExceeded -> StatusAmber
                             else -> StatusGreen
                         }
                         SettingsHubRow(
                             icon = Icons.Default.CloudDone,
-                            iconTint = if (relayGatewayState.isOperational) StatusGreen else AccentBlue,
+                            iconTint = when {
+                                relayGatewayState.isOperational -> StatusGreen
+                                relayGatewayState.hasKey && relayGatewayState.mode != com.instalogger.app.engine.gateway.GatewayRoutingMode.OFF -> StatusAmber
+                                else -> AccentBlue
+                            },
                             title = stringResource(R.string.gateway_title),
                             subtitle = stringResource(R.string.gateway_subtitle),
                             badgeText = gatewayBadgeText,

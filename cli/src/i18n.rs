@@ -1312,3 +1312,175 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         (Lang::Tr, Key::SetAskExportPath) => "Dışa Aktarma Yolunu Sor",
     }
 }
+
+/// Concise 4-language inline localization helper for CLI/TUI strings.
+pub fn loc(
+    lang: Lang,
+    az: &'static str,
+    en: &'static str,
+    ru: &'static str,
+    tr_s: &'static str,
+) -> &'static str {
+    match lang {
+        Lang::Az => az,
+        Lang::En => en,
+        Lang::Ru => ru,
+        Lang::Tr => tr_s,
+    }
+}
+
+pub fn t_yes_no(lang: Lang, b: bool) -> &'static str {
+    if b {
+        loc(lang, "Bəli", "Yes", "Да", "Evet")
+    } else {
+        loc(lang, "Xeyr", "No", "Нет", "Hayır")
+    }
+}
+
+pub fn t_gateway_status(lang: Lang, status: &str, daily_reached: bool) -> &'static str {
+    if daily_reached && status == "active" {
+        return loc(
+            lang,
+            "Günlük limit",
+            "Daily cap",
+            "Дневной лимит",
+            "Günlük limit",
+        );
+    }
+    match status {
+        "active" => tr(lang, Key::Active),
+        "paused" => tr(lang, Key::Paused),
+        "quota_exceeded" => loc(lang, "Limit dolub", "Quota full", "Лимит исчерпан", "Kota dolu"),
+        "daily_limit" => loc(
+            lang,
+            "Günlük limit",
+            "Daily cap",
+            "Дневной лимит",
+            "Günlük limit",
+        ),
+        "cooldown" => loc(lang, "Gözləmə", "Cooldown", "Пауза", "Bekleme"),
+        "invalid_key" => loc(
+            lang,
+            "Keçərsiz açar",
+            "Invalid key",
+            "Неверный ключ",
+            "Geçersiz anahtar",
+        ),
+        _ => loc(lang, "Naməlum", "Unknown", "Неизвестно", "Bilinmiyor"),
+    }
+}
+
+pub fn t_gateway_mode(lang: Lang, mode: &str) -> &'static str {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "off" => tr(lang, Key::Off),
+        "fallback" => loc(lang, "Ehtiyat", "Fallback", "Резервный", "Yedek"),
+        "priority" => loc(lang, "Prioritet", "Priority", "Приоритет", "Öncelikli"),
+        _ => tr(lang, Key::Off),
+    }
+}
+
+pub fn t_capability(lang: Lang, cap: &str) -> &'static str {
+    match cap.trim().to_ascii_lowercase().as_str() {
+        "profiles" => tr(lang, Key::NavProfiles),
+        "posts" => tr(lang, Key::LblPosts),
+        "reels" => "Reels",
+        "stories" => loc(lang, "Hekayələr", "Stories", "Истории", "Hikayeler"),
+        "highlights" => loc(lang, "Önə çıxanlar", "Highlights", "Актуальное", "Öne çıkanlar"),
+        "comments" => tr(lang, Key::TabComments),
+        "tagged" => loc(lang, "Etiketlər", "Tagged", "Отметки", "Etiketlenen"),
+        "audience" => loc(lang, "Auditoriya", "Audience", "Аудитория", "Kitle"),
+        _ => loc(lang, "Digər", "Other", "Другое", "Diğer"),
+    }
+}
+
+pub fn t_target_status(lang: Lang, status: &str) -> &'static str {
+    match status.trim().to_ascii_lowercase().as_str() {
+        "active" => tr(lang, Key::Active),
+        "paused" => tr(lang, Key::Paused),
+        "error" => tr(lang, Key::Failed),
+        _ => tr(lang, Key::Active),
+    }
+}
+
+pub fn t_download_status(lang: Lang, status: &str) -> &'static str {
+    match status.trim().to_ascii_lowercase().as_str() {
+        "downloading" => tr(lang, Key::Downloading),
+        "queued" => tr(lang, Key::Queued),
+        "paused" => tr(lang, Key::Paused),
+        "completed" => tr(lang, Key::Completed),
+        "failed" => tr(lang, Key::Failed),
+        "cancelled" => loc(lang, "Ləğv edilib", "Cancelled", "Отменено", "İptal edildi"),
+        _ => tr(lang, Key::Queued),
+    }
+}
+
+pub fn t_shield_mode(lang: Lang, mode: &str) -> &'static str {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "direct" => tr(lang, Key::ShieldDirect),
+        "tor" => "TOR",
+        "proxy" => "PROXY",
+        "smart" => loc(lang, "Ağıllı", "Smart", "Умный", "Akıllı"),
+        _ => tr(lang, Key::ShieldDirect),
+    }
+}
+
+pub fn t_proxy_status(lang: Lang, enabled: bool, status: &str) -> &'static str {
+    if !enabled {
+        return tr(lang, Key::Disabled);
+    }
+    match status.trim().to_ascii_lowercase().as_str() {
+        "healthy" => tr(lang, Key::ShieldHealthy),
+        "cooldown" => loc(lang, "Gözləmə", "Cooldown", "Пауза", "Bekleme"),
+        "degraded" => loc(lang, "Zəif", "Degraded", "Сбой", "Zayıf"),
+        "offline" => tr(lang, Key::StatusOffline),
+        _ => loc(lang, "Gözləyir", "Untested", "Не провер.", "Test yok"),
+    }
+}
+
+pub fn t_tor_state(lang: Lang, state: &str) -> &'static str {
+    match state.trim().to_ascii_lowercase().as_str() {
+        "ready" => tr(lang, Key::Ready),
+        "bootstrapping" | "connecting" => {
+            loc(lang, "Qoşulur", "Connecting", "Подключение", "Bağlanıyor")
+        }
+        "error" => tr(lang, Key::Failed),
+        _ => loc(lang, "Dayanıb", "Stopped", "Остановлен", "Durduruldu"),
+    }
+}
+
+pub fn t_weekday(lang: Lang, idx: usize) -> &'static str {
+    const AZ: [&str; 7] = ["B.e", "Ç.a", "Çər", "C.a", "Cüm", "Şən", "Baz"];
+    const EN: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    const RU: [&str; 7] = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+    const TR: [&str; 7] = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
+    let i = idx.min(6);
+    match lang {
+        Lang::Az => AZ[i],
+        Lang::En => EN[i],
+        Lang::Ru => RU[i],
+        Lang::Tr => TR[i],
+    }
+}
+
+pub fn t_activity_range(lang: Lang, range: &str) -> &'static str {
+    match range {
+        "30d" => loc(lang, "30 gün", "30d", "30 дн", "30 gün"),
+        "90d" => loc(lang, "90 gün", "90d", "90 дн", "90 gün"),
+        "1y" => loc(lang, "1 il", "1y", "1 год", "1 yıl"),
+        "all" => tr(lang, Key::All),
+        "24h" => loc(lang, "24 saat", "24h", "24 ч", "24 sa"),
+        "7d" => loc(lang, "7 gün", "7d", "7 дн", "7 gün"),
+        _ => tr(lang, Key::All),
+    }
+}
+
+pub fn t_activity_cat(lang: Lang, cat: &str) -> &'static str {
+    match cat {
+        "posts" => tr(lang, Key::LblPosts),
+        "stories" => loc(lang, "Hekayələr", "Stories", "Истории", "Hikayeler"),
+        "reposts" => tr(lang, Key::TabReposts),
+        "changes" => loc(lang, "Dəyişikliklər", "Changes", "Изменения", "Değişiklikler"),
+        _ => tr(lang, Key::All),
+    }
+}
+

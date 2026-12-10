@@ -2,7 +2,7 @@ use serde_json::json;
 
 use crate::api::ApiError;
 use crate::commands::{with_auth, AppCtx};
-use crate::i18n::{tr, Key};
+use crate::i18n::{loc, tr, Key};
 use crate::output::table::{render_responsive, Column};
 use crate::output::{format_bytes, format_relative_time};
 use crate::theme::ColorTier;
@@ -13,13 +13,14 @@ pub(super) async fn cmd_avatars(
     target: String,
     rm: Option<String>,
 ) -> Result<(), ApiError> {
+    let l = ctx.lang;
     let t = with_auth(ctx, || ctx.api.resolve_target(&target)).await?;
     if let Some(filename) = rm {
         let resp = with_auth(ctx, || ctx.api.delete_target_avatar(&t.id, &filename)).await?;
         if ctx.out.json {
             ctx.out.print_json(&resp);
         } else {
-            ctx.out.ok(&format!("Deleted avatar {}", filename));
+            ctx.out.ok(&format!("{} {}", loc(l, "Avatar silindi:", "Deleted avatar", "Аватар удалён:", "Avatar silindi:"), filename));
         }
         return Ok(());
     }
@@ -28,7 +29,7 @@ pub(super) async fn cmd_avatars(
         ctx.out.print_json(&json!({ "avatars": avatars }));
         return Ok(());
     }
-    ctx.out.section(&format!("Avatars · @{}", t.username));
+    ctx.out.section(&format!("{} · @{}", tr(l, Key::TabAvatars), t.username));
     for av in avatars {
         let name = av.rsplit('/').next().unwrap_or(&av);
         println!("  {}", name);
@@ -43,6 +44,7 @@ pub(super) async fn cmd_media(
     assets: Option<String>,
     rm: Option<String>,
 ) -> Result<(), ApiError> {
+    let l = ctx.lang;
     let t = with_auth(ctx, || ctx.api.resolve_target(&target)).await?;
     if let Some(mid) = rm {
         let resp = with_auth(ctx, || ctx.api.delete_media_item(&t.id, &mid)).await?;
@@ -53,8 +55,13 @@ pub(super) async fn cmd_media(
                 .get("freed_bytes")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0);
-            ctx.out
-                .ok(&format!("Deleted media {} (freed {})", mid, format_bytes(freed)));
+            ctx.out.ok(&format!(
+                "{} {} ({}: {})",
+                loc(l, "Media silindi:", "Deleted media", "Медиа удалено:", "Medya silindi:"),
+                mid,
+                loc(l, "azad edildi", "freed", "освобождено", "boşaltıldı"),
+                format_bytes(freed)
+            ));
         }
         return Ok(());
     }
@@ -66,9 +73,9 @@ pub(super) async fn cmd_media(
         }
         let cols = vec![
             Column::new("#", 3, 1),
-            Column::new("Type", 8, 1),
-            Column::new("Size", 10, 1).right(),
-            Column::new("File", 28, 2),
+            Column::new(loc(l, "Növ", "Type", "Тип", "Tür"), 8, 1),
+            Column::new(loc(l, "Ölçü", "Size", "Размер", "Boyut"), 10, 1).right(),
+            Column::new(loc(l, "Fayl", "File", "Файл", "Dosya"), 28, 2),
         ];
         let rows = list
             .iter()
@@ -91,22 +98,22 @@ pub(super) async fn cmd_media(
         return Ok(());
     }
     if items.is_empty() {
-        ctx.out.warn(tr(ctx.lang, Key::EmptyMedia));
+        ctx.out.warn(tr(l, Key::EmptyMedia));
         return Ok(());
     }
     let cols = vec![
         Column::new("ID", 16, 1),
-        Column::new("Type", 9, 1),
-        Column::new("Status", 10, 1),
-        Column::new("Size", 9, 2).right(),
-        Column::new("Posted", 8, 2).right(),
-        Column::new("Caption", 24, 3),
+        Column::new(loc(l, "Növ", "Type", "Тип", "Tür"), 9, 1),
+        Column::new(tr(l, Key::Status), 10, 1),
+        Column::new(loc(l, "Ölçü", "Size", "Размер", "Boyut"), 9, 2).right(),
+        Column::new(loc(l, "Paylaşılıb", "Posted", "Опубл.", "Paylaşıldı"), 8, 2).right(),
+        Column::new(loc(l, "Açıqlama", "Caption", "Описание", "Açıklama"), 24, 3),
     ];
     let rows = items
         .iter()
         .map(|m| {
             let st = if m.is_vanished {
-                format!("{} (Vanished)", m.download_status)
+                format!("{} ({})", m.download_status, tr(l, Key::LblVanished))
             } else {
                 m.download_status.clone()
             };
@@ -203,7 +210,8 @@ pub(super) async fn cmd_open(
         return Ok(());
     }
 
-    ctx.out.section(&format!("Media · @{} · {}", t.username, label));
+    let l = ctx.lang;
+    ctx.out.section(&format!("{} · @{} · {}", loc(l, "Media", "Media", "Медиа", "Medya"), t.username, label));
     let is_vid = media_viewer::is_video_hint(&media_type, &rel_path);
     if !is_vid {
         if let Some(ref raw) = bytes {
@@ -213,23 +221,26 @@ pub(super) async fn cmd_open(
                 media_viewer::render_image_ansi(raw, max_w, 20, ctx.out.caps.unicode, truecolor)
             {
                 print!("{}", art);
-                ctx.out.kv("Resolution", &format!("{}x{}", pw, ph));
+                ctx.out.kv(loc(l, "Görüntü Ölçüsü", "Resolution", "Разрешение", "Çözünürlük"), &format!("{}x{}", pw, ph));
             }
         }
     }
-    ctx.out.kv("Type", &media_type);
+    ctx.out.kv(loc(l, "Növ", "Type", "Тип", "Tür"), &media_type);
     ctx.out.kv(
-        "Size",
+        loc(l, "Ölçü", "Size", "Размер", "Boyut"),
         &format_bytes(bytes.as_ref().map(|b| b.len() as u64).unwrap_or(size_bytes)),
     );
     if vanished {
-        ctx.out.kv("Status", "VANISHED (preserved in archive)");
+        ctx.out.kv(
+            tr(l, Key::Status),
+            loc(l, "İTMİŞ (arxivdə qorunub)", "VANISHED (preserved in archive)", "ИСЧЕЗЛО (сохранено в архиве)", "KAYBOLDU (arşivde korundu)"),
+        );
     }
     if !posted_at.is_empty() {
-        ctx.out.kv("Posted", &posted_at);
+        ctx.out.kv(loc(l, "Paylaşılıb", "Posted", "Опубл.", "Paylaşıldı"), &posted_at);
     }
     if !caption.trim().is_empty() {
-        ctx.out.kv("Caption", &caption.replace('\n', " "));
+        ctx.out.kv(loc(l, "Açıqlama", "Caption", "Описание", "Açıklama"), &caption.replace('\n', " "));
     }
     if !no_native {
         match media_viewer::open_in_native_viewer(

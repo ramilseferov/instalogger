@@ -630,7 +630,7 @@ pub enum GatewayCmd {
     Mode { mode: String },
     /// Set default plan (free, pro, ultra, mega)
     Plan { plan: String },
-    /// Set custom HTTPS gateway endpoint (or "default")
+    /// Set custom HTTPS gateway endpoint (or "clear" to remove)
     Endpoint { url: String },
     /// Toggle feature scopes (stories, comments, profiles, posts, audience)
     Features {
@@ -645,7 +645,7 @@ pub enum GatewayCmd {
         #[arg(long)]
         audience: Option<bool>,
     },
-    /// List supported Cloud API providers and capability coverage
+    /// List supported Cloud API providers, signup URLs, and capability coverage
     Providers,
     /// Sync live remaining balances via 0-credit account endpoints
     SyncQuotas {
@@ -689,6 +689,9 @@ pub enum GatewayKeysCmd {
         /// Custom monthly credit/call limit (1..10000000, overrides plan default)
         #[arg(long)]
         limit: Option<i64>,
+        /// Optional daily request cap (0 = unlimited, 1..1000000)
+        #[arg(long)]
+        daily_limit: Option<i64>,
         /// Routing priority 0..100 (0 = auto)
         #[arg(long)]
         priority: Option<i32>,
@@ -701,19 +704,28 @@ pub enum GatewayKeysCmd {
     Rm { key_id: String },
     /// Pause or resume an API key slot
     Pause { key_id: String },
-    /// Reset monthly usage & cooldown for one key or --all
+    /// Reset monthly/daily usage & cooldown for one key or --all
     Reset {
         key_id: Option<String>,
         #[arg(long)]
         all: bool,
     },
-    /// Update plan, custom monthly limit, label, or priority for a specific key slot
+    /// Update plan, provider, limits, label, or priority for a specific key slot
     Plan {
         key_id: String,
         plan: String,
         /// Optional custom monthly credit/call limit (1..10000000)
         #[arg(long)]
         limit: Option<i64>,
+        /// Optional daily request cap (0 = unlimited, 1..1000000)
+        #[arg(long)]
+        daily_limit: Option<i64>,
+        /// Optional updated provider adapter (apish, extracto, hasdata, apify, scraperapi, custom)
+        #[arg(long)]
+        provider: Option<String>,
+        /// Optional custom HTTPS base URL (empty clears)
+        #[arg(long)]
+        base_url: Option<String>,
         /// Optional updated display label
         #[arg(long)]
         label: Option<String>,
@@ -723,6 +735,8 @@ pub enum GatewayKeysCmd {
     },
     /// Set any custom monthly credit/call limit (1..10000000) for a key slot
     Limit { key_id: String, limit: i64 },
+    /// Set optional daily request cap (0 = unlimited, 1..1000000) for a key slot
+    DailyLimit { key_id: String, limit: i64 },
     /// Update routing priority (0..100, 0 = auto) for a specific key slot
     Priority { key_id: String, priority: i32 },
     /// Remove all API keys from the pool

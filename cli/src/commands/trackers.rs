@@ -3,10 +3,11 @@ use serde_json::json;
 use crate::api::ApiError;
 use crate::cli::TrackersCmd;
 use crate::commands::{with_auth, AppCtx};
-use crate::i18n::{tr, Key};
+use crate::i18n::{loc, tr, Key};
 use crate::output::table::{render_responsive, Column};
 
 pub async fn run(ctx: &AppCtx, action: TrackersCmd) -> Result<(), ApiError> {
+    let l = ctx.lang;
     match action {
         TrackersCmd::Ls => {
             let list = with_auth(ctx, || ctx.api.list_comment_trackers()).await?;
@@ -17,17 +18,17 @@ pub async fn run(ctx: &AppCtx, action: TrackersCmd) -> Result<(), ApiError> {
                 ctx.out.print_json(&json!({ "trackers": list }));
                 return Ok(());
             }
-            ctx.out.section("Comment Trackers");
+            ctx.out.section(tr(l, Key::NavTrackers));
             if list.is_empty() {
-                ctx.out.warn(tr(ctx.lang, Key::EmptyTrackers));
+                ctx.out.warn(tr(l, Key::EmptyTrackers));
                 return Ok(());
             }
             let cols = vec![
                 Column::new("ID", 4, 1).right(),
-                Column::new("Commenter", 18, 1),
-                Column::new("Scope", 14, 1),
-                Column::new("State", 8, 1),
-                Column::new("Note", 24, 2),
+                Column::new(loc(l, "Şərhçi", "Commenter", "Комментатор", "Yorumcu"), 18, 1),
+                Column::new(loc(l, "Əhatə", "Scope", "Область", "Kapsam"), 14, 1),
+                Column::new(loc(l, "Vəziyyət", "State", "Статус", "Durum"), 8, 1),
+                Column::new(loc(l, "Qeyd", "Note", "Заметка", "Not"), 24, 2),
             ];
             let rows = list
                 .iter()
@@ -38,13 +39,13 @@ pub async fn run(ctx: &AppCtx, action: TrackersCmd) -> Result<(), ApiError> {
                             .find(|t| t.id == tid)
                             .map(|t| format!("@{}", t.username))
                             .unwrap_or_else(|| tid.to_string()),
-                        _ => "All Profiles".to_string(),
+                        _ => loc(l, "Bütün Profillər", "All Profiles", "Все профили", "Tüm Profiller").to_string(),
                     };
                     vec![
                         tr_item.id.to_string(),
                         format!("@{}", tr_item.tracked_username),
                         scope,
-                        if tr_item.enabled { "Active" } else { "Paused" }.to_string(),
+                        if tr_item.enabled { tr(l, Key::Active) } else { tr(l, Key::Paused) }.to_string(),
                         tr_item.note.clone(),
                     ]
                 })
@@ -71,7 +72,8 @@ pub async fn run(ctx: &AppCtx, action: TrackersCmd) -> Result<(), ApiError> {
                 ctx.out.print_json(&resp);
             } else {
                 ctx.out.ok(&format!(
-                    "Now tracking comments from @{}",
+                    "{} @{}",
+                    loc(l, "Şərhlər izlənir:", "Now tracking comments from", "Отслеживаются комментарии", "Yorumlar takip ediliyor:"),
                     username.trim_start_matches('@')
                 ));
             }
@@ -84,9 +86,10 @@ pub async fn run(ctx: &AppCtx, action: TrackersCmd) -> Result<(), ApiError> {
                 ctx.out.print_json(&resp);
             } else {
                 ctx.out.ok(&format!(
-                    "Tracker #{} {}",
+                    "{} #{} — {}",
+                    loc(l, "İzləyici", "Tracker", "Трекер", "Takipçi"),
                     id,
-                    if state.as_bool() { "enabled" } else { "paused" }
+                    if state.as_bool() { tr(l, Key::Enabled) } else { tr(l, Key::Paused) }
                 ));
             }
             Ok(())
@@ -96,7 +99,11 @@ pub async fn run(ctx: &AppCtx, action: TrackersCmd) -> Result<(), ApiError> {
             if ctx.out.json {
                 ctx.out.print_json(&resp);
             } else {
-                ctx.out.ok(&format!("Removed tracker #{}", id));
+                ctx.out.ok(&format!(
+                    "{} #{}",
+                    loc(l, "İzləyici silindi:", "Removed tracker", "Трекер удалён:", "Takipçi silindi:"),
+                    id
+                ));
             }
             Ok(())
         }

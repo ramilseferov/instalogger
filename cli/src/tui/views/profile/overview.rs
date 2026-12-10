@@ -6,7 +6,7 @@ use ratatui::widgets::{Axis, Block, Borders, Chart, Dataset, GraphType, Padding,
 use ratatui::Frame;
 
 use crate::api::dto::Target;
-use crate::i18n::{tr, Key};
+use crate::i18n::{loc, t_activity_range, tr, Key};
 use crate::output::table::truncate_display;
 use crate::output::{format_count, format_relative_time};
 use crate::tui::app::App;
@@ -83,10 +83,16 @@ fn render_growth_chart(f: &mut Frame, area: Rect, app: &App) {
     let l = app.lang;
     let p = &app.palette;
     let ranges = ["24h", "7d", "30d", "all"];
-    let range_lbl = ranges[app.detail_range_idx.min(3)];
+    let range_lbl = t_activity_range(l, ranges[app.detail_range_idx.min(3)]);
 
     if app.detail_history.len() < 2 {
-        let title = format!(" {} · [{}] · [[]/[]] Range [m] Series ", tr(l, Key::LblGrowthChart), range_lbl);
+        let title = format!(
+            " {} · [{}] · [[]/[]] {} [m] {} ",
+            tr(l, Key::LblGrowthChart),
+            range_lbl,
+            loc(l, "Aralıq", "Range", "Период", "Aralık"),
+            loc(l, "Seriya", "Series", "Серия", "Seri"),
+        );
         f.render_widget(
             Paragraph::new(format!("\n  {}", tr(l, Key::LblNoGrowthData)))
                 .style(p.style_muted())

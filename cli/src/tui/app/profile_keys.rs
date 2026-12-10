@@ -3,7 +3,7 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
 use crate::api::dto::Target;
-use crate::i18n::{tr, Key};
+use crate::i18n::{loc, tr, Key};
 use crate::tui::media_viewer;
 
 use super::{
@@ -80,19 +80,43 @@ impl App {
             }
             KeyCode::Char('m') => self.detail_chart_mode = (self.detail_chart_mode + 1) % 3,
             KeyCode::Char('c') => {
-                let (api, tx) = (self.api.clone(), self.bg_tx.clone());
+                let (api, tx, l) = (self.api.clone(), self.bg_tx.clone(), self.lang);
                 tokio::spawn(async move {
                     if api.check_target_now(&target.id).await.is_ok() {
-                        let _ = tx.send(BgResult::Toast(ToastKind::Ok, format!("Checked @{}", target.username))).await;
+                        let _ = tx
+                            .send(BgResult::Toast(
+                                ToastKind::Ok,
+                                format!(
+                                    "{} @{}",
+                                    loc(l, "Yoxlanıldı:", "Checked", "Проверено:", "Kontrol edildi:"),
+                                    target.username
+                                ),
+                            ))
+                            .await;
                         let _ = tx.send(BgResult::NeedRefresh(Workspace::Profiles)).await;
                     }
                 });
             }
             KeyCode::Char('s') => {
-                let (api, tx) = (self.api.clone(), self.bg_tx.clone());
+                let (api, tx, l) = (self.api.clone(), self.bg_tx.clone(), self.lang);
                 tokio::spawn(async move {
                     if api.sync_target_media(&target.id).await.is_ok() {
-                        let _ = tx.send(BgResult::Toast(ToastKind::Ok, format!("Media sync started for @{}", target.username))).await;
+                        let _ = tx
+                            .send(BgResult::Toast(
+                                ToastKind::Ok,
+                                format!(
+                                    "{} @{}",
+                                    loc(
+                                        l,
+                                        "Media sinxronizasiyası başladı:",
+                                        "Media sync started for",
+                                        "Синхронизация медиа запущена для",
+                                        "Medya eşitleme başladı:",
+                                    ),
+                                    target.username
+                                ),
+                            ))
+                            .await;
                     }
                 });
             }
@@ -111,9 +135,17 @@ impl App {
                 self.detail_media_sel = 0;
             }
             KeyCode::Char('/') => {
+                let l = self.lang;
                 self.modal = Some(Modal::Input {
-                    title: "Search Media".into(),
-                    hint: "Filter by shortcode, ID, or caption (empty to clear)".into(),
+                    title: loc(l, "Media Axtarışı", "Search Media", "Поиск медиа", "Medya Ara").into(),
+                    hint: loc(
+                        l,
+                        "Qısa kod, ID və ya açıqlama üzrə filtrlə (boş = təmizlə)",
+                        "Filter by shortcode, ID, or caption (empty to clear)",
+                        "Фильтр по shortcode, ID или описанию (пусто — сброс)",
+                        "Kısa kod, ID veya açıklamaya göre filtrele (boş = temizle)",
+                    )
+                    .into(),
                     value: self.detail_media_search.clone(),
                     masked: false,
                     action: InputAction::SearchMedia,
@@ -126,9 +158,20 @@ impl App {
             }
             KeyCode::Char('d') => {
                 if let Some(m) = self.filtered_detail_media().get(self.detail_media_sel).copied().cloned() {
+                    let l = self.lang;
                     self.modal = Some(Modal::Confirm {
-                        title: tr(self.lang, Key::ConfirmDeleteTitle).into(),
-                        message: format!("Delete archived media {}?", m.id),
+                        title: tr(l, Key::ConfirmDeleteTitle).into(),
+                        message: format!(
+                            "{} {}?",
+                            loc(
+                                l,
+                                "Arxivlənmiş media silinsin:",
+                                "Delete archived media",
+                                "Удалить архивированное медиа",
+                                "Arşivlenen medya silinsin mi:",
+                            ),
+                            m.id
+                        ),
                         action: ConfirmAction::DeleteMedia {
                             target_id: target.id,
                             media_id: m.id,
@@ -151,12 +194,41 @@ impl App {
                 }
             }
             KeyCode::Char('c') => {
-                self.toast(ToastKind::Info, format!("Checking @{} & archiving profile photo...", target.username));
+                let l = self.lang;
+                self.toast(
+                    ToastKind::Info,
+                    format!(
+                        "@{} — {}",
+                        target.username,
+                        loc(
+                            l,
+                            "yoxlanılır və profil şəkli arxivlənir...",
+                            "checking & archiving profile photo...",
+                            "проверка и архивация фото профиля...",
+                            "kontrol ediliyor ve profil fotoğrafı arşivleniyor...",
+                        )
+                    ),
+                );
                 let (api, tx) = (self.api.clone(), self.bg_tx.clone());
                 tokio::spawn(async move {
                     match api.check_target_now(&target.id).await {
                         Ok(_) => {
-                            let _ = tx.send(BgResult::Toast(ToastKind::Ok, format!("Checked @{} — avatars refreshed", target.username))).await;
+                            let _ = tx
+                                .send(BgResult::Toast(
+                                    ToastKind::Ok,
+                                    format!(
+                                        "@{} — {}",
+                                        target.username,
+                                        loc(
+                                            l,
+                                            "yoxlanıldı, avatarlar yeniləndi",
+                                            "checked — avatars refreshed",
+                                            "проверено — аватары обновлены",
+                                            "kontrol edildi — avatarlar yenilendi",
+                                        )
+                                    ),
+                                ))
+                                .await;
                             let _ = tx.send(BgResult::NeedRefresh(Workspace::Profiles)).await;
                         }
                         Err(e) => {
@@ -168,9 +240,14 @@ impl App {
             KeyCode::Char('d') => {
                 if let Some(av) = self.detail_avatars.get(self.detail_avatars_sel).cloned() {
                     let fname = av.rsplit('/').next().unwrap_or(&av).to_string();
+                    let l = self.lang;
                     self.modal = Some(Modal::Confirm {
-                        title: tr(self.lang, Key::ConfirmDeleteTitle).into(),
-                        message: format!("Delete avatar {}?", fname),
+                        title: tr(l, Key::ConfirmDeleteTitle).into(),
+                        message: format!(
+                            "{} {}?",
+                            loc(l, "Avatar silinsin:", "Delete avatar", "Удалить аватар", "Avatar silinsin mi:"),
+                            fname
+                        ),
                         action: ConfirmAction::DeleteAvatar {
                             target_id: target.id,
                             filename: fname,
@@ -197,21 +274,55 @@ impl App {
                 self.detail_rels_sel = 0;
             }
             KeyCode::Char('/') => {
+                let l = self.lang;
                 self.modal = Some(Modal::Input {
-                    title: "Search Audience".into(),
-                    hint: "Filter username, full name, or audit event (empty to clear)".into(),
+                    title: loc(l, "Auditoriya Axtarışı", "Search Audience", "Поиск аудитории", "Kitle Ara").into(),
+                    hint: loc(
+                        l,
+                        "İstifadəçi adı, ad və ya audit hadisəsi üzrə filtrlə (boş = təmizlə)",
+                        "Filter username, full name, or audit event (empty to clear)",
+                        "Фильтр по логину, имени или событию аудита (пусто — сброс)",
+                        "Kullanıcı adı, ad veya denetim olayına göre filtrele (boş = temizle)",
+                    )
+                    .into(),
                     value: self.detail_rels_search.clone(),
                     masked: false,
                     action: InputAction::SearchFollowers,
                 });
             }
             KeyCode::Char('s') => {
-                self.toast(ToastKind::Info, format!("Syncing followers for @{}...", target.username));
+                let l = self.lang;
+                self.toast(
+                    ToastKind::Info,
+                    format!(
+                        "{} @{}...",
+                        loc(
+                            l,
+                            "İzləyicilər sinxronizasiya edilir:",
+                            "Syncing followers for",
+                            "Синхронизация подписчиков",
+                            "Takipçiler eşitleniyor:",
+                        ),
+                        target.username
+                    ),
+                );
                 let (api, tx) = (self.api.clone(), self.bg_tx.clone());
                 tokio::spawn(async move {
                     match api.sync_relationships(&target.id).await {
                         Ok(_) => {
-                            let _ = tx.send(BgResult::Toast(ToastKind::Ok, "Followers synced".into())).await;
+                            let _ = tx
+                                .send(BgResult::Toast(
+                                    ToastKind::Ok,
+                                    loc(
+                                        l,
+                                        "İzləyicilər sinxronizasiya edildi",
+                                        "Followers synced",
+                                        "Подписчики синхронизированы",
+                                        "Takipçiler eşitlendi",
+                                    )
+                                    .into(),
+                                ))
+                                .await;
                             let _ = tx.send(BgResult::NeedRefresh(Workspace::Profiles)).await;
                         }
                         Err(e) => {
@@ -235,22 +346,37 @@ impl App {
                 self.detail_comments_sel = 0;
             }
             KeyCode::Char('/') => {
+                let l = self.lang;
                 self.modal = Some(Modal::Input {
-                    title: "Search Comments".into(),
-                    hint: "Filter by author, text, or post shortcode (empty to clear)".into(),
+                    title: loc(l, "Şərh Axtarışı", "Search Comments", "Поиск комментариев", "Yorum Ara").into(),
+                    hint: loc(
+                        l,
+                        "Müəllif, mətn və ya post qısa kodu üzrə filtrlə (boş = təmizlə)",
+                        "Filter by author, text, or post shortcode (empty to clear)",
+                        "Фильтр по автору, тексту или коду поста (пусто — сброс)",
+                        "Yazar, metin veya gönderi kısa koduna göre filtrele (boş = temizle)",
+                    )
+                    .into(),
                     value: self.detail_comments_search.clone(),
                     masked: false,
                     action: InputAction::SearchComments,
                 });
             }
             KeyCode::Char('p') => {
+                let l = self.lang;
+                let comments_word = loc(l, "şərh", "comments", "комм.", "yorum");
                 let mut counts = HashMap::<String, usize>::new();
                 for c in &self.detail_comments {
                     *counts.entry(c.post_id.clone()).or_insert(0) += 1;
                 }
                 let mut items: Vec<(Option<String>, String)> = vec![(
                     None,
-                    format!("All Archived Posts ({} comments)", self.detail_comments.len()),
+                    format!(
+                        "{} ({} {})",
+                        loc(l, "Bütün Arxivlənmiş Postlar", "All Archived Posts", "Все архивные посты", "Tüm Arşivlenen Gönderiler"),
+                        self.detail_comments.len(),
+                        comments_word
+                    ),
                 )];
                 let mut seen = HashSet::new();
                 for m in &self.detail_media {
@@ -267,12 +393,12 @@ impl App {
                             .chars()
                             .take(34)
                             .collect();
-                        items.push((Some(m.id.clone()), format!("/p/{}  ({} comments)  {}", m.id, n, cap)));
+                        items.push((Some(m.id.clone()), format!("/p/{}  ({} {})  {}", m.id, n, comments_word, cap)));
                     }
                 }
                 for (pid, n) in counts {
                     if seen.insert(pid.clone()) {
-                        items.push((Some(pid.clone()), format!("/p/{}  ({} comments)", pid, n)));
+                        items.push((Some(pid.clone()), format!("/p/{}  ({} {})", pid, n, comments_word)));
                     }
                 }
                 let selected = self
@@ -287,6 +413,7 @@ impl App {
                 });
             }
             KeyCode::Char('s') => {
+                let l = self.lang;
                 let default_sc = self
                     .detail_comments_post_filter
                     .clone()
@@ -297,19 +424,49 @@ impl App {
                     })
                     .unwrap_or_else(|| self.detail_comments_shortcode.clone());
                 self.modal = Some(Modal::Input {
-                    title: "Load / Sync Post Comments".into(),
-                    hint: "Enter post shortcode (e.g. C9xK2pL)".into(),
+                    title: loc(
+                        l,
+                        "Post Şərhlərini Yüklə / Sinxronizasiya Et",
+                        "Load / Sync Post Comments",
+                        "Загрузить / синхронизировать комментарии",
+                        "Gönderi Yorumlarını Yükle / Eşitle",
+                    )
+                    .into(),
+                    hint: loc(
+                        l,
+                        "Post qısa kodunu daxil edin (məs. C9xK2pL)",
+                        "Enter post shortcode (e.g. C9xK2pL)",
+                        "Введите shortcode поста (напр. C9xK2pL)",
+                        "Gönderi kısa kodunu girin (örn. C9xK2pL)",
+                    )
+                    .into(),
                     value: default_sc,
                     masked: false,
                     action: InputAction::SyncCommentShortcode(target.id),
                 });
             }
             KeyCode::Char('A') => {
-                let (api, tx) = (self.api.clone(), self.bg_tx.clone());
+                let (api, tx, l) = (self.api.clone(), self.bg_tx.clone(), self.lang);
                 tokio::spawn(async move {
                     match api.archive_all_comments(&target.id, None, None).await {
                         Ok(job) => {
-                            let _ = tx.send(BgResult::Toast(ToastKind::Ok, format!("Batch comment archive started ({} posts)", job.total_posts))).await;
+                            let _ = tx
+                                .send(BgResult::Toast(
+                                    ToastKind::Ok,
+                                    format!(
+                                        "{} ({} {})",
+                                        loc(
+                                            l,
+                                            "Toplu şərh arxivi başladı",
+                                            "Batch comment archive started",
+                                            "Пакетный архив комментариев запущен",
+                                            "Toplu yorum arşivi başladı",
+                                        ),
+                                        job.total_posts,
+                                        loc(l, "post", "posts", "пост.", "gönderi")
+                                    ),
+                                ))
+                                .await;
                             let _ = tx.send(BgResult::NeedRefresh(Workspace::Profiles)).await;
                         }
                         Err(e) => {
@@ -319,10 +476,22 @@ impl App {
                 });
             }
             KeyCode::Char('X') => {
-                let (api, tx) = (self.api.clone(), self.bg_tx.clone());
+                let (api, tx, l) = (self.api.clone(), self.bg_tx.clone(), self.lang);
                 tokio::spawn(async move {
                     let _ = api.cancel_comment_archive(&target.id).await;
-                    let _ = tx.send(BgResult::Toast(ToastKind::Warn, "Batch comment archive cancelled".into())).await;
+                    let _ = tx
+                        .send(BgResult::Toast(
+                            ToastKind::Warn,
+                            loc(
+                                l,
+                                "Toplu şərh arxivi ləğv edildi",
+                                "Batch comment archive cancelled",
+                                "Пакетный архив комментариев отменён",
+                                "Toplu yorum arşivi iptal edildi",
+                            )
+                            .into(),
+                        ))
+                        .await;
                     let _ = tx.send(BgResult::NeedRefresh(Workspace::Profiles)).await;
                 });
             }
@@ -332,7 +501,7 @@ impl App {
                     .get(self.detail_comments_sel)
                     .map(|c| c.author_username.clone())
                 {
-                    let (api, tx) = (self.api.clone(), self.bg_tx.clone());
+                    let (api, tx, l) = (self.api.clone(), self.bg_tx.clone(), self.lang);
                     tokio::spawn(async move {
                         match api
                             .add_comment_tracker(
@@ -343,7 +512,22 @@ impl App {
                             .await
                         {
                             Ok(_) => {
-                                let _ = tx.send(BgResult::Toast(ToastKind::Ok, format!("Tracking commenter @{}", username))).await;
+                                let _ = tx
+                                    .send(BgResult::Toast(
+                                        ToastKind::Ok,
+                                        format!(
+                                            "{} @{}",
+                                            loc(
+                                                l,
+                                                "Şərhçi izlənir:",
+                                                "Tracking commenter",
+                                                "Отслеживание комментатора",
+                                                "Yorumcu takip ediliyor:",
+                                            ),
+                                            username
+                                        ),
+                                    ))
+                                    .await;
                                 let _ = tx.send(BgResult::NeedRefresh(Workspace::Trackers)).await;
                             }
                             Err(e) => {
@@ -354,13 +538,21 @@ impl App {
                 }
             }
             KeyCode::Char('e') => {
+                let l = self.lang;
                 let sc = self.detail_comments_post_filter.clone();
                 let default_file = match sc.as_deref() {
                     Some(code) => format!("comments_{}_{}.json", target.username, code),
                     None => format!("comments_{}_all.json", target.username),
                 };
                 self.prompt_or_run_export(
-                    "Export Comments (.json, .csv, .txt, .md)".into(),
+                    loc(
+                        l,
+                        "Şərhləri İxrac Et (.json, .csv, .txt, .md)",
+                        "Export Comments (.json, .csv, .txt, .md)",
+                        "Экспорт комментариев (.json, .csv, .txt, .md)",
+                        "Yorumları Dışa Aktar (.json, .csv, .txt, .md)",
+                    )
+                    .into(),
                     &default_file,
                     InputAction::ExportCommentsPath {
                         target_id: target.id,
@@ -370,23 +562,38 @@ impl App {
             }
             KeyCode::Enter => {
                 if let Some(c) = self.filtered_detail_comments().get(self.detail_comments_sel).copied().cloned() {
+                    let l = self.lang;
                     let mut lines = vec![
-                        format!("Author:    @{} ({})", c.author_username, c.author_full_name),
-                        format!("Post:      /p/{}", c.post_id),
-                        format!("CommentID: {}", c.id),
-                        format!("Status:    {}", if c.is_deleted { "DELETED" } else { "Live" }),
-                        format!("Likes:     {}   Replies: {}", c.like_count, c.reply_count),
-                        format!("Created:   {}", c.created_at),
+                        format!("{}: @{} ({})", loc(l, "Müəllif", "Author", "Автор", "Yazar"), c.author_username, c.author_full_name),
+                        format!("{}: /p/{}", loc(l, "Post", "Post", "Пост", "Gönderi"), c.post_id),
+                        format!("ID: {}", c.id),
+                        format!(
+                            "{}: {}",
+                            tr(l, Key::Status),
+                            if c.is_deleted {
+                                loc(l, "SİLİNMİŞ", "DELETED", "УДАЛЁН", "SİLİNDİ")
+                            } else {
+                                loc(l, "Aktiv", "Live", "Активен", "Aktif")
+                            }
+                        ),
+                        format!(
+                            "{}: {}   {}: {}",
+                            loc(l, "Bəyənmə", "Likes", "Лайки", "Beğeni"),
+                            c.like_count,
+                            tr(l, Key::LblReplies),
+                            c.reply_count
+                        ),
+                        format!("{}: {}", loc(l, "Tarix", "Created", "Создан", "Oluşturuldu"), c.created_at),
                     ];
                     if let Some(ref parent) = c.parent_comment_id {
-                        lines.push(format!("Reply To:  {}", parent));
+                        lines.push(format!("{}: {}", loc(l, "Cavab verilən", "Reply To", "Ответ на", "Yanıtlanan"), parent));
                     }
                     if let Some(ref del) = c.deleted_at {
-                        lines.push(format!("DeletedAt: {}", del));
+                        lines.push(format!("{}: {}", loc(l, "Silinmə tarixi", "DeletedAt", "Удалён", "Silinme tarihi"), del));
                     }
                     if let Some(ref mt) = c.media_type {
                         if !mt.is_empty() {
-                            lines.push(format!("Media:     {}", mt));
+                            lines.push(format!("{}: {}", loc(l, "Media", "Media", "Медиа", "Medya"), mt));
                         }
                     }
                     if let Some(ref mu) = c.media_url {
@@ -395,10 +602,10 @@ impl App {
                         }
                     }
                     lines.push(String::new());
-                    lines.push("Text:".to_string());
+                    lines.push(format!("{}:", loc(l, "Mətn", "Text", "Текст", "Metin")));
                     lines.push(c.text);
                     self.modal = Some(Modal::DetailViewer {
-                        title: format!("Comment · @{}", c.author_username),
+                        title: format!("{} · @{}", loc(l, "Şərh", "Comment", "Комментарий", "Yorum"), c.author_username),
                         lines,
                         scroll: 0,
                     });
@@ -414,12 +621,34 @@ impl App {
         }
         match code {
             KeyCode::Char('s') => {
-                self.toast(ToastKind::Info, "Syncing reposts...");
+                let l = self.lang;
+                self.toast(
+                    ToastKind::Info,
+                    loc(
+                        l,
+                        "Repostlar sinxronizasiya edilir...",
+                        "Syncing reposts...",
+                        "Синхронизация репостов...",
+                        "Repostlar eşitleniyor...",
+                    ),
+                );
                 let (api, tx) = (self.api.clone(), self.bg_tx.clone());
                 tokio::spawn(async move {
                     match api.sync_reposts(&target.id).await {
                         Ok(_) => {
-                            let _ = tx.send(BgResult::Toast(ToastKind::Ok, "Reposts synced".into())).await;
+                            let _ = tx
+                                .send(BgResult::Toast(
+                                    ToastKind::Ok,
+                                    loc(
+                                        l,
+                                        "Repostlar sinxronizasiya edildi",
+                                        "Reposts synced",
+                                        "Репосты синхронизированы",
+                                        "Repostlar eşitlendi",
+                                    )
+                                    .into(),
+                                ))
+                                .await;
                             let _ = tx.send(BgResult::NeedRefresh(Workspace::Profiles)).await;
                         }
                         Err(e) => {
@@ -430,7 +659,15 @@ impl App {
             }
             KeyCode::Char('o') | KeyCode::Enter => {
                 if let Some(rp) = self.detail_reposts.get(self.detail_reposts_sel).cloned() {
-                    self.toast(ToastKind::Info, format!("Opening repost {}...", rp.original_shortcode));
+                    let l = self.lang;
+                    self.toast(
+                        ToastKind::Info,
+                        format!(
+                            "{} {}...",
+                            loc(l, "Repost açılır:", "Opening repost", "Открытие репоста", "Repost açılıyor:"),
+                            rp.original_shortcode
+                        ),
+                    );
                     let (api, tx) = (self.api.clone(), self.bg_tx.clone());
                     tokio::spawn(async move {
                         match api.open_repost(&target.id, &rp.id).await {
@@ -485,19 +722,20 @@ impl App {
         }
         if code == KeyCode::Enter {
             if let Some(log) = self.detail_logs.get(self.detail_logs_sel) {
+                let l = self.lang;
                 let lines = vec![
-                    format!("Profile:   @{}", target.username),
-                    format!("Event:     {}", log.event_type),
-                    format!("Timestamp: {}", log.timestamp),
+                    format!("{}: @{}", loc(l, "Profil", "Profile", "Профиль", "Profil"), target.username),
+                    format!("{}: {}", loc(l, "Hadisə", "Event", "Событие", "Olay"), log.event_type),
+                    format!("{}: {}", loc(l, "Vaxt", "Timestamp", "Время", "Zaman"), log.timestamp),
                     String::new(),
-                    "Before:".to_string(),
+                    format!("{}:", loc(l, "Əvvəl", "Before", "До", "Önce")),
                     if log.old_value.is_empty() { "—".into() } else { log.old_value.clone() },
                     String::new(),
-                    "After:".to_string(),
+                    format!("{}:", loc(l, "Sonra", "After", "После", "Sonra")),
                     if log.new_value.is_empty() { "—".into() } else { log.new_value.clone() },
                 ];
                 self.modal = Some(Modal::DetailViewer {
-                    title: format!("Timeline · {}", log.event_type),
+                    title: format!("{} · {}", tr(l, Key::TabTimeline), log.event_type),
                     lines,
                     scroll: 0,
                 });
@@ -548,9 +786,17 @@ impl App {
                         });
                     }
                     2 => {
+                        let l = self.lang;
                         self.modal = Some(Modal::Input {
-                            title: format!("Check Interval · @{}", target.username),
-                            hint: "Seconds between checks (30 - 86400)".into(),
+                            title: format!("{} · @{}", tr(l, Key::LblInterval), target.username),
+                            hint: loc(
+                                l,
+                                "Yoxlamalar arası saniyə (30 - 86400)",
+                                "Seconds between checks (30 - 86400)",
+                                "Секунд между проверками (30 - 86400)",
+                                "Kontroller arası saniye (30 - 86400)",
+                            )
+                            .into(),
                             value: target.check_interval_seconds.to_string(),
                             masked: false,
                             action: InputAction::SetTargetInterval(target.id),
@@ -607,10 +853,22 @@ impl App {
                 }
             }
             KeyCode::Char('f') => {
-                let (api, tx) = (self.api.clone(), self.bg_tx.clone());
+                let (api, tx, l) = (self.api.clone(), self.bg_tx.clone(), self.lang);
                 tokio::spawn(async move {
                     let _ = api.flush_target_pool(&target.id).await;
-                    let _ = tx.send(BgResult::Toast(ToastKind::Ok, "Follower pool flushed".into())).await;
+                    let _ = tx
+                        .send(BgResult::Toast(
+                            ToastKind::Ok,
+                            loc(
+                                l,
+                                "İzləyici hovuzu boşaldıldı",
+                                "Follower pool flushed",
+                                "Пул подписчиков сброшен",
+                                "Takipçi havuzu boşaltıldı",
+                            )
+                            .into(),
+                        ))
+                        .await;
                     let _ = tx.send(BgResult::NeedRefresh(Workspace::Profiles)).await;
                 });
             }

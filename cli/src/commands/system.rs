@@ -9,16 +9,17 @@ use crate::api::ApiError;
 use crate::cli::Cli;
 use crate::commands::{with_auth, AppCtx};
 use crate::daemon;
-use crate::i18n::{tr, Key};
+use crate::i18n::{loc, tr, Key};
 use crate::output::format_speed;
 use crate::output::progress::spinner;
 use crate::theme::render_cli_banner;
 
 pub async fn run_start(ctx: &AppCtx, foreground: bool) -> Result<(), ApiError> {
+    let l = ctx.lang;
     let sp = if foreground {
         indicatif::ProgressBar::hidden()
     } else {
-        spinner(&ctx.out, "Starting InstaLogger service...")
+        spinner(&ctx.out, loc(l, "InstaLogger servisi başladılır...", "Starting InstaLogger service...", "Запуск службы InstaLogger...", "InstaLogger servisi başlatılıyor..."))
     };
     let res = daemon::start_daemon(&ctx.cfg, &ctx.api, foreground).await;
     sp.finish_and_clear();
@@ -28,7 +29,8 @@ pub async fn run_start(ctx: &AppCtx, foreground: bool) -> Result<(), ApiError> {
             .print_json(&json!({ "status": "ok", "pid": pid, "host": ctx.api.base_url() }));
     } else {
         ctx.out.ok(&format!(
-            "InstaLogger service running (PID {}) at {}",
+            "{} (PID {}) · {}",
+            loc(l, "InstaLogger servisi işləyir", "InstaLogger service running", "Служба InstaLogger работает", "InstaLogger servisi çalışıyor"),
             pid,
             ctx.api.base_url()
         ));
@@ -37,15 +39,16 @@ pub async fn run_start(ctx: &AppCtx, foreground: bool) -> Result<(), ApiError> {
 }
 
 pub async fn run_stop(ctx: &AppCtx) -> Result<(), ApiError> {
+    let l = ctx.lang;
     let stopped = daemon::stop_daemon(&ctx.cfg)
         .await
         .map_err(|e| ApiError::Server(e.to_string()))?;
     if ctx.out.json {
         ctx.out.print_json(&json!({ "status": "ok", "stopped": stopped }));
     } else if stopped {
-        ctx.out.ok("InstaLogger service stopped.");
+        ctx.out.ok(loc(l, "InstaLogger servisi dayandırıldı.", "InstaLogger service stopped.", "Служба InstaLogger остановлена.", "InstaLogger servisi durduruldu."));
     } else {
-        ctx.out.warn("InstaLogger service is not running.");
+        ctx.out.warn(loc(l, "InstaLogger servisi işləmir.", "InstaLogger service is not running.", "Служба InstaLogger не запущена.", "InstaLogger servisi çalışmıyor."));
     }
     Ok(())
 }
@@ -112,16 +115,20 @@ pub async fn run_status(ctx: &AppCtx) -> Result<(), ApiError> {
         ),
         None => tr(ctx.lang, Key::DaemonNotRunning).to_string(),
     };
+    let l = ctx.lang;
     let queue_line = match (&targets, &dl) {
         (Some(t), Some(d)) => format!(
-            "{} profiles · {} active · {} queued · {}",
+            "{} {} · {} {} · {} {} · {}",
             t.len(),
+            loc(l, "profil", "profiles", "проф.", "profil"),
             d.summary.active,
+            tr(l, Key::Active).to_ascii_lowercase(),
             d.summary.queued,
+            tr(l, Key::Queued).to_ascii_lowercase(),
             format_speed(d.summary.total_speed_bps)
         ),
         _ if auth.as_ref().is_some_and(|a| a.locked) => {
-            tr(ctx.lang, Key::AuthRequiredHint).to_string()
+            tr(l, Key::AuthRequiredHint).to_string()
         }
         _ => String::new(),
     };
@@ -133,19 +140,20 @@ pub async fn run_status(ctx: &AppCtx) -> Result<(), ApiError> {
                 .as_deref()
                 .unwrap_or(env!("CARGO_PKG_VERSION"))
         ),
-        tr(ctx.lang, Key::AppTagline).to_string(),
+        tr(l, Key::AppTagline).to_string(),
         state_word,
         vault_lock,
         queue_line,
     ];
     print!("{}", render_cli_banner(&ctx.out.caps, ctx.out.width, &meta));
     if let Some(pid) = rt.pid {
-        ctx.out.kv("Process ID", &pid.to_string());
+        ctx.out.kv(loc(l, "Proses ID", "Process ID", "ID процесса", "İşlem ID"), &pid.to_string());
     }
     Ok(())
 }
 
 pub async fn run_doctor(ctx: &AppCtx) -> Result<(), ApiError> {
+    let l = ctx.lang;
     let checks = daemon::run_doctor(&ctx.cfg, &ctx.api).await;
     if ctx.out.json {
         ctx.out.print_json(&json!({ "checks": checks }));
@@ -153,10 +161,10 @@ pub async fn run_doctor(ctx: &AppCtx) -> Result<(), ApiError> {
     }
     let meta = vec![
         format!("INSTALOGGER  v{}", env!("CARGO_PKG_VERSION")),
-        "System Diagnostics".to_string(),
+        loc(l, "Sistem Diaqnostikası", "System Diagnostics", "Диагностика системы", "Sistem Tanılama").to_string(),
     ];
     print!("{}", render_cli_banner(&ctx.out.caps, ctx.out.width, &meta));
-    ctx.out.section("Environment Checks");
+    ctx.out.section(loc(l, "Mühit Yoxlamaları", "Environment Checks", "Проверки окружения", "Ortam Kontrolleri"));
     for c in checks {
         if c.ok {
             ctx.out.ok(&format!("{:<20} {}", c.name, c.detail));
@@ -168,8 +176,9 @@ pub async fn run_doctor(ctx: &AppCtx) -> Result<(), ApiError> {
 }
 
 pub async fn run_update(ctx: &AppCtx, check_only: bool) -> Result<(), ApiError> {
+    let l = ctx.lang;
     if check_only {
-        let sp = spinner(&ctx.out, "Checking latest release...");
+        let sp = spinner(&ctx.out, loc(l, "Ən son buraxılış yoxlanır...", "Checking latest release...", "Проверка обновлений...", "En son sürüm kontrol ediliyor..."));
         let info = with_auth(ctx, || ctx.api.check_updates(true)).await;
         sp.finish_and_clear();
         let info = info?;
@@ -177,28 +186,30 @@ pub async fn run_update(ctx: &AppCtx, check_only: bool) -> Result<(), ApiError> 
             ctx.out.print_json(&info);
             return Ok(());
         }
-        ctx.out.section("Update Check");
+        ctx.out.section(loc(l, "Yeniləmə Yoxlaması", "Update Check", "Проверка обновлений", "Güncelleme Kontrolü"));
         ctx.out.kv(
-            "Current",
+            loc(l, "Cari", "Current", "Текущая", "Mevcut"),
             &format!("v{} (b{})", info.current_version, info.current_version_code),
         );
         ctx.out.kv(
-            "Latest",
+            loc(l, "Ən Son", "Latest", "Последняя", "En Son"),
             &format!("{} (b{})", info.latest_tag, info.latest_version_code),
         );
         ctx.out.kv(
-            "Status",
+            tr(l, Key::Status),
             if info.update_available {
-                "Update available"
+                loc(l, "Yeniləmə mövcuddur", "Update available", "Доступно обновление", "Güncelleme mevcut")
             } else {
-                "Up to date"
+                loc(l, "Ən son versiyadır", "Up to date", "Актуальная версия", "Güncel")
             },
         );
         return Ok(());
     }
 
     let project_dir = ctx.cfg.resolve_project_dir().ok_or_else(|| {
-        ApiError::BadRequest("Project directory not found. Run from repo root.".into())
+        ApiError::BadRequest(
+            loc(l, "Layihə qovluğu tapılmadı. Repo kökündən icra edin.", "Project directory not found. Run from repo root.", "Каталог проекта не найден. Запустите из корня репозитория.", "Proje klasörü bulunamadı. Repo kökünden çalıştırın.").into(),
+        )
     })?;
     let pull = SysCommand::new("git")
         .args(["pull", "--ff-only"])
@@ -210,9 +221,13 @@ pub async fn run_update(ctx: &AppCtx, check_only: bool) -> Result<(), ApiError> 
     }
     let web_ready = daemon::has_npm();
     if !web_ready && !ctx.out.json {
-        ctx.out.warn(
+        ctx.out.warn(loc(
+            l,
+            "npm tapılmadı — Web Panel yığımı ötürülür. Node.js quraşdırın (`pkg install nodejs`) və `instalogger build --web` icra edin.",
             "npm not found — skipping Web Dashboard build. Install Node.js (`pkg install nodejs`) and run `instalogger build --web`.",
-        );
+            "npm не найден — сборка веб-панели пропущена. Установите Node.js (`pkg install nodejs`) и выполните `instalogger build --web`.",
+            "npm bulunamadı — Web Panel derlemesi atlanıyor. Node.js kurun (`pkg install nodejs`) ve `instalogger build --web` çalıştırın.",
+        ));
     }
     daemon::build_binaries(&ctx.cfg, true, true, web_ready)
         .map_err(|e| ApiError::Server(e.to_string()))?;
@@ -226,12 +241,17 @@ pub async fn run_build(
     cli: bool,
     web: bool,
 ) -> Result<(), ApiError> {
+    let l = ctx.lang;
     let (b, c, w) = if !backend && !cli && !web {
         let npm_ok = daemon::has_npm();
         if !npm_ok && !ctx.out.json {
-            ctx.out.warn(
+            ctx.out.warn(loc(
+                l,
+                "npm tapılmadı — Web Panel yığımı ötürülür. Node.js quraşdırın (`pkg install nodejs`) və `instalogger build --web` icra edin.",
                 "npm not found — skipping Web Dashboard build. Install Node.js (`pkg install nodejs`) and run `instalogger build --web`.",
-            );
+                "npm не найден — сборка веб-панели пропущена. Установите Node.js (`pkg install nodejs`) и выполните `instalogger build --web`.",
+                "npm bulunamadı — Web Panel derlemesi atlanıyor. Node.js kurun (`pkg install nodejs`) ve `instalogger build --web` çalıştırın.",
+            ));
         }
         (true, true, npm_ok)
     } else {
@@ -242,17 +262,28 @@ pub async fn run_build(
     if ctx.out.json {
         ctx.out.print_json(&json!({ "status": "ok", "backend": b, "cli": c, "web": w }));
     } else {
-        ctx.out.ok("Build completed and installed into ~/.instalogger/bin");
+        ctx.out.ok(loc(
+            l,
+            "Yığım tamamlandı və ~/.instalogger/bin qovluğuna quraşdırıldı",
+            "Build completed and installed into ~/.instalogger/bin",
+            "Сборка завершена и установлена в ~/.instalogger/bin",
+            "Derleme tamamlandı ve ~/.instalogger/bin dizinine kuruldu",
+        ));
     }
     Ok(())
 }
 
 pub fn run_install(ctx: &AppCtx) -> Result<(), ApiError> {
+    let l = ctx.lang;
     let link = daemon::install_path_symlink().map_err(|e| ApiError::Server(e.to_string()))?;
     if ctx.out.json {
         ctx.out.print_json(&json!({ "installed_at": link }));
     } else {
-        ctx.out.ok(&format!("Installed `instalogger` at {:?}", link));
+        ctx.out.ok(&format!(
+            "{} {:?}",
+            loc(l, "`instalogger` quraşdırıldı:", "Installed `instalogger` at", "`instalogger` установлен в", "`instalogger` kuruldu:"),
+            link
+        ));
     }
     Ok(())
 }
@@ -263,12 +294,17 @@ pub fn run_completions(shell: Shell) {
 }
 
 pub async fn run_events(ctx: &AppCtx, filter: Option<String>) -> Result<(), ApiError> {
+    let l = ctx.lang;
     // Ensure auth is valid before opening WebSocket
     let _ = with_auth(ctx, || ctx.api.list_downloads()).await?;
     let (tx, mut rx) = mpsc::channel(256);
     let handle = spawn_ws_listener(ctx.api.clone(), tx);
     if !ctx.out.json {
-        ctx.out.ok(&format!("Listening to live events on {}", ctx.api.base_url()));
+        ctx.out.ok(&format!(
+            "{} {}",
+            loc(l, "Canlı hadisələr dinlənilir:", "Listening to live events on", "Прослушивание событий на", "Canlı olaylar dinleniyor:"),
+            ctx.api.base_url()
+        ));
     }
     loop {
         tokio::select! {

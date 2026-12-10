@@ -216,6 +216,7 @@ pub enum InputAction {
     AddTracker,
     AddGatewayKey,
     EditGatewayUrl,
+    EditGatewayDailyLimit(String),
     SetSessionCookie,
     SetupPin { step_current: Option<String> },
     DisablePin,
@@ -807,7 +808,7 @@ impl App {
             .iter()
             .find(|t| t.id == n.target_id || t.username.eq_ignore_ascii_case(&n.username))
             .cloned();
-        let (api, tx) = (self.api.clone(), self.bg_tx.clone());
+        let (api, tx, lang) = (self.api.clone(), self.bg_tx.clone(), self.lang);
         tokio::spawn(async move {
             let _ = api.mark_notification_read(n.id).await;
             let resolved = match api.resolve_target(&lookup).await {
@@ -818,7 +819,17 @@ impl App {
                 let _ = tx
                     .send(BgResult::Toast(
                         ToastKind::Warn,
-                        format!("Profile @{} not found", n.username),
+                        format!(
+                            "@{} {}",
+                            n.username,
+                            crate::i18n::loc(
+                                lang,
+                                "profili tapılmadı",
+                                "profile not found",
+                                "профиль не найден",
+                                "profili bulunamadı"
+                            )
+                        ),
                     ))
                     .await;
                 let _ = tx.send(BgResult::NeedRefresh(Workspace::Alerts)).await;

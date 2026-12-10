@@ -5,8 +5,10 @@ use crate::api::ApiError;
 use crate::auth_store::write_secret_file;
 use crate::cli::BackupCmd;
 use crate::commands::{with_auth, AppCtx};
+use crate::i18n::loc;
 
 pub async fn run(ctx: &AppCtx, action: BackupCmd) -> Result<(), ApiError> {
+    let l = ctx.lang;
     match action {
         BackupCmd::Export {
             format,
@@ -49,9 +51,11 @@ pub async fn run(ctx: &AppCtx, action: BackupCmd) -> Result<(), ApiError> {
                 }));
             } else {
                 ctx.out.ok(&format!(
-                    "Backup exported to {:?} ({} bytes)",
+                    "{} {:?} ({} {})",
+                    loc(l, "Ehtiyat nüsxə ixrac edildi:", "Backup exported to", "Резервная копия сохранена в", "Yedek dışa aktarıldı:"),
                     dest,
-                    body.len()
+                    body.len(),
+                    loc(l, "bayt", "bytes", "байт", "bayt")
                 ));
             }
             Ok(())
@@ -92,12 +96,12 @@ pub async fn run(ctx: &AppCtx, action: BackupCmd) -> Result<(), ApiError> {
                 ctx.out.print_json(&report);
                 return Ok(());
             }
-            ctx.out.section("Backup Restored");
-            ctx.out.kv("Added Profiles", &report.added_targets.to_string());
-            ctx.out.kv("Updated Profiles", &report.updated_targets.to_string());
-            ctx.out.kv("Skipped Profiles", &report.skipped_targets.to_string());
-            ctx.out.kv("Settings Applied", &report.imported_settings.to_string());
-            ctx.out.kv("Rules Applied", &report.imported_rules.to_string());
+            ctx.out.section(loc(l, "Ehtiyat Nüsxə Bərpa Edildi", "Backup Restored", "Резервная копия восстановлена", "Yedek Geri Yüklendi"));
+            ctx.out.kv(loc(l, "Əlavə Edilən Profillər", "Added Profiles", "Добавлено профилей", "Eklenen Profiller"), &report.added_targets.to_string());
+            ctx.out.kv(loc(l, "Yenilənən Profillər", "Updated Profiles", "Обновлено профилей", "Güncellenen Profiller"), &report.updated_targets.to_string());
+            ctx.out.kv(loc(l, "Ötürülən Profillər", "Skipped Profiles", "Пропущено профилей", "Atlanan Profiller"), &report.skipped_targets.to_string());
+            ctx.out.kv(loc(l, "Tətbiq Edilən Ayarlar", "Settings Applied", "Применено настроек", "Uygulanan Ayarlar"), &report.imported_settings.to_string());
+            ctx.out.kv(loc(l, "Tətbiq Edilən Qaydalar", "Rules Applied", "Применено правил", "Uygulanan Kurallar"), &report.imported_rules.to_string());
             for w in &report.warnings {
                 ctx.out.warn(w);
             }

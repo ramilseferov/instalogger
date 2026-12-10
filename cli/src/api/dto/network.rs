@@ -27,6 +27,10 @@ pub struct GatewayProviderCatalogItem {
     #[serde(default)]
     pub default_base_url: String,
     #[serde(default)]
+    pub signup_url: String,
+    #[serde(default)]
+    pub docs_url: String,
+    #[serde(default)]
     pub free_limit: i64,
     #[serde(default)]
     pub credits_unit: String,
@@ -71,6 +75,16 @@ pub struct GatewayKeyEntry {
     #[serde(default)]
     pub monthly_limit: i64,
     #[serde(default)]
+    pub daily_limit: i64,
+    #[serde(default)]
+    pub daily_used: i64,
+    #[serde(default)]
+    pub usage_date: String,
+    #[serde(default)]
+    pub is_daily_limit_reached: bool,
+    #[serde(default)]
+    pub supports_zero_credit_sync: bool,
+    #[serde(default)]
     pub status: String,
     #[serde(default)]
     pub cooldown_until: i64,
@@ -104,6 +118,8 @@ pub struct GatewaySnapshot {
     pub active_key_count: usize,
     #[serde(default)]
     pub exhausted_key_count: usize,
+    #[serde(default)]
+    pub daily_limited_key_count: usize,
     #[serde(default)]
     pub invalid_key_count: usize,
     #[serde(default)]

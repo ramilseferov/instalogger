@@ -4,14 +4,13 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Padding, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::i18n::{tr, Key};
+use crate::i18n::{loc, t_activity_cat, t_activity_range, t_weekday, tr, Key};
 use crate::theme::Palette;
 use crate::tui::app::App;
 use crate::tui::layout::Breakpoint;
 
 const RANGE_LABELS: [&str; 4] = ["30d", "90d", "1y", "all"];
 const CATEGORY_LABELS: [&str; 5] = ["all", "posts", "stories", "reposts", "changes"];
-const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 fn glyph_for_level(level: u8, unicode: bool) -> &'static str {
     if unicode {
@@ -62,8 +61,8 @@ fn level_from_count(count: u32, max_cell: u32) -> u8 {
 pub(super) fn render_activity(f: &mut Frame, area: Rect, app: &App, bp: Breakpoint) {
     let l = app.lang;
     let p = &app.palette;
-    let range_lbl = RANGE_LABELS[app.detail_activity_range_idx.min(3)];
-    let cat_lbl = CATEGORY_LABELS[app.detail_activity_cat_idx.min(4)];
+    let range_lbl = t_activity_range(l, RANGE_LABELS[app.detail_activity_range_idx.min(3)]);
+    let cat_lbl = t_activity_cat(l, CATEGORY_LABELS[app.detail_activity_cat_idx.min(4)]);
     let mode_lbl = if app.detail_activity_calendar {
         tr(l, Key::ActivityCalendar)
     } else {
@@ -91,7 +90,8 @@ pub(super) fn render_activity(f: &mut Frame, area: Rect, app: &App, bp: Breakpoi
         .split(area);
 
     let s = &hm.summary;
-    let peak_day = WEEKDAYS.get(s.peak_day).copied().unwrap_or("Mon");
+    let peak_day = t_weekday(l, s.peak_day);
+    let day_u = loc(l, "g", "d", "д", "g");
     let kpi_lines = vec![
         Line::from(vec![
             Span::styled(format!("{}: ", tr(l, Key::ActivityPeak)), p.style_muted()),
@@ -101,7 +101,17 @@ pub(super) fn render_activity(f: &mut Frame, area: Rect, app: &App, bp: Breakpoi
             ),
             Span::styled(format!("{}: ", tr(l, Key::ActivityStreak)), p.style_muted()),
             Span::styled(
-                format!("{}d / best {}d ({}d active)   ", s.current_streak_days, s.longest_streak_days, s.active_days),
+                format!(
+                    "{}{} / {} {}{} ({}{} {})   ",
+                    s.current_streak_days,
+                    day_u,
+                    loc(l, "ən yaxşı", "best", "лучш.", "en iyi"),
+                    s.longest_streak_days,
+                    day_u,
+                    s.active_days,
+                    day_u,
+                    loc(l, "aktiv", "active", "активн.", "aktif"),
+                ),
                 Style::default().fg(p.success).add_modifier(Modifier::BOLD),
             ),
             Span::styled(format!("{}: ", tr(l, Key::ActivityNight)), p.style_muted()),
@@ -111,17 +121,24 @@ pub(super) fn render_activity(f: &mut Frame, area: Rect, app: &App, bp: Breakpoi
             ),
         ]),
         Line::from(vec![
-            Span::styled("Total: ", p.style_muted()),
+            Span::styled(
+                format!("{}: ", loc(l, "Cəmi", "Total", "Всего", "Toplam")),
+                p.style_muted(),
+            ),
             Span::styled(
                 format!("{}  ", s.total_events),
                 Style::default().fg(p.text_primary).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 format!(
-                    "Posts:{} · Stories:{} · Reposts:{} · Changes:{} · UTC{:+}",
+                    "{}:{} · {}:{} · {}:{} · {}:{} · UTC{:+}",
+                    tr(l, Key::LblPosts),
                     s.by_category.posts,
+                    loc(l, "Hekayələr", "Stories", "Истории", "Hikayeler"),
                     s.by_category.stories,
+                    tr(l, Key::TabReposts),
                     s.by_category.reposts,
+                    loc(l, "Dəyişikliklər", "Changes", "Изменения", "Değişiklikler"),
                     s.by_category.changes,
                     hm.tz_offset_minutes / 60
                 ),
@@ -154,8 +171,11 @@ pub(super) fn render_activity(f: &mut Frame, area: Rect, app: &App, bp: Breakpoi
         .border_style(p.style_border(true))
         .padding(Padding::new(1, 1, 0, 0))
         .title(format!(
-            " {} · [[/]] Range · [f] Category · [v] View ",
-            mode_lbl
+            " {} · [[/]] {} · [f] {} · [v] {} ",
+            mode_lbl,
+            loc(l, "Aralıq", "Range", "Период", "Aralık"),
+            loc(l, "Kateqoriya", "Category", "Категория", "Kategori"),
+            loc(l, "Görünüş", "View", "Вид", "Görünüm"),
         ));
 
     if s.total_events == 0 {
@@ -178,9 +198,10 @@ pub(super) fn render_activity(f: &mut Frame, area: Rect, app: &App, bp: Breakpoi
         let start = days.len().saturating_sub(max_days);
         let slice = &days[start..];
 
-        let mut header_spans = vec![Span::styled("Date        ", p.style_muted())];
-        for d in WEEKDAYS {
-            header_spans.push(Span::styled(format!("{} ", d), p.style_muted()));
+        let date_hdr = format!("{:<12}", loc(l, "Tarix", "Date", "Дата", "Tarih"));
+        let mut header_spans = vec![Span::styled(date_hdr, p.style_muted())];
+        for d_idx in 0..7 {
+            header_spans.push(Span::styled(format!("{:<3} ", t_weekday(l, d_idx)), p.style_muted()));
         }
         lines.push(Line::from(header_spans));
 
@@ -213,7 +234,8 @@ pub(super) fn render_activity(f: &mut Frame, area: Rect, app: &App, bp: Breakpoi
             )));
         }
 
-        for (day_idx, day_name) in WEEKDAYS.iter().enumerate() {
+        for day_idx in 0..7 {
+            let day_name = t_weekday(l, day_idx);
             let row = hm.matrix_7x24.get(day_idx);
             let mut spans = vec![Span::styled(format!("{:<4} ", day_name), p.style_muted())];
             let mut row_total = 0u32;
@@ -235,13 +257,31 @@ pub(super) fn render_activity(f: &mut Frame, area: Rect, app: &App, bp: Breakpoi
 
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
-        Span::styled("Scale: ", p.style_muted()),
-        Span::styled(format!("{} 0  ", glyph_for_level(0, unicode)), style_for_level(0, p)),
-        Span::styled(format!("{} low  ", glyph_for_level(1, unicode)), style_for_level(1, p)),
-        Span::styled(format!("{} med  ", glyph_for_level(2, unicode)), style_for_level(2, p)),
-        Span::styled(format!("{} high  ", glyph_for_level(3, unicode)), style_for_level(3, p)),
         Span::styled(
-            format!("{} peak (max {})", glyph_for_level(4, unicode), hm.max_cell),
+            format!("{}: ", loc(l, "Şkala", "Scale", "Шкала", "Ölçek")),
+            p.style_muted(),
+        ),
+        Span::styled(format!("{} 0  ", glyph_for_level(0, unicode)), style_for_level(0, p)),
+        Span::styled(
+            format!("{} {}  ", glyph_for_level(1, unicode), loc(l, "az", "low", "низк.", "düşük")),
+            style_for_level(1, p),
+        ),
+        Span::styled(
+            format!("{} {}  ", glyph_for_level(2, unicode), loc(l, "orta", "med", "сред.", "orta")),
+            style_for_level(2, p),
+        ),
+        Span::styled(
+            format!("{} {}  ", glyph_for_level(3, unicode), loc(l, "yüksək", "high", "выс.", "yüksek")),
+            style_for_level(3, p),
+        ),
+        Span::styled(
+            format!(
+                "{} {} ({} {})",
+                glyph_for_level(4, unicode),
+                loc(l, "pik", "peak", "пик", "zirve"),
+                loc(l, "maks.", "max", "макс.", "maks."),
+                hm.max_cell
+            ),
             style_for_level(4, p),
         ),
     ]));

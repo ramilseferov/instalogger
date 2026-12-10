@@ -7,11 +7,12 @@ use crate::api::ws::{spawn_ws_listener, WsEvent};
 use crate::api::ApiError;
 use crate::cli::LogsCmd;
 use crate::commands::{with_auth, AppCtx};
-use crate::i18n::{tr, Key};
+use crate::i18n::{loc, tr, Key};
 use crate::output::prompt;
 use crate::theme::ansi_wrap;
 
 pub async fn run(ctx: &AppCtx, action: LogsCmd) -> Result<(), ApiError> {
+    let l = ctx.lang;
     match action {
         LogsCmd::Show {
             level,
@@ -33,10 +34,12 @@ pub async fn run(ctx: &AppCtx, action: LogsCmd) -> Result<(), ApiError> {
                 return Ok(());
             }
             ctx.out.section(&format!(
-                "Diagnostic Logs · {} shown (cap: {}, min: {})",
+                "{} · {} ({}: {}, min: {})",
+                loc(l, "Diaqnostik Loglar", "Diagnostic Logs", "Диагностические логи", "Tanılama Günlükleri"),
                 resp.logs.len(),
+                loc(l, "limit", "cap", "лимит", "limit"),
                 if resp.config.max_entries == 0 {
-                    "unlimited".to_string()
+                    loc(l, "limitsiz", "unlimited", "без лимита", "sınırsız").to_string()
                 } else {
                     resp.config.max_entries.to_string()
                 },
@@ -104,7 +107,7 @@ pub async fn run(ctx: &AppCtx, action: LogsCmd) -> Result<(), ApiError> {
             if ctx.out.json {
                 ctx.out.print_json(&resp);
             } else {
-                ctx.out.ok("Updated log capture settings.");
+                ctx.out.ok(loc(l, "Log qeydiyyat ayarları yeniləndi.", "Updated log capture settings.", "Настройки логирования обновлены.", "Günlük kayıt ayarları güncellendi."));
             }
             Ok(())
         }
@@ -130,7 +133,11 @@ pub async fn run(ctx: &AppCtx, action: LogsCmd) -> Result<(), ApiError> {
                 if ctx.out.json {
                     ctx.out.print_json(&json!({ "saved_to": path, "bytes": body.len() }));
                 } else {
-                    ctx.out.ok(&format!("Exported logs to {:?}", path));
+                    ctx.out.ok(&format!(
+                        "{} {:?}",
+                        loc(l, "Loglar ixrac edildi:", "Exported logs to", "Логи сохранены в", "Günlükler dışa aktarıldı:"),
+                        path
+                    ));
                 }
             } else {
                 print!("{}", body);
@@ -138,8 +145,12 @@ pub async fn run(ctx: &AppCtx, action: LogsCmd) -> Result<(), ApiError> {
             Ok(())
         }
         LogsCmd::Clear { yes } => {
-            let confirmed = prompt::confirm("Clear all diagnostic logs?", yes, ctx.out.non_interactive)
-                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            let confirmed = prompt::confirm(
+                loc(l, "Bütün diaqnostik loglar təmizlənsin?", "Clear all diagnostic logs?", "Очистить все диагностические логи?", "Tüm tanılama günlükleri temizlensin mi?"),
+                yes,
+                ctx.out.non_interactive,
+            )
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
             if !confirmed {
                 return Ok(());
             }
@@ -147,7 +158,7 @@ pub async fn run(ctx: &AppCtx, action: LogsCmd) -> Result<(), ApiError> {
             if ctx.out.json {
                 ctx.out.print_json(&resp);
             } else {
-                ctx.out.ok("Diagnostic logs cleared.");
+                ctx.out.ok(loc(l, "Diaqnostik loglar təmizləndi.", "Diagnostic logs cleared.", "Диагностические логи очищены.", "Tanılama günlükleri temizlendi."));
             }
             Ok(())
         }

@@ -179,7 +179,13 @@ fn render_lock_screen(f: &mut Frame, area: Rect, app: &App) {
     ]));
     if app.pin_submitting {
         lines.push(Line::from(Span::styled(
-            "Verifying PIN...",
+            crate::i18n::loc(
+                app.lang,
+                "PIN yoxlanılır...",
+                "Verifying PIN...",
+                "Проверка PIN...",
+                "PIN doğrulanıyor...",
+            ),
             Style::default().fg(app.palette.accent),
         )));
     } else if let Some(ref err) = app.lock_error {
@@ -190,7 +196,17 @@ fn render_lock_screen(f: &mut Frame, area: Rect, app: &App) {
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        format!("{}   [v] Show/Hide   [Ctrl+U] Clear", tr(app.lang, Key::LockFooterHint)),
+        format!(
+            "{}   {}",
+            tr(app.lang, Key::LockFooterHint),
+            crate::i18n::loc(
+                app.lang,
+                "[v] Göstər/Gizlət   [Ctrl+U] Təmizlə",
+                "[v] Show/Hide   [Ctrl+U] Clear",
+                "[v] Показ./Скрыть   [Ctrl+U] Очист.",
+                "[v] Göster/Gizle   [Ctrl+U] Temizle"
+            )
+        ),
         app.palette.style_muted(),
     )));
 

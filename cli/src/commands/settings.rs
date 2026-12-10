@@ -4,9 +4,11 @@ use crate::api::ApiError;
 use crate::cli::SettingsCmd;
 use crate::commands::{with_auth, AppCtx};
 use crate::config::{Lang, ThemePolarity};
+use crate::i18n::{loc, tr, Key};
 use crate::output::prompt;
 
 pub async fn run(ctx: &AppCtx, action: SettingsCmd) -> Result<(), ApiError> {
+    let l = ctx.lang;
     match action {
         SettingsCmd::Show => {
             let s = with_auth(ctx, || ctx.api.get_settings()).await?;
@@ -14,53 +16,59 @@ pub async fn run(ctx: &AppCtx, action: SettingsCmd) -> Result<(), ApiError> {
                 ctx.out.print_json(&json!({ "daemon": s, "cli": ctx.cfg }));
                 return Ok(());
             }
-            ctx.out.section("Archiver & Downloads");
-            ctx.out.kv("Speed Preset", &s.archiver_speed_preset);
-            ctx.out.kv("Download Workers", &s.download_workers.to_string());
-            ctx.out.kv("Auto Download", bool_str(s.auto_download_media));
-            ctx.out.kv("Max Posts Sync", &s.max_posts_sync_limit.to_string());
+            ctx.out.section(loc(l, "Arxivçi və Yükləmələr", "Archiver & Downloads", "Архиватор и загрузки", "Arşivci ve İndirmeler"));
+            ctx.out.kv(tr(l, Key::SetSpeedPreset), &s.archiver_speed_preset);
+            ctx.out.kv(tr(l, Key::SetDownloadWorkers), &s.download_workers.to_string());
+            ctx.out.kv(tr(l, Key::SetAutoDownload), bool_str(l, s.auto_download_media));
+            ctx.out.kv(tr(l, Key::SetMaxPostsLimit), &s.max_posts_sync_limit.to_string());
             ctx.out.kv(
-                "Video Engine",
+                tr(l, Key::SetVideoEngine),
                 &format!(
                     "{} ({})",
-                    bool_str(s.yt_dlp_enabled),
+                    bool_str(l, s.yt_dlp_enabled),
                     s.yt_dlp_quality
                 ),
             );
 
-            ctx.out.section("Follower Batching Pool");
-            ctx.out.kv("Pool Mode", &s.pool_mode);
-            ctx.out.kv("Fixed Threshold", &s.pool_fixed_threshold.to_string());
-            ctx.out.kv("Percent Threshold", &format!("{}%", s.pool_percent_threshold));
-            ctx.out.kv("Digest / Cooldown", &format!("{}m / {}m", s.pool_digest_minutes, s.pool_cooldown_minutes));
-            ctx.out.kv("Anti-Flicker", bool_str(s.pool_anti_flicker));
-            ctx.out.kv("Spike Alert", bool_str(s.pool_spike_alert));
-            ctx.out.kv("Completeness Guard", bool_str(s.list_completeness_guard));
+            ctx.out.section(loc(l, "İzləyici Qruplaşdırma Hovuzu", "Follower Batching Pool", "Пул группировки подписчиков", "Takipçi Gruplama Havuzu"));
+            ctx.out.kv(tr(l, Key::SetFollowerPool), &s.pool_mode);
+            ctx.out.kv(loc(l, "Sabit Hədd", "Fixed Threshold", "Фикс. порог", "Sabit Eşik"), &s.pool_fixed_threshold.to_string());
+            ctx.out.kv(loc(l, "Faiz Həddi", "Percent Threshold", "Проц. порог", "Yüzde Eşiği"), &format!("{}%", s.pool_percent_threshold));
+            ctx.out.kv(loc(l, "Xülasə / Gözləmə", "Digest / Cooldown", "Дайджест / Пауза", "Özet / Bekleme"), &format!("{}m / {}m", s.pool_digest_minutes, s.pool_cooldown_minutes));
+            ctx.out.kv(tr(l, Key::SetAntiFlicker), bool_str(l, s.pool_anti_flicker));
+            ctx.out.kv(loc(l, "Sıçrayış Xəbərdarlığı", "Spike Alert", "Оповещение о скачке", "Ani Artış Uyarısı"), bool_str(l, s.pool_spike_alert));
+            ctx.out.kv(tr(l, Key::SetCompletenessGuard), bool_str(l, s.list_completeness_guard));
 
-            ctx.out.section("Reposts & Smart Cache");
-            ctx.out.kv("Reposts Tracking", bool_str(s.reposts_enabled));
-            ctx.out.kv("Reuse Archives", bool_str(s.reposts_reuse_archives));
-            ctx.out.kv("Cache On Open", bool_str(s.reposts_cache_on_open));
-            ctx.out.kv("Cache Limit", &format!("{} MB / {} days", s.reposts_cache_max_mb, s.reposts_cache_retention_days));
+            ctx.out.section(loc(l, "Repostlar və Ağıllı Keş", "Reposts & Smart Cache", "Репосты и умный кэш", "Repostlar ve Akıllı Önbellek"));
+            ctx.out.kv(tr(l, Key::SetRepostsTracking), bool_str(l, s.reposts_enabled));
+            ctx.out.kv(loc(l, "Arxivlərdən İstifadə", "Reuse Archives", "Использовать архивы", "Arşivleri Yeniden Kullan"), bool_str(l, s.reposts_reuse_archives));
+            ctx.out.kv(tr(l, Key::SetCacheReposts), bool_str(l, s.reposts_cache_on_open));
+            ctx.out.kv(
+                loc(l, "Keş Limiti", "Cache Limit", "Лимит кэша", "Önbellek Limiti"),
+                &format!("{} MB / {} {}", s.reposts_cache_max_mb, s.reposts_cache_retention_days, loc(l, "gün", "days", "дн.", "gün")),
+            );
 
-            ctx.out.section("Alerts & Language");
-            ctx.out.kv("Notification Lang", &s.notification_language);
-            ctx.out.kv("Termux Alerts", bool_str(s.enable_termux_api));
+            ctx.out.section(loc(l, "Bildirişlər və Dil", "Alerts & Language", "Уведомления и язык", "Bildirimler ve Dil"));
+            ctx.out.kv(loc(l, "Bildiriş Dili", "Notification Lang", "Язык уведомлений", "Bildirim Dili"), &s.notification_language);
+            ctx.out.kv(tr(l, Key::SetTermuxAlerts), bool_str(l, s.enable_termux_api));
             ctx.out.kv(
                 "Telegram",
                 if s.telegram_bot_token.is_empty() {
-                    "Not configured"
+                    loc(l, "Tənzimlənməyib", "Not configured", "Не настроено", "Ayarlanmadı")
                 } else {
-                    "Configured"
+                    loc(l, "Tənzimlənib", "Configured", "Настроено", "Ayarlandı")
                 },
             );
-            ctx.out.kv("Instagram Session", if s.has_session_cookie { "Connected" } else { "Not Linked" });
+            ctx.out.kv(
+                loc(l, "Instagram Sessiyası", "Instagram Session", "Сессия Instagram", "Instagram Oturumu"),
+                if s.has_session_cookie { tr(l, Key::Connected) } else { tr(l, Key::NotLinked) },
+            );
 
-            ctx.out.section("Terminal Preferences");
-            ctx.out.kv("Host", ctx.api.base_url());
-            ctx.out.kv("CLI Language", ctx.lang.code());
-            ctx.out.kv("Theme Polarity", ctx.cfg.theme.as_str());
-            ctx.out.kv("ASCII Only", bool_str(ctx.cfg.ascii_only));
+            ctx.out.section(loc(l, "Terminal Seçimləri", "Terminal Preferences", "Настройки терминала", "Terminal Tercihleri"));
+            ctx.out.kv(loc(l, "Server", "Host", "Хост", "Sunucu"), ctx.api.base_url());
+            ctx.out.kv(tr(l, Key::SetLanguage), ctx.lang.code());
+            ctx.out.kv(tr(l, Key::SetTheme), ctx.cfg.theme.as_str());
+            ctx.out.kv(loc(l, "Yalnız ASCII", "ASCII Only", "Только ASCII", "Yalnızca ASCII"), bool_str(l, ctx.cfg.ascii_only));
             Ok(())
         }
         SettingsCmd::Set { key, value } => {
@@ -68,12 +76,13 @@ pub async fn run(ctx: &AppCtx, action: SettingsCmd) -> Result<(), ApiError> {
             let raw_val = match value {
                 Some(v) => v,
                 None if k == "telegram_bot_token" => {
-                    prompt::read_secret("Telegram Bot Token", '•')
+                    prompt::read_secret(tr(l, Key::SetTelegramToken), '•')
                         .map_err(|e| ApiError::BadRequest(e.to_string()))?
                 }
                 None => {
                     return Err(ApiError::BadRequest(format!(
-                        "Value required for setting '{}'",
+                        "{}: '{}'",
+                        loc(l, "Bu ayar üçün dəyər tələb olunur", "Value required for setting", "Требуется значение для параметра", "Bu ayar için değer gerekli"),
                         k
                     )));
                 }
@@ -85,7 +94,11 @@ pub async fn run(ctx: &AppCtx, action: SettingsCmd) -> Result<(), ApiError> {
             if ctx.out.json {
                 ctx.out.print_json(&resp);
             } else {
-                ctx.out.ok(&format!("Updated setting '{}'", k));
+                ctx.out.ok(&format!(
+                    "{}: '{}'",
+                    loc(l, "Ayar yeniləndi", "Updated setting", "Параметр обновлён", "Ayar güncellendi"),
+                    k
+                ));
             }
             Ok(())
         }
@@ -100,20 +113,22 @@ pub async fn run(ctx: &AppCtx, action: SettingsCmd) -> Result<(), ApiError> {
             if let Some(h) = host {
                 updated.host = crate::config::normalize_host_url(&h);
             }
-            if let Some(l) = lang {
-                if l.eq_ignore_ascii_case("auto") {
+            if let Some(l_arg) = lang {
+                if l_arg.eq_ignore_ascii_case("auto") {
                     updated.language = "auto".into();
-                } else if let Some(parsed) = Lang::parse(&l) {
+                } else if let Some(parsed) = Lang::parse(&l_arg) {
                     updated.language = parsed.code().into();
                 } else {
                     return Err(ApiError::BadRequest(
-                        "Supported languages: auto, az, en, ru, tr".into(),
+                        loc(l, "Dəstəklənən dillər: auto, az, en, ru, tr", "Supported languages: auto, az, en, ru, tr", "Поддерживаемые языки: auto, az, en, ru, tr", "Desteklenen diller: auto, az, en, ru, tr").into(),
                     ));
                 }
             }
             if let Some(t) = theme {
                 updated.theme = ThemePolarity::parse(&t).ok_or_else(|| {
-                    ApiError::BadRequest("Supported themes: auto, dark, light".into())
+                    ApiError::BadRequest(
+                        loc(l, "Dəstəklənən temalar: auto, dark, light", "Supported themes: auto, dark, light", "Поддерживаемые темы: auto, dark, light", "Desteklenen temalar: auto, dark, light").into(),
+                    )
                 })?;
             }
             if let Some(a) = ascii {
@@ -128,15 +143,21 @@ pub async fn run(ctx: &AppCtx, action: SettingsCmd) -> Result<(), ApiError> {
             if ctx.out.json {
                 ctx.out.print_json(&updated);
             } else {
-                ctx.out.ok("Saved terminal preferences (~/.instalogger/cli.toml)");
+                ctx.out.ok(loc(
+                    l,
+                    "Terminal seçimləri saxlanıldı (~/.instalogger/cli.toml)",
+                    "Saved terminal preferences (~/.instalogger/cli.toml)",
+                    "Настройки терминала сохранены (~/.instalogger/cli.toml)",
+                    "Terminal tercihleri kaydedildi (~/.instalogger/cli.toml)",
+                ));
             }
             Ok(())
         }
     }
 }
 
-fn bool_str(b: bool) -> &'static str {
-    if b { "Enabled" } else { "Disabled" }
+fn bool_str(lang: Lang, b: bool) -> &'static str {
+    if b { tr(lang, Key::Enabled) } else { tr(lang, Key::Disabled) }
 }
 
 fn parse_bool(raw: &str) -> Result<bool, ApiError> {

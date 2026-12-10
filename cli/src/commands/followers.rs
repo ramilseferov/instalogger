@@ -1,11 +1,13 @@
 use crate::api::ApiError;
 use crate::cli::FollowersCmd;
 use crate::commands::{with_auth, AppCtx};
+use crate::i18n::{loc, tr, Key};
 use crate::output::format_relative_time;
 use crate::output::progress::spinner;
 use crate::output::table::{render_responsive, Column};
 
 pub async fn run(ctx: &AppCtx, action: FollowersCmd) -> Result<(), ApiError> {
+    let l = ctx.lang;
     match action {
         FollowersCmd::Ls {
             target,
@@ -37,26 +39,36 @@ pub async fn run(ctx: &AppCtx, action: FollowersCmd) -> Result<(), ApiError> {
                     })
                     .take(limit)
                     .collect();
-                ctx.out
-                    .section(&format!("Follower Audits · @{} ({})", t.username, items.len()));
+                ctx.out.section(&format!(
+                    "{} · @{} ({})",
+                    loc(l, "İzləyici Auditləri", "Follower Audits", "Аудит подписчиков", "Takipçi Denetimleri"),
+                    t.username,
+                    items.len()
+                ));
                 if items.is_empty() {
-                    ctx.out.warn("No follower/following changes recorded yet.");
+                    ctx.out.warn(loc(
+                        l,
+                        "Hələlik izləyici/izlənilən dəyişikliyi qeydə alınmayıb.",
+                        "No follower/following changes recorded yet.",
+                        "Изменения подписчиков/подписок пока не зафиксированы.",
+                        "Henüz takipçi/takip değişikliği kaydedilmedi.",
+                    ));
                     return Ok(());
                 }
                 let cols = vec![
-                    Column::new("Change", 14, 1),
-                    Column::new("Account", 18, 1),
-                    Column::new("Name", 20, 2),
-                    Column::new("When", 6, 1).right(),
+                    Column::new(loc(l, "Dəyişiklik", "Change", "Изменение", "Değişiklik"), 14, 1),
+                    Column::new(loc(l, "Hesab", "Account", "Аккаунт", "Hesap"), 18, 1),
+                    Column::new(loc(l, "Ad", "Name", "Имя", "Ad"), 20, 2),
+                    Column::new(loc(l, "Vaxt", "When", "Когда", "Zaman"), 6, 1).right(),
                 ];
                 let rows = items
                     .iter()
                     .map(|a| {
                         let ev = match a.event_type.as_str() {
-                            "follower_gained" => "+ Follower",
-                            "follower_lost" => "- Follower",
-                            "following_gained" => "+ Following",
-                            "following_lost" => "- Following",
+                            "follower_gained" => loc(l, "+ İzləyici", "+ Follower", "+ Подписчик", "+ Takipçi"),
+                            "follower_lost" => loc(l, "- İzləyici", "- Follower", "- Подписчик", "- Takipçi"),
+                            "following_gained" => loc(l, "+ İzlənən", "+ Following", "+ Подписка", "+ Takip"),
+                            "following_lost" => loc(l, "- İzlənən", "- Following", "- Подписка", "- Takip"),
                             other => other,
                         };
                         vec![
@@ -72,9 +84,9 @@ pub async fn run(ctx: &AppCtx, action: FollowersCmd) -> Result<(), ApiError> {
             }
 
             let (title, list) = if kind_l == "following" {
-                ("Following", rel.following)
+                (tr(l, Key::LblFollowing), rel.following)
             } else {
-                ("Followers", rel.followers)
+                (tr(l, Key::LblFollowers), rel.followers)
             };
             let total = list.len();
             let filtered: Vec<_> = list
@@ -90,20 +102,26 @@ pub async fn run(ctx: &AppCtx, action: FollowersCmd) -> Result<(), ApiError> {
                 .take(limit)
                 .collect();
             ctx.out.section(&format!(
-                "{} · @{} (showing {} of {})",
+                "{} · @{} ({}/{})",
                 title,
                 t.username,
                 filtered.len(),
                 total
             ));
             if filtered.is_empty() {
-                ctx.out.warn("No accounts found. Run `instalogger followers sync <user>` first.");
+                ctx.out.warn(loc(
+                    l,
+                    "Hesab tapılmadı. Əvvəlcə `instalogger followers sync <user>` icra edin.",
+                    "No accounts found. Run `instalogger followers sync <user>` first.",
+                    "Аккаунты не найдены. Сначала выполните `instalogger followers sync <user>`.",
+                    "Hesap bulunamadı. Önce `instalogger followers sync <user>` çalıştırın.",
+                ));
                 return Ok(());
             }
             let cols = vec![
-                Column::new("Account", 20, 1),
-                Column::new("Full Name", 24, 1),
-                Column::new("Privacy", 8, 2),
+                Column::new(loc(l, "Hesab", "Account", "Аккаунт", "Hesap"), 20, 1),
+                Column::new(loc(l, "Tam Ad", "Full Name", "Полное имя", "Ad Soyad"), 24, 1),
+                Column::new(loc(l, "Məxfilik", "Privacy", "Приватность", "Gizlilik"), 8, 2),
             ];
             let rows = filtered
                 .iter()
@@ -111,7 +129,7 @@ pub async fn run(ctx: &AppCtx, action: FollowersCmd) -> Result<(), ApiError> {
                     vec![
                         format!("@{}", u.username),
                         u.full_name.clone(),
-                        if u.is_private { "Private" } else { "Public" }.to_string(),
+                        if u.is_private { tr(l, Key::Private) } else { tr(l, Key::Public) }.to_string(),
                     ]
                 })
                 .collect::<Vec<_>>();
@@ -120,7 +138,14 @@ pub async fn run(ctx: &AppCtx, action: FollowersCmd) -> Result<(), ApiError> {
         }
         FollowersCmd::Sync { target } => {
             let t = with_auth(ctx, || ctx.api.resolve_target(&target)).await?;
-            let sp = spinner(&ctx.out, &format!("Syncing followers for @{}...", t.username));
+            let sp = spinner(
+                &ctx.out,
+                &format!(
+                    "{} @{}...",
+                    loc(l, "İzləyicilər sinxronizasiya edilir:", "Syncing followers for", "Синхронизация подписчиков", "Takipçiler eşitleniyor:"),
+                    t.username
+                ),
+            );
             let resp = with_auth(ctx, || ctx.api.sync_relationships(&t.id)).await;
             sp.finish_and_clear();
             let resp = resp?;
@@ -138,8 +163,12 @@ pub async fn run(ctx: &AppCtx, action: FollowersCmd) -> Result<(), ApiError> {
                     .map(|a| a.len())
                     .unwrap_or(0);
                 ctx.out.ok(&format!(
-                    "Synced @{}: {} followers, {} following",
-                    t.username, fl, fg
+                    "@{}: {} {}, {} {}",
+                    t.username,
+                    fl,
+                    tr(l, Key::LblFollowers),
+                    fg,
+                    tr(l, Key::LblFollowing)
                 ));
             }
             Ok(())

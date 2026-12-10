@@ -8,6 +8,8 @@ use ratatui::Frame;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::config::Lang;
+use crate::i18n::{loc, t_download_status, tr, Key};
 use crate::output::table::truncate_display;
 use crate::output::{format_bytes, format_relative_time};
 use crate::theme::Palette;
@@ -335,6 +337,7 @@ pub fn render_media_viewer_modal(
     f: &mut Frame,
     area: Rect,
     palette: &Palette,
+    lang: Lang,
     state: &MediaViewerState,
 ) {
     let pct_w = if area.width >= 90 { 88 } else { 96 };
@@ -347,7 +350,11 @@ pub fn render_media_viewer_modal(
     } else {
         String::new()
     };
-    let vanish_badge = if state.is_vanished { " · VANISHED" } else { "" };
+    let vanish_badge = if state.is_vanished {
+        format!(" · {}", tr(lang, Key::LblVanished).to_uppercase())
+    } else {
+        String::new()
+    };
     let title = format!(" {} · @{}{}{} ", state.title, state.target_username, slide_str, vanish_badge);
 
     let outer = Block::default()
@@ -385,20 +392,32 @@ pub fn render_media_viewer_modal(
         (v[0], v[1])
     };
 
-    render_preview_pane(f, preview_area, palette, state);
-    render_meta_pane(f, meta_area, palette, state);
+    render_preview_pane(f, preview_area, palette, lang, state);
+    render_meta_pane(f, meta_area, palette, lang, state);
 
-    let mut actions = vec!["[o] Open Native"];
+    let mut actions = vec![loc(
+        lang,
+        "[o] Proqramda Aç",
+        "[o] Open Native",
+        "[o] Открыть",
+        "[o] Harici Aç",
+    )];
     if state.slides.len() > 1 {
-        actions.push("[←/→] Slide");
+        actions.push(loc(lang, "[←/→] Slayd", "[←/→] Slide", "[←/→] Слайд", "[←/→] Slayt"));
     }
     if state.shortcode.is_some() {
-        actions.push("[c] Comments");
+        actions.push(loc(
+            lang,
+            "[c] Şərhlər",
+            "[c] Comments",
+            "[c] Комменты",
+            "[c] Yorumlar",
+        ));
     }
     if matches!(state.kind, MediaViewerKind::Media | MediaViewerKind::Avatar) {
-        actions.push("[d] Delete");
+        actions.push(loc(lang, "[d] Sil", "[d] Delete", "[d] Удалить", "[d] Sil"));
     }
-    actions.push("[Esc] Close");
+    actions.push(loc(lang, "[Esc] Bağla", "[Esc] Close", "[Esc] Закрыть", "[Esc] Kapat"));
     let footer_txt = truncate_display(&actions.join("   "), rows[1].width as usize);
     f.render_widget(
         Paragraph::new(Span::styled(format!(" {}", footer_txt), palette.style_muted())),
@@ -406,19 +425,39 @@ pub fn render_media_viewer_modal(
     );
 }
 
-fn render_preview_pane(f: &mut Frame, area: Rect, palette: &Palette, state: &MediaViewerState) {
+fn render_preview_pane(
+    f: &mut Frame,
+    area: Rect,
+    palette: &Palette,
+    lang: Lang,
+    state: &MediaViewerState,
+) {
+    let preview_title = if state.is_current_video() {
+        loc(lang, " Video Media ", " Video Media ", " Видео медиа ", " Video Medya ")
+    } else {
+        loc(lang, " Vizual Önizləmə ", " Visual Preview ", " Предпросмотр ", " Görsel Önizleme ")
+    };
     let preview_block = Block::default()
         .borders(Borders::ALL)
         .border_style(palette.style_border(false))
-        .title(if state.is_current_video() { " Video Media " } else { " Visual Preview " });
+        .title(preview_title);
     let preview_inner = preview_block.inner(area);
     f.render_widget(preview_block, area);
 
     if state.preview_loading {
         f.render_widget(
-            Paragraph::new("\n  Loading preview...")
-                .alignment(Alignment::Center)
-                .style(palette.style_muted()),
+            Paragraph::new(format!(
+                "\n  {}",
+                loc(
+                    lang,
+                    "Önizləmə yüklənir...",
+                    "Loading preview...",
+                    "Загрузка предпросмотра...",
+                    "Önizleme yükleniyor...",
+                )
+            ))
+            .alignment(Alignment::Center)
+            .style(palette.style_muted()),
             preview_inner,
         );
     } else if state.is_current_video() && state.preview_lines.is_empty() {
@@ -429,7 +468,11 @@ fn render_preview_pane(f: &mut Frame, area: Rect, palette: &Palette, state: &Med
         let fname = cur
             .map(|s| s.relative_path.rsplit('/').next().unwrap_or(&s.relative_path))
             .unwrap_or("-");
-        let play_icon = if palette.unicode { "▶ VIDEO ARCHIVE" } else { "[>] VIDEO ARCHIVE" };
+        let play_icon = if palette.unicode {
+            loc(lang, "▶ VİDEO ARXİV", "▶ VIDEO ARCHIVE", "▶ ВИДЕО АРХИВ", "▶ VİDEO ARŞİV")
+        } else {
+            loc(lang, "[>] VİDEO ARXİV", "[>] VIDEO ARCHIVE", "[>] ВИДЕО АРХИВ", "[>] VİDEO ARŞİV")
+        };
         let v_lines = vec![
             Line::from(""),
             Line::from(Span::styled(
@@ -440,16 +483,32 @@ fn render_preview_pane(f: &mut Frame, area: Rect, palette: &Palette, state: &Med
             )),
             Line::from(""),
             Line::from(Span::styled(
-                format!("File: {}", truncate_display(fname, preview_inner.width.saturating_sub(8) as usize)),
+                format!(
+                    "{}: {}",
+                    loc(lang, "Fayl", "File", "Файл", "Dosya"),
+                    truncate_display(fname, preview_inner.width.saturating_sub(8) as usize)
+                ),
                 Style::default().fg(palette.text_primary),
             )),
             Line::from(Span::styled(
-                format!("Size: {}  ·  Type: {}", size_s, state.media_type),
+                format!(
+                    "{}: {}  ·  {}: {}",
+                    loc(lang, "Ölçü", "Size", "Размер", "Boyut"),
+                    size_s,
+                    loc(lang, "Növ", "Type", "Тип", "Tür"),
+                    state.media_type
+                ),
                 palette.style_muted(),
             )),
             Line::from(""),
             Line::from(Span::styled(
-                "Press [o] to play in native video player",
+                loc(
+                    lang,
+                    "Video pleyerdə açmaq üçün [o] basın",
+                    "Press [o] to play in native video player",
+                    "Нажмите [o] для воспроизведения в плеере",
+                    "Video oynatıcıda açmak için [o] basın",
+                ),
                 Style::default().fg(palette.success),
             )),
         ];
@@ -465,10 +524,13 @@ fn render_preview_pane(f: &mut Frame, area: Rect, palette: &Palette, state: &Med
             preview_inner,
         );
     } else {
-        let err = state
-            .preview_error
-            .as_deref()
-            .unwrap_or("Preview unavailable (press [o] to open externally)");
+        let err = state.preview_error.as_deref().unwrap_or(loc(
+            lang,
+            "Önizləmə əlçatan deyil (xaricdə açmaq üçün [o] basın)",
+            "Preview unavailable (press [o] to open externally)",
+            "Предпросмотр недоступен (нажмите [o] для открытия)",
+            "Önizleme kullanılamıyor (harici açmak için [o] basın)",
+        ));
         f.render_widget(
             Paragraph::new(format!("\n  {}", err))
                 .alignment(Alignment::Center)
@@ -479,11 +541,17 @@ fn render_preview_pane(f: &mut Frame, area: Rect, palette: &Palette, state: &Med
     }
 }
 
-fn render_meta_pane(f: &mut Frame, area: Rect, palette: &Palette, state: &MediaViewerState) {
+fn render_meta_pane(
+    f: &mut Frame,
+    area: Rect,
+    palette: &Palette,
+    lang: Lang,
+    state: &MediaViewerState,
+) {
     let meta_block = Block::default()
         .borders(Borders::ALL)
         .border_style(palette.style_border(false))
-        .title(" Details ");
+        .title(loc(lang, " Təfərrüatlar ", " Details ", " Детали ", " Detaylar "));
     let meta_inner = meta_block.inner(area);
     f.render_widget(meta_block, area);
 
@@ -491,7 +559,10 @@ fn render_meta_pane(f: &mut Frame, area: Rect, palette: &Palette, state: &MediaV
     let size_bytes = cur.map(|s| s.file_size_bytes).unwrap_or(0);
     let mut meta_lines = vec![
         Line::from(vec![
-            Span::styled("ID / Code: ", palette.style_muted()),
+            Span::styled(
+                format!("{:<11}", loc(lang, "ID / Kod:", "ID / Code:", "ID / Код:", "ID / Kod:")),
+                palette.style_muted(),
+            ),
             Span::styled(
                 state.shortcode.as_deref().unwrap_or(&state.item_id).to_string(),
                 Style::default()
@@ -500,21 +571,28 @@ fn render_meta_pane(f: &mut Frame, area: Rect, palette: &Palette, state: &MediaV
             ),
         ]),
         Line::from(vec![
-            Span::styled("Type:      ", palette.style_muted()),
+            Span::styled(
+                format!("{:<11}", loc(lang, "Növ:", "Type:", "Тип:", "Tür:")),
+                palette.style_muted(),
+            ),
             Span::styled(
                 cur.map(|s| s.media_type.clone())
                     .unwrap_or_else(|| state.media_type.clone()),
                 Style::default().fg(palette.accent),
             ),
             Span::styled(
-                format!("   Size: {}", format_bytes(size_bytes)),
+                format!(
+                    "   {}: {}",
+                    loc(lang, "Ölçü", "Size", "Размер", "Boyut"),
+                    format_bytes(size_bytes)
+                ),
                 palette.style_muted(),
             ),
         ]),
         Line::from(vec![
-            Span::styled("Status:    ", palette.style_muted()),
+            Span::styled(format!("{:<11}", format!("{}:", tr(lang, Key::Status))), palette.style_muted()),
             Span::styled(
-                state.status.clone(),
+                t_download_status(lang, &state.status).to_string(),
                 Style::default().fg(if state.status == "completed" {
                     palette.success
                 } else {
@@ -523,7 +601,7 @@ fn render_meta_pane(f: &mut Frame, area: Rect, palette: &Palette, state: &MediaV
             ),
             if state.is_vanished {
                 Span::styled(
-                    "  [VANISHED]",
+                    format!("  [{}]", tr(lang, Key::LblVanished).to_uppercase()),
                     Style::default()
                         .fg(palette.danger)
                         .add_modifier(Modifier::BOLD),
@@ -536,13 +614,19 @@ fn render_meta_pane(f: &mut Frame, area: Rect, palette: &Palette, state: &MediaV
 
     if let Some((w, h)) = state.image_dims {
         meta_lines.push(Line::from(vec![
-            Span::styled("Pixels:    ", palette.style_muted()),
+            Span::styled(
+                format!("{:<11}", loc(lang, "Piksel:", "Pixels:", "Пиксели:", "Piksel:")),
+                palette.style_muted(),
+            ),
             Span::styled(format!("{} x {}", w, h), Style::default().fg(palette.text_primary)),
         ]));
     }
     if !state.posted_at.is_empty() {
         meta_lines.push(Line::from(vec![
-            Span::styled("Date:      ", palette.style_muted()),
+            Span::styled(
+                format!("{:<11}", loc(lang, "Tarix:", "Date:", "Дата:", "Tarih:")),
+                palette.style_muted(),
+            ),
             Span::styled(
                 format!(
                     "{} ({})",
@@ -557,9 +641,12 @@ fn render_meta_pane(f: &mut Frame, area: Rect, palette: &Palette, state: &MediaV
         let slide_lbl = cur
             .map(|s| s.label.as_str())
             .filter(|l| !l.is_empty())
-            .unwrap_or("Slide");
+            .unwrap_or(loc(lang, "Slayd", "Slide", "Слайд", "Slayt"));
         meta_lines.push(Line::from(vec![
-            Span::styled("Carousel:  ", palette.style_muted()),
+            Span::styled(
+                format!("{:<11}", loc(lang, "Karusel:", "Carousel:", "Карусель:", "Karusel:")),
+                palette.style_muted(),
+            ),
             Span::styled(
                 format!("{} ({}/{})  [←/→]", slide_lbl, state.slide_idx + 1, state.slides.len()),
                 Style::default().fg(palette.accent),
@@ -574,7 +661,10 @@ fn render_meta_pane(f: &mut Frame, area: Rect, palette: &Palette, state: &MediaV
                 .next()
                 .unwrap_or(&slide.relative_path);
             meta_lines.push(Line::from(vec![
-                Span::styled("Archive:   ", palette.style_muted()),
+                Span::styled(
+                    format!("{:<11}", loc(lang, "Arxiv:", "Archive:", "Архив:", "Arşiv:")),
+                    palette.style_muted(),
+                ),
                 Span::styled(
                     truncate_display(short_file, meta_inner.width.saturating_sub(12) as usize),
                     palette.style_muted(),
@@ -585,7 +675,10 @@ fn render_meta_pane(f: &mut Frame, area: Rect, palette: &Palette, state: &MediaV
 
     if !state.caption.trim().is_empty() {
         meta_lines.push(Line::from(""));
-        meta_lines.push(Line::from(Span::styled("Caption:", palette.style_accent())));
+        meta_lines.push(Line::from(Span::styled(
+            loc(lang, "Açıqlama:", "Caption:", "Описание:", "Açıklama:"),
+            palette.style_accent(),
+        )));
         meta_lines.push(Line::from(Span::styled(
             crate::output::table::sanitize_tui_text(state.caption.trim()),
             Style::default().fg(palette.text_primary),

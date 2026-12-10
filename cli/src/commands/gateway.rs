@@ -4,13 +4,16 @@ use crate::api::dto::GatewaySnapshot;
 use crate::api::ApiError;
 use crate::cli::{GatewayCmd, GatewayKeysCmd};
 use crate::commands::{with_auth, AppCtx};
-use crate::i18n::{tr, Key};
+use crate::i18n::{
+    loc, t_capability, t_gateway_mode, t_gateway_status, t_yes_no, tr, Key,
+};
 use crate::output::progress::spinner;
 use crate::output::prompt;
 use crate::output::render_bar;
 use crate::output::table::{render_responsive, Column};
 
 pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
+    let l = ctx.lang;
     match action {
         GatewayCmd::Status => {
             let gw = with_auth(ctx, || ctx.api.get_gateway()).await?;
@@ -26,7 +29,17 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
             if ctx.out.json {
                 ctx.out.print_json(&gw);
             } else {
-                ctx.out.ok(&format!("Cloud API routing mode: {}", gw.mode));
+                ctx.out.ok(&format!(
+                    "{}: {}",
+                    loc(
+                        l,
+                        "Bulud API marşrut rejimi",
+                        "Cloud API routing mode",
+                        "Режим маршрутизации Облачного API",
+                        "Bulut API yönlendirme modu"
+                    ),
+                    t_gateway_mode(l, &gw.mode)
+                ));
             }
             Ok(())
         }
@@ -35,15 +48,29 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
             if ctx.out.json {
                 ctx.out.print_json(&gw);
             } else {
-                ctx.out.ok(&format!("Default plan updated to {}", gw.plan));
+                ctx.out.ok(&format!(
+                    "{}: {}",
+                    loc(
+                        l,
+                        "Standart plan yeniləndi",
+                        "Default plan updated",
+                        "Тариф по умолчанию обновлён",
+                        "Varsayılan plan güncellendi"
+                    ),
+                    gw.plan
+                ));
             }
             Ok(())
         }
         GatewayCmd::Endpoint { url } => {
-            let value = if url.eq_ignore_ascii_case("default") {
+            let trimmed = url.trim();
+            let value = if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("default")
+                || trimmed.eq_ignore_ascii_case("clear")
+            {
                 ""
             } else {
-                url.as_str()
+                trimmed
             };
             let gw = with_auth(ctx, || {
                 ctx.api.update_gateway(json!({ "base_url": value }))
@@ -52,7 +79,13 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
             if ctx.out.json {
                 ctx.out.print_json(&gw);
             } else {
-                ctx.out.ok(&format!("Gateway endpoint: {}", gw.base_url));
+                let shown = if gw.base_url.trim().is_empty() {
+                    tr(l, Key::NotSet)
+                } else {
+                    gw.base_url.as_str()
+                };
+                ctx.out
+                    .ok(&format!("{}: {}", tr(l, Key::GatewayEndpoint), shown));
             }
             Ok(())
         }
@@ -76,7 +109,13 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
             if ctx.out.json {
                 ctx.out.print_json(&gw);
             } else {
-                ctx.out.ok("Updated Cloud API feature scopes.");
+                ctx.out.ok(loc(
+                    l,
+                    "Bulud API istifadə sahələri yeniləndi.",
+                    "Updated Cloud API feature scopes.",
+                    "Области Облачного API обновлены.",
+                    "Bulut API kullanım kapsamları güncellendi.",
+                ));
             }
             Ok(())
         }
@@ -94,7 +133,16 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
             Ok(())
         }
         GatewayCmd::SyncQuotas { key } => {
-            let sp = spinner(&ctx.out, "Syncing live provider balances (0-credit)...");
+            let sp = spinner(
+                &ctx.out,
+                loc(
+                    l,
+                    "Canlı provayder balansları yenilənir (0 kredit)...",
+                    "Syncing live provider balances (0-credit)...",
+                    "Синхронизация балансов провайдеров (0 кредитов)...",
+                    "Canlı sağlayıcı bakiyeleri eşitleniyor (0 kredi)...",
+                ),
+            );
             let res = with_auth(ctx, || ctx.api.sync_gateway_quotas(key.as_deref())).await;
             sp.finish_and_clear();
             let sync = res?;
@@ -103,29 +151,50 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                 return Ok(());
             }
             if sync.status == "error" {
-                ctx.out.err(
-                    sync.message
-                        .as_deref()
-                        .unwrap_or("Failed to sync provider balances"),
-                );
+                ctx.out.err(sync.message.as_deref().unwrap_or(loc(
+                    l,
+                    "Provayder balansları yenilənə bilmədi",
+                    "Failed to sync provider balances",
+                    "Не удалось синхронизировать балансы",
+                    "Sağlayıcı bakiyeleri eşitlenemedi",
+                )));
                 return Ok(());
             }
-            ctx.out.ok(&format!("Synced {} key balance(s) with 0 credits used.", sync.synced));
+            ctx.out.ok(&format!(
+                "{}: {} (0 {})",
+                loc(
+                    l,
+                    "Yenilənən açar balansı",
+                    "Synced key balance(s)",
+                    "Синхронизировано ключей",
+                    "Eşitlenen anahtar bakiyesi"
+                ),
+                sync.synced,
+                loc(l, "kredit", "credits", "кредитов", "kredi")
+            ));
             if !sync.results.is_empty() {
                 let cols = vec![
-                    Column::new("Key ID", 16, 2),
-                    Column::new("Provider", 11, 1),
-                    Column::new("Result", 8, 1),
-                    Column::new("Remaining", 14, 1),
-                    Column::new("Limit", 12, 2),
-                    Column::new("Note", 28, 3),
+                    Column::new(loc(l, "Açar ID", "Key ID", "ID ключа", "Anahtar ID"), 16, 2),
+                    Column::new(
+                        loc(l, "Provayder", "Provider", "Провайдер", "Sağlayıcı"),
+                        11,
+                        1,
+                    ),
+                    Column::new(loc(l, "Nəticə", "Result", "Итог", "Sonuç"), 8, 1),
+                    Column::new(loc(l, "Qalıq", "Remaining", "Остаток", "Kalan"), 14, 1),
+                    Column::new(loc(l, "Limit", "Limit", "Лимит", "Limit"), 12, 2),
+                    Column::new(loc(l, "Qeyd", "Note", "Примеч.", "Not"), 28, 3),
                 ];
                 let rows = sync
                     .results
                     .iter()
                     .map(|r| {
                         let unit = r.credits_unit.as_deref().unwrap_or(
-                            if r.provider == "apify" { "usd_cents" } else { "credits" },
+                            if r.provider == "apify" {
+                                "usd_cents"
+                            } else {
+                                "credits"
+                            },
                         );
                         let rem = match r.remaining {
                             Some(v) => format_quota_amount(v, unit),
@@ -138,9 +207,9 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                         let status_lbl = if r.ok {
                             "OK"
                         } else if r.skipped {
-                            "SKIP"
+                            loc(l, "ÖTÜR", "SKIP", "ПРОП", "ATLA")
                         } else {
-                            "ERR"
+                            loc(l, "XƏTA", "ERR", "ОШИБ", "HATA")
                         };
                         vec![
                             r.key_id.clone(),
@@ -172,18 +241,26 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                 base_url,
                 plan,
                 limit,
+                daily_limit,
                 priority,
                 from_file,
                 stdin,
             } => {
                 let api_key = prompt::read_secret_source(
-                    "Cloud API Key",
+                    loc(
+                        l,
+                        "Bulud API Açarı",
+                        "Cloud API Key",
+                        "Ключ Облачного API",
+                        "Bulut API Anahtarı",
+                    ),
                     from_file.as_deref(),
                     stdin,
                     ctx.out.non_interactive,
                 )
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
                 let clamped_limit = limit.filter(|&v| v > 0).map(|v| v.clamp(1, 10_000_000));
+                let clamped_daily = daily_limit.map(|v| v.clamp(0, 1_000_000));
                 let effective_plan = plan.or_else(|| {
                     if clamped_limit.is_some() {
                         Some("custom".to_string())
@@ -199,6 +276,7 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                         "base_url": base_url,
                         "plan": effective_plan,
                         "monthly_limit": clamped_limit,
+                        "daily_limit": clamped_daily,
                         "priority": priority,
                     }
                 });
@@ -207,9 +285,18 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                     ctx.out.print_json(&gw);
                 } else {
                     ctx.out.ok(&format!(
-                        "API key added ({} active / {} max in pool)",
+                        "{} ({} {} / {} {})",
+                        loc(
+                            l,
+                            "API açarı əlavə edildi",
+                            "API key added",
+                            "API-ключ добавлен",
+                            "API anahtarı eklendi"
+                        ),
                         gw.active_key_count,
-                        if gw.max_keys > 0 { gw.max_keys } else { 20 }
+                        tr(l, Key::Active),
+                        if gw.max_keys > 0 { gw.max_keys } else { 20 },
+                        loc(l, "maks", "max", "макс", "maks")
                     ));
                 }
                 Ok(())
@@ -222,7 +309,13 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                 if ctx.out.json {
                     ctx.out.print_json(&gw);
                 } else {
-                    ctx.out.ok("Removed API key from pool.");
+                    ctx.out.ok(loc(
+                        l,
+                        "API açarı hovuzdan silindi.",
+                        "Removed API key from pool.",
+                        "API-ключ удалён из пула.",
+                        "API anahtarı havuzdan kaldırıldı.",
+                    ));
                 }
                 Ok(())
             }
@@ -235,7 +328,13 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                 if ctx.out.json {
                     ctx.out.print_json(&gw);
                 } else {
-                    ctx.out.ok("Toggled API key pause state.");
+                    ctx.out.ok(loc(
+                        l,
+                        "API açarının pauza vəziyyəti dəyişdirildi.",
+                        "Toggled API key pause state.",
+                        "Состояние паузы API-ключа переключено.",
+                        "API anahtarı duraklatma durumu değiştirildi.",
+                    ));
                 }
                 Ok(())
             }
@@ -246,14 +345,27 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                     json!({ "reset_key_id": kid })
                 } else {
                     return Err(ApiError::BadRequest(
-                        "Specify a key ID or pass --all".into(),
+                        loc(
+                            l,
+                            "Açar ID göstərin və ya --all seçin",
+                            "Specify a key ID or pass --all",
+                            "Укажите ID ключа или передайте --all",
+                            "Bir anahtar ID belirtin veya --all ekleyin",
+                        )
+                        .into(),
                     ));
                 };
                 let gw = with_auth(ctx, || ctx.api.update_gateway(payload.clone())).await?;
                 if ctx.out.json {
                     ctx.out.print_json(&gw);
                 } else {
-                    ctx.out.ok("Quota counter reset.");
+                    ctx.out.ok(loc(
+                        l,
+                        "Kvota sayğacları sıfırlandı.",
+                        "Quota counter reset.",
+                        "Счётчики квоты сброшены.",
+                        "Kota sayaçları sıfırlandı.",
+                    ));
                 }
                 Ok(())
             }
@@ -261,15 +373,22 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                 key_id,
                 plan,
                 limit,
+                daily_limit,
+                provider,
+                base_url,
                 label,
                 priority,
             } => {
                 let clamped_limit = limit.filter(|&v| v > 0).map(|v| v.clamp(1, 10_000_000));
+                let clamped_daily = daily_limit.map(|v| v.clamp(0, 1_000_000));
                 let payload = json!({
                     "update_key_plan": {
                         "id": key_id,
                         "plan": plan,
                         "monthly_limit": clamped_limit,
+                        "daily_limit": clamped_daily,
+                        "provider": provider,
+                        "base_url": base_url,
                         "label": label,
                         "priority": priority.map(|p| p.clamp(0, 100)),
                     }
@@ -278,14 +397,27 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                 if ctx.out.json {
                     ctx.out.print_json(&gw);
                 } else {
-                    ctx.out.ok("Updated API key settings.");
+                    ctx.out.ok(loc(
+                        l,
+                        "API açarı ayarları yeniləndi.",
+                        "Updated API key settings.",
+                        "Настройки API-ключа обновлены.",
+                        "API anahtarı ayarları güncellendi.",
+                    ));
                 }
                 Ok(())
             }
             GatewayKeysCmd::Limit { key_id, limit } => {
                 if limit <= 0 {
                     return Err(ApiError::BadRequest(
-                        "Monthly limit must be a positive integer (1..10000000)".into(),
+                        loc(
+                            l,
+                            "Aylıq limit müsbət ədəd olmalıdır (1..10000000)",
+                            "Monthly limit must be a positive integer (1..10000000)",
+                            "Месячный лимит должен быть положительным (1..10000000)",
+                            "Aylık limit pozitif tam sayı olmalıdır (1..10000000)",
+                        )
+                        .into(),
                     ));
                 }
                 let clamped = limit.clamp(1, 10_000_000);
@@ -299,7 +431,48 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                 if ctx.out.json {
                     ctx.out.print_json(&gw);
                 } else {
-                    ctx.out.ok(&format!("Updated API key monthly limit to {}.", clamped));
+                    ctx.out.ok(&format!(
+                        "{}: {}",
+                        loc(
+                            l,
+                            "API açarının aylıq limiti yeniləndi",
+                            "Updated API key monthly limit",
+                            "Месячный лимит API-ключа обновлён",
+                            "API anahtarı aylık limiti güncellendi"
+                        ),
+                        clamped
+                    ));
+                }
+                Ok(())
+            }
+            GatewayKeysCmd::DailyLimit { key_id, limit } => {
+                let clamped = limit.clamp(0, 1_000_000);
+                let payload = json!({
+                    "update_key_plan": {
+                        "id": key_id,
+                        "daily_limit": clamped,
+                    }
+                });
+                let gw = with_auth(ctx, || ctx.api.update_gateway(payload.clone())).await?;
+                if ctx.out.json {
+                    ctx.out.print_json(&gw);
+                } else {
+                    let val_str = if clamped == 0 {
+                        loc(l, "Limitsiz", "Unlimited", "Без лимита", "Sınırsız").to_string()
+                    } else {
+                        clamped.to_string()
+                    };
+                    ctx.out.ok(&format!(
+                        "{}: {}",
+                        loc(
+                            l,
+                            "API açarının gündəlik limiti yeniləndi",
+                            "Updated API key daily limit",
+                            "Дневной лимит API-ключа обновлён",
+                            "API anahtarı günlük limiti güncellendi"
+                        ),
+                        val_str
+                    ));
                 }
                 Ok(())
             }
@@ -312,13 +485,29 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                 if ctx.out.json {
                     ctx.out.print_json(&gw);
                 } else {
-                    ctx.out.ok(&format!("Updated API key priority to {}.", clamped));
+                    ctx.out.ok(&format!(
+                        "{}: {}",
+                        loc(
+                            l,
+                            "API açarı prioriteti yeniləndi",
+                            "Updated API key priority",
+                            "Приоритет API-ключа обновлён",
+                            "API anahtarı önceliği güncellendi"
+                        ),
+                        clamped
+                    ));
                 }
                 Ok(())
             }
             GatewayKeysCmd::Clear { yes } => {
                 let confirmed = prompt::confirm(
-                    "Remove ALL API keys from the Cloud API pool?",
+                    loc(
+                        l,
+                        "Bulud API hovuzundakı BÜTÜN açarlar silinsin?",
+                        "Remove ALL API keys from the Cloud API pool?",
+                        "Удалить ВСЕ API-ключи из пула?",
+                        "Bulut API havuzundaki TÜM anahtarlar kaldırılsın mı?",
+                    ),
                     yes,
                     ctx.out.non_interactive,
                 )
@@ -333,7 +522,13 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                 if ctx.out.json {
                     ctx.out.print_json(&gw);
                 } else {
-                    ctx.out.ok("All API keys cleared.");
+                    ctx.out.ok(loc(
+                        l,
+                        "Bütün API açarları təmizləndi.",
+                        "All API keys cleared.",
+                        "Все API-ключи очищены.",
+                        "Tüm API anahtarları temizlendi.",
+                    ));
                 }
                 Ok(())
             }
@@ -342,9 +537,21 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
             let sp = spinner(
                 &ctx.out,
                 if live {
-                    "Running live Cloud API profile probe..."
+                    loc(
+                        l,
+                        "Canlı Bulud API profil testi aparılır...",
+                        "Running live Cloud API profile probe...",
+                        "Выполняется живой тест профиля Облачного API...",
+                        "Canlı Bulut API profil testi yapılıyor...",
+                    )
                 } else {
-                    "Testing Cloud API connection (0-credit where supported)..."
+                    loc(
+                        l,
+                        "Bulud API bağlantısı yoxlanılır (dəstəklənənlərdə 0 kredit)...",
+                        "Testing Cloud API connection (0-credit where supported)...",
+                        "Проверка Облачного API (0 кредитов где поддерживается)...",
+                        "Bulut API bağlantısı test ediliyor (desteklenenlerde 0 kredi)...",
+                    )
                 },
             );
             let res = with_auth(ctx, || {
@@ -363,18 +570,40 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                     .as_deref()
                     .map(provider_short_name)
                     .unwrap_or("Cloud API");
-                let zero_tag = if report.zero_credit { " · 0-credit" } else { "" };
+                let zero_tag = if report.zero_credit {
+                    loc(l, " · 0 kredit", " · 0-credit", " · 0 кред.", " · 0 kredi")
+                } else {
+                    ""
+                };
                 let rem_tag = report
                     .remote_remaining
-                    .map(|r| format!(" · remaining {}", r))
+                    .map(|r| {
+                        format!(
+                            " · {} {}",
+                            loc(l, "qalıq", "remaining", "осталось", "kalan"),
+                            r
+                        )
+                    })
                     .unwrap_or_default();
                 ctx.out.ok(&format!(
-                    "{} reachable (HTTP {} · {} ms{}{})",
-                    prov, report.http_code, report.latency_ms, zero_tag, rem_tag
+                    "{} {} (HTTP {} · {} ms{}{})",
+                    prov,
+                    loc(l, "əlçatandır", "reachable", "доступен", "erişilebilir"),
+                    report.http_code,
+                    report.latency_ms,
+                    zero_tag,
+                    rem_tag
                 ));
             } else {
                 ctx.out.err(&format!(
-                    "Cloud API test failed: {}",
+                    "{}: {}",
+                    loc(
+                        l,
+                        "Bulud API testi uğursuz oldu",
+                        "Cloud API test failed",
+                        "Тест Облачного API не удался",
+                        "Bulut API testi başarısız oldu"
+                    ),
                     report.message.as_deref().unwrap_or(&report.status)
                 ));
             }
@@ -394,6 +623,17 @@ pub fn provider_short_name(id: &str) -> &'static str {
     }
 }
 
+pub fn provider_signup_url_fallback(id: &str) -> &'static str {
+    match id.trim().to_ascii_lowercase().as_str() {
+        "apish" => "https://app.api.sh/signup",
+        "extracto" => "https://extracto.cloud/api",
+        "hasdata" => "https://app.hasdata.com/sign-up",
+        "apify" => "https://console.apify.com/sign-up",
+        "scraperapi" => "https://scraperapi.to",
+        _ => "",
+    }
+}
+
 pub fn format_quota_amount(amount: i64, unit: &str) -> String {
     if unit == "usd_cents" {
         format!("${:.2}", (amount as f64) / 100.0)
@@ -403,26 +643,44 @@ pub fn format_quota_amount(amount: i64, unit: &str) -> String {
 }
 
 fn print_gateway_overview(ctx: &AppCtx, gw: &GatewaySnapshot) {
-    ctx.out.section("Cloud API Gateway");
+    let l = ctx.lang;
+    ctx.out.section(tr(l, Key::NavGateway));
     ctx.out.kv(
-        "Status",
+        tr(l, Key::Status),
         if gw.is_operational {
-            tr(ctx.lang, Key::Ready)
+            tr(l, Key::Ready)
         } else {
-            tr(ctx.lang, Key::Off)
+            tr(l, Key::Off)
         },
     );
-    ctx.out.kv("Routing Mode", &gw.mode);
-    let max_keys = if gw.max_keys > 0 { gw.max_keys } else { 20 };
     ctx.out.kv(
-        "Key Pool",
+        loc(l, "Marşrut Rejimi", "Routing Mode", "Режим маршрута", "Yönlendirme Modu"),
+        t_gateway_mode(l, &gw.mode),
+    );
+    let max_keys = if gw.max_keys > 0 { gw.max_keys } else { 20 };
+    let daily_note = if gw.daily_limited_key_count > 0 {
+        format!(
+            " · {} {}",
+            gw.daily_limited_key_count,
+            loc(l, "günlük limit", "daily cap", "дн. лимит", "günlük limit")
+        )
+    } else {
+        String::new()
+    };
+    ctx.out.kv(
+        loc(l, "Açar Hovuzu", "Key Pool", "Пул ключей", "Anahtar Havuzu"),
         &format!(
-            "{} active · {} paused · {} full ({}/{} max)",
+            "{} {} · {} {} · {} {}{} ({}/{} {})",
             gw.active_key_count,
+            tr(l, Key::Active),
             gw.paused_key_count,
+            tr(l, Key::Paused),
             gw.exhausted_key_count,
+            loc(l, "limit dolub", "full", "исчерп.", "dolu"),
+            daily_note,
             gw.keys.len(),
-            max_keys
+            max_keys,
+            loc(l, "maks", "max", "макс", "maks")
         ),
     );
     let ratio = if gw.monthly_limit > 0 {
@@ -431,7 +689,7 @@ fn print_gateway_overview(ctx: &AppCtx, gw: &GatewaySnapshot) {
         0.0
     };
     ctx.out.kv(
-        "Monthly Quota",
+        loc(l, "Aylıq Kvota", "Monthly Quota", "Месячная квота", "Aylık Kota"),
         &format!(
             "{} {} / {} ({})",
             render_bar(ratio, 18, ctx.out.caps.unicode),
@@ -441,18 +699,43 @@ fn print_gateway_overview(ctx: &AppCtx, gw: &GatewaySnapshot) {
         ),
     );
     let mut scopes = Vec::new();
-    if gw.features.stories { scopes.push("Stories"); }
-    if gw.features.comments { scopes.push("Comments"); }
-    if gw.features.profiles { scopes.push("Profiles"); }
-    if gw.features.posts { scopes.push("Posts"); }
-    if gw.features.audience { scopes.push("Audience"); }
-    ctx.out.kv("Enabled Scopes", &scopes.join(", "));
-    ctx.out.kv("Default Endpoint", &gw.base_url);
+    if gw.features.stories {
+        scopes.push(t_capability(l, "stories"));
+    }
+    if gw.features.comments {
+        scopes.push(t_capability(l, "comments"));
+    }
+    if gw.features.profiles {
+        scopes.push(t_capability(l, "profiles"));
+    }
+    if gw.features.posts {
+        scopes.push(t_capability(l, "posts"));
+    }
+    if gw.features.audience {
+        scopes.push(t_capability(l, "audience"));
+    }
+    ctx.out.kv(
+        tr(l, Key::GatewayScopes),
+        if scopes.is_empty() {
+            tr(l, Key::Off)
+        } else {
+            &scopes.join(", ")
+        },
+    );
+    ctx.out.kv(
+        tr(l, Key::GatewayEndpoint),
+        if gw.base_url.trim().is_empty() {
+            tr(l, Key::NotSet)
+        } else {
+            gw.base_url.as_str()
+        },
+    );
     print_capability_coverage(ctx, gw);
     print_keys_table(ctx, gw);
 }
 
 fn print_capability_coverage(ctx: &AppCtx, gw: &GatewaySnapshot) {
+    let l = ctx.lang;
     if gw.capability_coverage.is_empty() {
         return;
     }
@@ -460,6 +743,7 @@ fn print_capability_coverage(ctx: &AppCtx, gw: &GatewaySnapshot) {
         .capability_coverage
         .iter()
         .map(|(cap, entry)| {
+            let cap_lbl = t_capability(l, cap);
             if entry.covered {
                 let provs = entry
                     .active_providers
@@ -467,40 +751,78 @@ fn print_capability_coverage(ctx: &AppCtx, gw: &GatewaySnapshot) {
                     .map(|p| provider_short_name(p))
                     .collect::<Vec<_>>()
                     .join("+");
-                format!("{}:[{}]", cap, provs)
+                format!("{}:[{}]", cap_lbl, provs)
             } else {
-                format!("{}:[-]", cap)
+                format!("{}:[-]", cap_lbl)
             }
         })
         .collect();
-    ctx.out.kv(tr(ctx.lang, Key::GatewayCoverage), &items.join("  "));
+    ctx.out.kv(tr(l, Key::GatewayCoverage), &items.join("  "));
 }
 
 fn print_providers_catalog(ctx: &AppCtx, gw: &GatewaySnapshot) {
-    ctx.out.section(tr(ctx.lang, Key::GatewayProviders));
+    let l = ctx.lang;
+    ctx.out.section(tr(l, Key::GatewayProviders));
     if gw.providers_catalog.is_empty() {
-        ctx.out.warn("No provider catalog returned by daemon.");
+        ctx.out.warn(loc(
+            l,
+            "Xidmətdən provayder kataloqu alınmadı.",
+            "No provider catalog returned by daemon.",
+            "Служба не вернула каталог провайдеров.",
+            "Servis sağlayıcı kataloğu döndürmedi.",
+        ));
         return;
     }
     let cols = vec![
         Column::new("ID", 11, 1),
-        Column::new("Provider", 12, 1),
-        Column::new("Free Quota", 12, 1),
-        Column::new("0-Cr Sync", 9, 2),
-        Column::new("Capabilities", 32, 2),
-        Column::new("Notes", 24, 3),
+        Column::new(
+            loc(l, "Provayder", "Provider", "Провайдер", "Sağlayıcı"),
+            12,
+            1,
+        ),
+        Column::new(
+            loc(l, "Pulsuz Kvota", "Free Quota", "Беспл. квота", "Ücretsiz Kota"),
+            12,
+            1,
+        ),
+        Column::new(
+            loc(l, "0-Kr Balans", "0-Cr Sync", "0-Кр Баланс", "0-Kr Bakiye"),
+            11,
+            2,
+        ),
+        Column::new(
+            loc(l, "İstifadə Sahələri", "Capabilities", "Возможности", "Kullanım Alanları"),
+            30,
+            2,
+        ),
+        Column::new(
+            loc(l, "Açar Alma Linki", "Get API Key URL", "Ссылка регистрации", "Anahtar Alma Linki"),
+            30,
+            2,
+        ),
     ];
     let rows = gw
         .providers_catalog
         .iter()
         .map(|p| {
+            let caps = p
+                .capabilities
+                .iter()
+                .map(|c| t_capability(l, c))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let url = if !p.signup_url.trim().is_empty() {
+                p.signup_url.clone()
+            } else {
+                provider_signup_url_fallback(&p.id).to_string()
+            };
             vec![
                 p.id.clone(),
                 p.name.clone(),
                 format_quota_amount(p.free_limit, &p.credits_unit),
-                if p.supports_zero_credit_sync { "yes".into() } else { "no".into() },
-                p.capabilities.join(", "),
-                p.cost_note.clone(),
+                t_yes_no(l, p.supports_zero_credit_sync).into(),
+                caps,
+                if url.is_empty() { "-".into() } else { url },
             ]
         })
         .collect::<Vec<_>>();
@@ -508,18 +830,34 @@ fn print_providers_catalog(ctx: &AppCtx, gw: &GatewaySnapshot) {
 }
 
 fn print_keys_table(ctx: &AppCtx, gw: &GatewaySnapshot) {
+    let l = ctx.lang;
     if gw.keys.is_empty() {
-        ctx.out.warn(tr(ctx.lang, Key::EmptyGatewayKeys));
+        ctx.out.warn(tr(l, Key::EmptyGatewayKeys));
         return;
     }
-    ctx.out.section("API Key Pool");
+    ctx.out.section(loc(
+        l,
+        "API Açar Hovuzu",
+        "API Key Pool",
+        "Пул API-ключей",
+        "API Anahtar Havuzu",
+    ));
     let cols = vec![
-        Column::new("Label", 14, 1),
-        Column::new("Provider", 10, 1),
-        Column::new("Key", 10, 1),
-        Column::new("Prio", 4, 2),
-        Column::new("Quota / Live", 22, 1),
-        Column::new("Status", 12, 1),
+        Column::new(loc(l, "Ad", "Label", "Метка", "Etiket"), 14, 1),
+        Column::new(
+            loc(l, "Provayder", "Provider", "Провайдер", "Sağlayıcı"),
+            10,
+            1,
+        ),
+        Column::new(loc(l, "Açar", "Key", "Ключ", "Anahtar"), 10, 1),
+        Column::new(loc(l, "Prio", "Prio", "Приор", "Önc."), 5, 2),
+        Column::new(
+            loc(l, "Aylıq / Canlı", "Monthly / Live", "Месяц / Баланс", "Aylık / Canlı"),
+            22,
+            1,
+        ),
+        Column::new(loc(l, "Günlük", "Daily", "День", "Günlük"), 11, 2),
+        Column::new(tr(l, Key::Status), 13, 1),
         Column::new("ID", 16, 3),
     ];
     let rows = gw
@@ -536,12 +874,14 @@ fn print_keys_table(ctx: &AppCtx, gw: &GatewaySnapshot) {
             } else {
                 k.credits_unit.as_str()
             };
+            let rem_lbl = loc(l, "qalıq", "rem", "ост", "kal");
             let quota_str = match k.remote_remaining {
                 Some(rem) => format!(
-                    "{} {}/{} (rem {})",
+                    "{} {}/{} ({} {})",
                     render_bar(r, 6, ctx.out.caps.unicode),
                     format_quota_amount(k.monthly_used, unit),
                     format_quota_amount(k.monthly_limit, unit),
+                    rem_lbl,
                     format_quota_amount(rem, unit)
                 ),
                 None => format!(
@@ -551,10 +891,17 @@ fn print_keys_table(ctx: &AppCtx, gw: &GatewaySnapshot) {
                     format_quota_amount(k.monthly_limit, unit)
                 ),
             };
+            let daily_str = if k.daily_limit > 0 {
+                format!("{}/{}", k.daily_used, k.daily_limit)
+            } else if k.daily_used > 0 {
+                format!("{}/∞", k.daily_used)
+            } else {
+                "∞".into()
+            };
             let prio_str = if k.priority > 0 {
                 format!("P{}", k.priority)
             } else {
-                "auto".into()
+                loc(l, "avto", "auto", "авто", "oto").into()
             };
             vec![
                 k.label.clone(),
@@ -562,7 +909,8 @@ fn print_keys_table(ctx: &AppCtx, gw: &GatewaySnapshot) {
                 k.key_masked.clone(),
                 prio_str,
                 quota_str,
-                k.status.clone(),
+                daily_str,
+                t_gateway_status(l, &k.status, k.is_daily_limit_reached).into(),
                 k.id.clone(),
             ]
         })

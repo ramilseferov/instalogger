@@ -518,13 +518,18 @@ export type RelayGatewayProviderId = 'apish' | 'extracto' | 'hasdata' | 'apify' 
 
 export interface RelayGatewayProviderCatalogItem {
   id: RelayGatewayProviderId | string;
-  display_name: string;
+  name?: string;
+  display_name?: string;
   default_base_url: string;
-  credits_unit: string;
-  default_free_limit: number;
-  supports_zero_credit_sync: boolean;
-  capabilities: string[];
+  signup_url?: string;
   docs_url?: string;
+  free_limit?: number;
+  default_free_limit?: number;
+  credits_unit: string;
+  cost_note?: string;
+  supports_zero_credit_sync: boolean;
+  key_prefix_hint?: string;
+  capabilities: string[];
 }
 
 export interface RelayGatewayCapabilityCoverageItem {
@@ -543,6 +548,11 @@ export interface RelayGatewayKeySlot {
   credits_unit?: string;
   monthly_used: number;
   monthly_limit: number;
+  daily_limit?: number;
+  daily_used?: number;
+  usage_date?: string;
+  is_daily_limit_reached?: boolean;
+  supports_zero_credit_sync?: boolean;
   status: RelayGatewayKeyStatus;
   cooldown_until: number;
   last_status: string;
@@ -568,6 +578,7 @@ export interface RelayGatewayConfig {
   keys?: RelayGatewayKeySlot[];
   max_keys?: number;
   active_key_count?: number;
+  daily_limited_key_count?: number;
   exhausted_key_count?: number;
   invalid_key_count?: number;
   paused_key_count?: number;
@@ -630,6 +641,7 @@ export interface RelayGatewayUpdatePayload {
     provider?: RelayGatewayProviderId | string;
     base_url?: string;
     monthly_limit?: number;
+    daily_limit?: number;
     priority?: number;
   };
   remove_key_id?: string;
@@ -639,8 +651,11 @@ export interface RelayGatewayUpdatePayload {
     id: string;
     plan?: RelayGatewayPlan;
     monthly_limit?: number;
+    daily_limit?: number;
     label?: string;
     priority?: number;
+    provider?: RelayGatewayProviderId | string;
+    base_url?: string;
   };
   update_key_priority?: {
     id: string;

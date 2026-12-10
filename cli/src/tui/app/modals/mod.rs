@@ -3,7 +3,7 @@ mod input;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::i18n::{tr, Key};
+use crate::i18n::{loc, tr, Key};
 use crate::tui::media_viewer::{self, MediaViewerKind};
 
 use super::{
@@ -29,7 +29,14 @@ impl App {
         }
         self.modal = Some(Modal::Input {
             title,
-            hint: "Destination path  ·  [Enter] Export  ·  [Ctrl+D] Save folder & don't ask again".into(),
+            hint: loc(
+                self.lang,
+                "Hədəf yol  ·  [Enter] İxrac  ·  [Ctrl+D] Qovluğu saxla və bir daha soruşma",
+                "Destination path  ·  [Enter] Export  ·  [Ctrl+D] Save folder & don't ask again",
+                "Путь сохранения  ·  [Enter] Экспорт  ·  [Ctrl+D] Сохранить папку и не спрашивать",
+                "Hedef yol  ·  [Enter] Dışa Aktar  ·  [Ctrl+D] Klasörü kaydet ve tekrar sorma",
+            )
+            .into(),
             value: default_path,
             masked: false,
             action,
@@ -214,7 +221,17 @@ impl App {
                     MediaViewerKind::Media => {
                         self.modal = Some(Modal::Confirm {
                             title: tr(self.lang, Key::ConfirmDeleteTitle).into(),
-                            message: format!("Delete archived media {}?", state.item_id),
+                            message: format!(
+                                "{} {}?",
+                                loc(
+                                    self.lang,
+                                    "Arxivlənmiş media silinsin:",
+                                    "Delete archived media",
+                                    "Удалить архивное медиа",
+                                    "Arşivlenen medya silinsin mi:",
+                                ),
+                                state.item_id
+                            ),
                             action: ConfirmAction::DeleteMedia {
                                 target_id: state.target_id,
                                 media_id: state.item_id,
@@ -224,7 +241,17 @@ impl App {
                     MediaViewerKind::Avatar => {
                         self.modal = Some(Modal::Confirm {
                             title: tr(self.lang, Key::ConfirmDeleteTitle).into(),
-                            message: format!("Delete avatar {}?", state.item_id),
+                            message: format!(
+                                "{} {}?",
+                                loc(
+                                    self.lang,
+                                    "Avatar silinsin:",
+                                    "Delete avatar",
+                                    "Удалить аватар",
+                                    "Avatar silinsin mi:",
+                                ),
+                                state.item_id
+                            ),
                             action: ConfirmAction::DeleteAvatar {
                                 target_id: state.target_id,
                                 filename: state.item_id,
@@ -294,7 +321,13 @@ impl App {
                     let _ = self.cfg.save();
                     self.toast(
                         ToastKind::Info,
-                        "Export folder saved (don't ask again ON — change in System → Settings)",
+                        loc(
+                            self.lang,
+                            "İxrac qovluğu saxlandı (Sistem → Ayarlar bölməsindən dəyişmək olar)",
+                            "Export folder saved (don't ask again ON — change in System → Settings)",
+                            "Папка экспорта сохранена (изменить в Система → Настройки)",
+                            "Dışa aktarma klasörü kaydedildi (Sistem → Ayarlar'dan değiştirilebilir)",
+                        ),
                     );
                     self.exec_input(action, value);
                     return;
@@ -317,6 +350,7 @@ impl App {
     }
 
     pub(in crate::tui::app) fn exec_palette_cmd(&mut self, cmd: PaletteCmd) {
+        let l = self.lang;
         match cmd {
             PaletteCmd::SwitchWorkspace(ws) => {
                 self.screen = Screen::Main;
@@ -330,19 +364,55 @@ impl App {
                 }
             }
             PaletteCmd::PauseAllDownloads => {
-                self.spawn_download_action("/api/downloads/pause-all".into(), "Paused all downloads");
+                self.spawn_download_action(
+                    "/api/downloads/pause-all".into(),
+                    loc(
+                        l,
+                        "Bütün endirmələr dayandırıldı",
+                        "Paused all downloads",
+                        "Все загрузки на паузе",
+                        "Tüm indirmeler duraklatıldı",
+                    ),
+                );
             }
             PaletteCmd::ResumeAllDownloads => {
-                self.spawn_download_action("/api/downloads/resume-all".into(), "Resumed all downloads");
+                self.spawn_download_action(
+                    "/api/downloads/resume-all".into(),
+                    loc(
+                        l,
+                        "Bütün endirmələr davam edir",
+                        "Resumed all downloads",
+                        "Все загрузки возобновлены",
+                        "Tüm indirmeler devam ediyor",
+                    ),
+                );
             }
             PaletteCmd::LockNow => self.lock_now(),
             PaletteCmd::RefreshAll => {
                 self.refresh_all();
-                self.toast(ToastKind::Info, "Refreshed all views");
+                self.toast(
+                    ToastKind::Info,
+                    loc(
+                        l,
+                        "Bütün ekranlar yeniləndi",
+                        "Refreshed all views",
+                        "Все разделы обновлены",
+                        "Tüm görünümler yenilendi",
+                    ),
+                );
             }
             PaletteCmd::TestGateway => {
                 self.workspace = Workspace::Gateway;
-                self.toast(ToastKind::Info, "Testing Cloud API...");
+                self.toast(
+                    ToastKind::Info,
+                    loc(
+                        l,
+                        "Bulud API yoxlanılır...",
+                        "Testing Cloud API...",
+                        "Проверка облачного API...",
+                        "Bulut API test ediliyor...",
+                    ),
+                );
                 let (api, tx) = (self.api.clone(), self.bg_tx.clone());
                 tokio::spawn(async move {
                     if let Ok((r, gw)) = api.test_gateway(None, None, false).await {

@@ -105,6 +105,10 @@ def current_year_month() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m")
 
 
+def current_year_month_day() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
 def mask_api_key(raw: str) -> str:
     clean = (raw or "").strip()
     if not clean:
@@ -151,9 +155,15 @@ def _provider_default_limit(provider: str, plan: str) -> int:
     return PLANS[plan]["limit"]
 
 
-def _normalize_key_slot(raw: Dict[str, Any], index: int, month_now: str) -> Optional[Dict[str, Any]]:
+def _normalize_key_slot(
+    raw: Dict[str, Any],
+    index: int,
+    month_now: str,
+    today_now: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
     if not isinstance(raw, dict):
         return None
+    today_str = today_now or current_year_month_day()
     api_key = str(raw.get("api_key") or "").strip()
     if not api_key:
         return None
@@ -186,6 +196,19 @@ def _normalize_key_slot(raw: Dict[str, Any], index: int, month_now: str) -> Opti
             status = "active"
     if status == "active" and monthly_limit > 0 and used >= monthly_limit:
         status = "quota_exceeded"
+
+    try:
+        daily_limit = max(0, min(1_000_000, int(raw.get("daily_limit") or 0)))
+    except Exception:
+        daily_limit = 0
+    stored_date = str(raw.get("usage_date") or today_str).strip()
+    try:
+        daily_used = max(0, int(raw.get("daily_used") or 0))
+    except Exception:
+        daily_used = 0
+    if stored_date != today_str:
+        daily_used = 0
+
     try:
         cooldown_until = int(raw.get("cooldown_until") or 0)
     except Exception:
@@ -224,6 +247,9 @@ def _normalize_key_slot(raw: Dict[str, Any], index: int, month_now: str) -> Opti
         "monthly_limit": monthly_limit,
         "monthly_used": used,
         "usage_month": month_now,
+        "daily_limit": daily_limit,
+        "daily_used": daily_used,
+        "usage_date": today_str,
         "status": status,
         "cooldown_until": cooldown_until,
         "last_status": str(raw.get("last_status") or "idle"),
@@ -262,6 +288,7 @@ def _persist_pool_slots(
     try:
         conn.isolation_level = None
         month_now = current_year_month()
+        today_now = current_year_month_day()
         conn.execute("BEGIN IMMEDIATE")
         try:
             merged_slots: List[Dict[str, Any]] = list(slots[:MAX_KEYS])
@@ -275,7 +302,7 @@ def _persist_pool_slots(
                         parsed = json.loads(row[0])
                         if isinstance(parsed, list):
                             for idx, item in enumerate(parsed[:MAX_KEYS]):
-                                norm = _normalize_key_slot(item, idx, month_now)
+                                norm = _normalize_key_slot(item, idx, month_now, today_now)
                                 if norm:
                                     persisted_slots.append(norm)
                     except Exception:
@@ -288,6 +315,8 @@ def _persist_pool_slots(
                     cur = dict(merged_slots[found_idx])
                     if usage_delta > 0:
                         cur["monthly_used"] = max(0, int(cur.get("monthly_used") or 0)) + int(usage_delta)
+                        cur["daily_used"] = max(0, int(cur.get("daily_used") or 0)) + int(usage_delta)
+                    cur["usage_date"] = today_now
                     if updated_slot.get("remote_remaining") is not None:
                         cur["remote_remaining"] = max(0, int(updated_slot["remote_remaining"]))
                         cur["remote_synced_at"] = updated_slot.get("remote_synced_at") or datetime.now(
@@ -325,6 +354,7 @@ def _persist_pool_slots(
                     cur["last_latency_ms"] = max(0, int(updated_slot.get("last_latency_ms") or last_latency_ms))
                     merged_slots[found_idx] = cur
                     updated_slot["monthly_used"] = cur["monthly_used"]
+                    updated_slot["daily_used"] = cur["daily_used"]
                     updated_slot["status"] = cur["status"]
 
             total_used = sum(int(k.get("monthly_used") or 0) for k in merged_slots)
@@ -371,13 +401,14 @@ def load_gateway_config(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
             conn.close()
 
     month_now = current_year_month()
+    today_now = current_year_month_day()
     mode = (settings.get("relay_api_mode") or "fallback").strip().lower()
     if mode not in ("off", "fallback", "priority"):
         mode = "fallback"
 
     default_plan = _normalize_plan(settings.get("relay_api_plan"))
-    raw_url = (settings.get("relay_api_base_url") or DEFAULT_BASE_URL).strip().rstrip("/")
-    ok_url, clean_url = validate_base_url(raw_url)
+    raw_url = (settings.get("relay_api_base_url") or "").strip().rstrip("/")
+    ok_url, clean_url = validate_base_url(raw_url) if raw_url else (False, "")
     base_url = clean_url if ok_url else DEFAULT_BASE_URL
 
     slots: List[Dict[str, Any]] = []
@@ -387,7 +418,7 @@ def load_gateway_config(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
             parsed = json.loads(raw_pool_json)
             if isinstance(parsed, list):
                 for idx, item in enumerate(parsed[:MAX_KEYS]):
-                    norm = _normalize_key_slot(item, idx, month_now)
+                    norm = _normalize_key_slot(item, idx, month_now, today_now)
                     if norm:
                         slots.append(norm)
         except Exception:
@@ -412,10 +443,14 @@ def load_gateway_config(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
                     "monthly_limit": _provider_default_limit(prov, default_plan),
                     "monthly_used": max(0, legacy_used),
                     "usage_month": month_now,
+                    "daily_limit": 0,
+                    "daily_used": 0,
+                    "usage_date": today_now,
                     "status": "active",
                 },
                 0,
                 month_now,
+                today_now,
             )
             if norm:
                 slots.append(norm)
@@ -424,7 +459,9 @@ def load_gateway_config(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
     active_slots = [
         k
         for k in slots
-        if k["status"] == "active" and (k["monthly_limit"] <= 0 or k["monthly_used"] < k["monthly_limit"])
+        if k["status"] == "active"
+        and (k["monthly_limit"] <= 0 or k["monthly_used"] < k["monthly_limit"])
+        and (int(k.get("daily_limit") or 0) <= 0 or int(k.get("daily_used") or 0) < int(k.get("daily_limit") or 0))
     ]
     usable_slots = [k for k in active_slots if k["cooldown_until"] <= now_sec]
     exhausted_count = sum(1 for k in slots if k["status"] == "quota_exceeded")
@@ -489,6 +526,7 @@ def _select_candidate_keys(
         for k in slots
         if k["status"] == "active"
         and (k["monthly_limit"] <= 0 or k["monthly_used"] < k["monthly_limit"])
+        and (int(k.get("daily_limit") or 0) <= 0 or int(k.get("daily_used") or 0) < int(k.get("daily_limit") or 0))
         and k["cooldown_until"] <= now_sec
         and (capability is None or get_adapter(k["provider"]).supports(capability))
     ]
@@ -698,7 +736,15 @@ class RelayGatewayClient:
                 s for s in capable_slots
                 if s.get("status") == "active"
                 and int(s.get("monthly_used") or 0) < int(s.get("monthly_limit") or 1)
+                and (int(s.get("daily_limit") or 0) <= 0 or int(s.get("daily_used") or 0) < int(s.get("daily_limit") or 0))
                 and int(s.get("cooldown_until") or 0) > now_epoch
+            ]
+            daily_limited_capable = [
+                s for s in capable_slots
+                if s.get("status") == "active"
+                and int(s.get("monthly_used") or 0) < int(s.get("monthly_limit") or 1)
+                and int(s.get("daily_limit") or 0) > 0
+                and int(s.get("daily_used") or 0) >= int(s.get("daily_limit") or 0)
             ]
             exhausted_capable = [
                 s for s in capable_slots
@@ -710,6 +756,7 @@ class RelayGatewayClient:
                 for s in all_slots
                 if s.get("status") == "active"
                 and int(s.get("monthly_used") or 0) < int(s.get("monthly_limit") or 1)
+                and (int(s.get("daily_limit") or 0) <= 0 or int(s.get("daily_used") or 0) < int(s.get("daily_limit") or 0))
             })
             if not capable_slots:
                 status_out = "UNSUPPORTED"
@@ -720,6 +767,11 @@ class RelayGatewayClient:
                 status_out = "RATE_LIMITED"
                 http_out = 429
                 msg = f"Capable keys for '{capability}' are cooling down after burst 429 ({len(cooling_capable)} cooling)"
+                _emit_throttled_log(f"gateway_no_keys_{capability}", 300.0, "W", msg)
+            elif daily_limited_capable and len(daily_limited_capable) + len(exhausted_capable) == len(capable_slots):
+                status_out = "RATE_LIMITED"
+                http_out = 429
+                msg = f"Daily request cap reached for '{capability}' keys ({len(daily_limited_capable)} daily-capped)"
                 _emit_throttled_log(f"gateway_no_keys_{capability}", 300.0, "W", msg)
             elif len(exhausted_capable) == len(capable_slots):
                 status_out = "QUOTA_EXCEEDED"
