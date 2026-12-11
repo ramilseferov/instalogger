@@ -695,6 +695,33 @@ pub enum GatewayKeysCmd {
         /// Routing priority 0..100 (0 = auto)
         #[arg(long)]
         priority: Option<i32>,
+        /// Comma-separated capability whitelist (e.g. stories,comments,profiles)
+        #[arg(long, value_delimiter = ',')]
+        scopes: Option<Vec<String>>,
+        /// Auto-renewal schedule (monthly, every_n_days, weekly, daily, manual)
+        #[arg(long)]
+        reset_period: Option<String>,
+        /// Custom renewal interval in days when reset_period=every_n_days (1..365)
+        #[arg(long)]
+        reset_days: Option<u32>,
+        /// Billing day of month when reset_period=monthly (1..28)
+        #[arg(long)]
+        billing_day: Option<u32>,
+        /// Auto-reactivate and reset quota on renewal period
+        #[arg(long)]
+        auto_reactivate: Option<bool>,
+        /// Automatically move key to waiting/archive queue when exhausted
+        #[arg(long)]
+        auto_archive: Option<bool>,
+        /// Automatically restore archived key on renewal period
+        #[arg(long)]
+        auto_unarchive_on_reset: Option<bool>,
+        /// Auto-restore archived key when active pool is exhausted (Standby Hot-Swap)
+        #[arg(long)]
+        standby_hotswap: Option<bool>,
+        /// Park this key directly in the waiting/archive queue
+        #[arg(long)]
+        start_archived: bool,
         #[arg(long)]
         from_file: Option<PathBuf>,
         #[arg(long)]
@@ -704,13 +731,17 @@ pub enum GatewayKeysCmd {
     Rm { key_id: String },
     /// Pause or resume an API key slot
     Pause { key_id: String },
+    /// Move an API key to the waiting/archive queue
+    Archive { key_id: String },
+    /// Restore an archived API key back to the active pool
+    Unarchive { key_id: String },
     /// Reset monthly/daily usage & cooldown for one key or --all
     Reset {
         key_id: Option<String>,
         #[arg(long)]
         all: bool,
     },
-    /// Update plan, provider, limits, label, or priority for a specific key slot
+    /// Update plan, provider, limits, scopes, renewal schedule, or archive automation for a key slot
     Plan {
         key_id: String,
         plan: String,
@@ -732,6 +763,36 @@ pub enum GatewayKeysCmd {
         /// Optional updated routing priority (0..100)
         #[arg(long)]
         priority: Option<i32>,
+        /// Comma-separated per-key capability whitelist (e.g. stories,comments)
+        #[arg(long, value_delimiter = ',')]
+        scopes: Option<Vec<String>>,
+        /// Clear per-key capability filter (allow all provider capabilities)
+        #[arg(long)]
+        clear_scopes: bool,
+        /// Auto-renewal schedule (monthly, every_n_days, weekly, daily, manual)
+        #[arg(long)]
+        reset_period: Option<String>,
+        /// Custom renewal interval in days (1..365)
+        #[arg(long)]
+        reset_days: Option<u32>,
+        /// Monthly billing reset day (1..28)
+        #[arg(long)]
+        billing_day: Option<u32>,
+        /// Auto-reactivate on renewal
+        #[arg(long)]
+        auto_reactivate: Option<bool>,
+        /// Auto-archive when quota is exhausted
+        #[arg(long)]
+        auto_archive: Option<bool>,
+        /// Auto-unarchive when renewal period arrives
+        #[arg(long)]
+        auto_unarchive_on_reset: Option<bool>,
+        /// Auto-unarchive when active pool is exhausted (Standby Hot-Swap)
+        #[arg(long)]
+        standby_hotswap: Option<bool>,
+        /// Schedule automatic unarchive N days from now (0 clears timer)
+        #[arg(long)]
+        unarchive_in_days: Option<u32>,
     },
     /// Set any custom monthly credit/call limit (1..10000000) for a key slot
     Limit { key_id: String, limit: i64 },

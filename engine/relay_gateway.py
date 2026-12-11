@@ -13,7 +13,7 @@ import sqlite3
 import sys
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -155,15 +155,123 @@ def _provider_default_limit(provider: str, plan: str) -> int:
     return PLANS[plan]["limit"]
 
 
+VALID_RESET_PERIODS = ("monthly", "every_n_days", "weekly", "daily", "manual")
+ALL_CAPABILITY_SCOPES = (
+    "profiles",
+    "posts",
+    "reels",
+    "stories",
+    "highlights",
+    "comments",
+    "tagged_posts",
+    "audience",
+)
+
+
+def _canonical_scope_for_capability(capability: str) -> str:
+    norm = str(capability or "").strip().lower()
+    if norm == "highlight_items":
+        return "highlights"
+    if norm == "post_details":
+        return "posts"
+    return norm
+
+
+def _normalize_reset_period(raw: Any) -> str:
+    norm = str(raw or "monthly").strip().lower()
+    return norm if norm in VALID_RESET_PERIODS else "monthly"
+
+
+def _normalize_enabled_capabilities(raw: Any, provider: str) -> Optional[List[str]]:
+    if raw is None:
+        return None
+    if not isinstance(raw, (list, tuple, set)):
+        return None
+    adapter = get_adapter(provider)
+    out: List[str] = []
+    seen = set()
+    for item in raw:
+        canon = _canonical_scope_for_capability(str(item or ""))
+        if canon in ALL_CAPABILITY_SCOPES and canon not in seen and adapter.supports(canon):
+            seen.add(canon)
+            out.append(canon)
+    return out
+
+
+def _compute_next_reset_at_ms(
+    reset_period: str,
+    interval_days: int = 30,
+    day_of_month: int = 1,
+    from_ms: Optional[int] = None,
+) -> int:
+    period = _normalize_reset_period(reset_period)
+    if period == "manual":
+        return 0
+    base_ms = int(from_ms if from_ms is not None and from_ms > 0 else time.time() * 1000)
+    dt = datetime.fromtimestamp(base_ms / 1000.0, tz=timezone.utc)
+    if period == "daily":
+        nxt = (dt + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        return int(nxt.timestamp() * 1000)
+    if period == "weekly":
+        days_ahead = 7 - dt.weekday()
+        nxt = (dt + timedelta(days=days_ahead)).replace(hour=0, minute=0, second=0, microsecond=0)
+        return int(nxt.timestamp() * 1000)
+    if period == "every_n_days":
+        days = max(1, min(365, int(interval_days or 30)))
+        return base_ms + days * 86_400_000
+    # monthly
+    dom = max(1, min(28, int(day_of_month or 1)))
+    cand = dt.replace(day=dom, hour=0, minute=0, second=0, microsecond=0)
+    if cand <= dt:
+        if dt.month == 12:
+            cand = cand.replace(year=dt.year + 1, month=1, day=dom)
+        else:
+            cand = cand.replace(month=dt.month + 1, day=dom)
+    return int(cand.timestamp() * 1000)
+
+
+def _slot_supports_capability(slot: Dict[str, Any], capability: Optional[str]) -> bool:
+    if not capability:
+        return True
+    adapter = get_adapter(slot.get("provider", "scraperapi"))
+    if not adapter.supports(capability):
+        return False
+    enabled = slot.get("enabled_capabilities")
+    if enabled is None:
+        return True
+    canon = _canonical_scope_for_capability(capability)
+    return canon in enabled
+
+
+def _is_slot_standby_promotable(slot: Dict[str, Any], now_sec: int, capability: Optional[str] = None) -> bool:
+    if slot.get("status") != "archived":
+        return False
+    if not bool(slot.get("auto_unarchive_when_pool_exhausted")):
+        return False
+    mlim = int(slot.get("monthly_limit") or 0)
+    mused = int(slot.get("monthly_used") or 0)
+    if mlim > 0 and mused >= mlim:
+        return False
+    dlim = int(slot.get("daily_limit") or 0)
+    dused = int(slot.get("daily_used") or 0)
+    if dlim > 0 and dused >= dlim:
+        return False
+    if int(slot.get("cooldown_until") or 0) > now_sec:
+        return False
+    return _slot_supports_capability(slot, capability)
+
+
 def _normalize_key_slot(
     raw: Dict[str, Any],
     index: int,
     month_now: str,
     today_now: Optional[str] = None,
+    now_ms: Optional[int] = None,
 ) -> Optional[Dict[str, Any]]:
     if not isinstance(raw, dict):
         return None
     today_str = today_now or current_year_month_day()
+    cur_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     api_key = str(raw.get("api_key") or "").strip()
     if not api_key:
         return None
@@ -184,18 +292,12 @@ def _normalize_key_slot(
 
     stored_month = str(raw.get("usage_month") or month_now).strip()
     status = str(raw.get("status") or "active").strip().lower()
-    if status not in ("active", "quota_exceeded", "invalid_key", "paused"):
+    if status not in ("active", "quota_exceeded", "invalid_key", "paused", "archived"):
         status = "active"
     try:
         used = max(0, int(raw.get("monthly_used") or 0))
     except Exception:
         used = 0
-    if stored_month != month_now:
-        used = 0
-        if status == "quota_exceeded":
-            status = "active"
-    if status == "active" and monthly_limit > 0 and used >= monthly_limit:
-        status = "quota_exceeded"
 
     try:
         daily_limit = max(0, min(1_000_000, int(raw.get("daily_limit") or 0)))
@@ -218,10 +320,52 @@ def _normalize_key_slot(
     except Exception:
         priority = 0
 
-    custom_base = str(raw.get("base_url") or "").strip().rstrip("/") or None
-    if custom_base:
-        ok_u, clean_u = validate_base_url(custom_base)
-        custom_base = clean_u if ok_u else None
+    # Renewal schedule & archive automation metadata
+    reset_period = _normalize_reset_period(raw.get("reset_period", raw.get("resetPeriod", "monthly")))
+    try:
+        reset_interval_days = max(1, min(365, int(raw.get("reset_interval_days", raw.get("resetIntervalDays", 30)) or 30)))
+    except Exception:
+        reset_interval_days = 30
+    try:
+        reset_day_of_month = max(1, min(28, int(raw.get("reset_day_of_month", raw.get("resetDayOfMonth", 1)) or 1)))
+    except Exception:
+        reset_day_of_month = 1
+    try:
+        next_reset_at = max(0, int(raw.get("next_reset_at", raw.get("nextResetAtMs", 0)) or 0))
+    except Exception:
+        next_reset_at = 0
+
+    auto_reactivate_on_reset = _bool_setting(
+        str(raw["auto_reactivate_on_reset"]) if "auto_reactivate_on_reset" in raw else (
+            str(raw["autoReactivateOnReset"]) if "autoReactivateOnReset" in raw else None
+        ),
+        True,
+    )
+    auto_archive_on_exhausted = _bool_setting(
+        str(raw["auto_archive_on_exhausted"]) if "auto_archive_on_exhausted" in raw else (
+            str(raw["autoArchiveOnExhausted"]) if "autoArchiveOnExhausted" in raw else None
+        ),
+        False,
+    )
+    auto_unarchive_on_reset = _bool_setting(
+        str(raw["auto_unarchive_on_reset"]) if "auto_unarchive_on_reset" in raw else (
+            str(raw["autoUnarchiveOnReset"]) if "autoUnarchiveOnReset" in raw else None
+        ),
+        True,
+    )
+    try:
+        auto_unarchive_at = max(0, int(raw.get("auto_unarchive_at", raw.get("autoUnarchiveAtMs", 0)) or 0))
+    except Exception:
+        auto_unarchive_at = 0
+    auto_unarchive_when_pool_exhausted = _bool_setting(
+        str(raw["auto_unarchive_when_pool_exhausted"]) if "auto_unarchive_when_pool_exhausted" in raw else (
+            str(raw["autoUnarchiveWhenPoolExhausted"]) if "autoUnarchiveWhenPoolExhausted" in raw else None
+        ),
+        False,
+    )
+
+    raw_enabled = raw.get("enabled_capabilities") if "enabled_capabilities" in raw else raw.get("enabledCapabilities")
+    enabled_capabilities = _normalize_enabled_capabilities(raw_enabled, provider)
 
     rem_raw = raw.get("remote_remaining")
     try:
@@ -229,6 +373,47 @@ def _normalize_key_slot(
     except Exception:
         remote_remaining = None
     remote_synced_at = str(raw.get("remote_synced_at") or "").strip() or None
+    last_error = str(raw.get("last_error") or "")[:240]
+
+    # Evaluate renewal schedule
+    renewal_due = False
+    if reset_period != "manual":
+        if next_reset_at > 0:
+            if cur_ms >= next_reset_at:
+                renewal_due = True
+        else:
+            if reset_period == "monthly" and stored_month != month_now:
+                renewal_due = True
+            next_reset_at = _compute_next_reset_at_ms(reset_period, reset_interval_days, reset_day_of_month, cur_ms)
+    else:
+        next_reset_at = 0
+
+    if renewal_due:
+        used = 0
+        daily_used = 0
+        cooldown_until = 0
+        remote_remaining = None
+        last_error = ""
+        next_reset_at = _compute_next_reset_at_ms(reset_period, reset_interval_days, reset_day_of_month, cur_ms)
+        if status == "quota_exceeded" and auto_reactivate_on_reset:
+            status = "active"
+        elif status == "archived" and auto_unarchive_on_reset:
+            status = "active"
+            auto_unarchive_at = 0
+
+    # Evaluate scheduled auto-unarchive timestamp
+    if status == "archived" and auto_unarchive_at > 0 and cur_ms >= auto_unarchive_at:
+        auto_unarchive_at = 0
+        status = "quota_exceeded" if (monthly_limit > 0 and used >= monthly_limit) else "active"
+
+    # Evaluate quota exhaustion
+    if status == "active" and monthly_limit > 0 and used >= monthly_limit:
+        status = "archived" if auto_archive_on_exhausted else "quota_exceeded"
+
+    custom_base = str(raw.get("base_url") or "").strip().rstrip("/") or None
+    if custom_base:
+        ok_u, clean_u = validate_base_url(custom_base)
+        custom_base = clean_u if ok_u else None
 
     credits_unit = str(raw.get("credits_unit") or "").strip() or str(
         PROVIDER_DEFAULTS.get(provider, {}).get("unit", "calls")
@@ -253,11 +438,21 @@ def _normalize_key_slot(
         "status": status,
         "cooldown_until": cooldown_until,
         "last_status": str(raw.get("last_status") or "idle"),
-        "last_error": str(raw.get("last_error") or "")[:240],
+        "last_error": last_error,
         "last_latency_ms": max(0, int(raw.get("last_latency_ms") or 0)),
         "remote_remaining": remote_remaining,
         "remote_synced_at": remote_synced_at,
         "priority": priority,
+        "enabled_capabilities": enabled_capabilities,
+        "reset_period": reset_period,
+        "reset_interval_days": reset_interval_days,
+        "reset_day_of_month": reset_day_of_month,
+        "next_reset_at": next_reset_at,
+        "auto_reactivate_on_reset": auto_reactivate_on_reset,
+        "auto_archive_on_exhausted": auto_archive_on_exhausted,
+        "auto_unarchive_on_reset": auto_unarchive_on_reset,
+        "auto_unarchive_at": auto_unarchive_at,
+        "auto_unarchive_when_pool_exhausted": auto_unarchive_when_pool_exhausted,
     }
 
 
@@ -328,19 +523,23 @@ def _persist_pool_slots(
                         if cur["monthly_limit"] > 0 and cur["remote_remaining"] <= cur["monthly_limit"]:
                             cur["monthly_used"] = max(0, cur["monthly_limit"] - cur["remote_remaining"])
 
+                    exhausted_status = "archived" if cur.get("auto_archive_on_exhausted") else "quota_exceeded"
                     if updated_slot.get("status") == "quota_exceeded" or (
                         cur.get("remote_remaining") is not None and cur["remote_remaining"] <= 0
                     ):
-                        cur["status"] = "quota_exceeded"
+                        cur["status"] = exhausted_status
                         cur["monthly_used"] = max(
                             int(cur.get("monthly_used") or 0),
                             int(cur.get("monthly_limit") or 0),
                         )
-                    elif updated_slot.get("status") in ("invalid_key", "paused"):
+                    elif updated_slot.get("status") in ("invalid_key", "paused", "archived"):
                         cur["status"] = updated_slot["status"]
-                    elif cur.get("status") != "paused":
+                    elif updated_slot.get("status") == "active" and cur.get("status") == "archived":
+                        cur["status"] = "active"
+                        cur["auto_unarchive_at"] = 0
+                    elif cur.get("status") not in ("paused", "archived"):
                         cur["status"] = (
-                            "quota_exceeded"
+                            exhausted_status
                             if (
                                 int(cur.get("monthly_limit") or 0) > 0
                                 and int(cur.get("monthly_used") or 0) >= int(cur.get("monthly_limit") or 0)
@@ -412,17 +611,34 @@ def load_gateway_config(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
     base_url = clean_url if ok_url else DEFAULT_BASE_URL
 
     slots: List[Dict[str, Any]] = []
+    lifecycle_changed = False
+    now_ms = int(time.time() * 1000)
     raw_pool_json = (settings.get("relay_api_keys_json") or "").strip()
     if raw_pool_json:
         try:
             parsed = json.loads(raw_pool_json)
             if isinstance(parsed, list):
                 for idx, item in enumerate(parsed[:MAX_KEYS]):
-                    norm = _normalize_key_slot(item, idx, month_now, today_now)
+                    norm = _normalize_key_slot(item, idx, month_now, today_now, now_ms=now_ms)
                     if norm:
+                        if isinstance(item, dict) and (
+                            item.get("status") != norm.get("status")
+                            or int(item.get("monthly_used") or 0) != int(norm.get("monthly_used") or 0)
+                            or int(item.get("next_reset_at") or 0) != int(norm.get("next_reset_at") or 0)
+                            or int(item.get("auto_unarchive_at") or 0) != int(norm.get("auto_unarchive_at") or 0)
+                        ):
+                            lifecycle_changed = True
                         slots.append(norm)
         except Exception:
             slots = []
+    if lifecycle_changed and slots:
+        _persist_pool_slots(
+            slots,
+            settings.get("relay_last_status") or "idle",
+            int(settings.get("relay_last_latency_ms") or "0") if str(settings.get("relay_last_latency_ms") or "0").isdigit() else 0,
+            settings.get("relay_last_error") or "",
+            db_path=db_path,
+        )
 
     if not slots:
         legacy_key = (settings.get("relay_api_key") or os.environ.get("INSTALOGGER_RELAY_API_KEY") or "").strip()
@@ -464,26 +680,36 @@ def load_gateway_config(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
         and (int(k.get("daily_limit") or 0) <= 0 or int(k.get("daily_used") or 0) < int(k.get("daily_limit") or 0))
     ]
     usable_slots = [k for k in active_slots if k["cooldown_until"] <= now_sec]
+    promotable_standby = [k for k in slots if _is_slot_standby_promotable(k, now_sec)]
     exhausted_count = sum(1 for k in slots if k["status"] == "quota_exceeded")
     invalid_count = sum(1 for k in slots if k["status"] == "invalid_key")
     paused_count = sum(1 for k in slots if k["status"] == "paused")
+    archived_count = sum(1 for k in slots if k["status"] == "archived")
 
+    non_archived = [k for k in slots if k["status"] != "archived"]
     total_used = sum(k["monthly_used"] for k in slots)
-    total_limit = sum(k["monthly_limit"] for k in slots) if slots else PLANS[default_plan]["limit"]
+    if non_archived:
+        total_limit = sum(k["monthly_limit"] for k in non_archived)
+    elif slots:
+        total_limit = sum(k["monthly_limit"] for k in slots)
+    else:
+        total_limit = PLANS[default_plan]["limit"]
     min_interval = min((PLANS[k["plan"]]["min_interval"] for k in active_slots), default=PLANS[default_plan]["min_interval"])
     primary_key = active_slots[0]["api_key"] if active_slots else (slots[0]["api_key"] if slots else "")
 
     return {
         "api_key": primary_key,
         "has_key": bool(slots),
-        "has_active_key": bool(active_slots),
-        "has_usable_key": bool(usable_slots),
+        "has_active_key": bool(active_slots or promotable_standby),
+        "has_usable_key": bool(usable_slots or promotable_standby),
         "key_masked": mask_api_key(primary_key),
         "keys": slots,
         "active_key_count": len(active_slots),
         "exhausted_key_count": exhausted_count,
         "invalid_key_count": invalid_count,
         "paused_key_count": paused_count,
+        "archived_key_count": archived_count,
+        "standby_hot_swap_count": len(promotable_standby),
         "mode": mode,
         "plan": default_plan,
         "base_url": base_url,
@@ -512,6 +738,8 @@ def _select_candidate_keys(
     cfg: Dict[str, Any],
     capability: Optional[str] = None,
     preferred_key_id: Optional[str] = None,
+    db_path: Optional[str] = None,
+    allow_standby_promotion: bool = False,
 ) -> List[Dict[str, Any]]:
     slots = list(cfg.get("keys") or [])
     if preferred_key_id:
@@ -528,7 +756,7 @@ def _select_candidate_keys(
         and (k["monthly_limit"] <= 0 or k["monthly_used"] < k["monthly_limit"])
         and (int(k.get("daily_limit") or 0) <= 0 or int(k.get("daily_used") or 0) < int(k.get("daily_limit") or 0))
         and k["cooldown_until"] <= now_sec
-        and (capability is None or get_adapter(k["provider"]).supports(capability))
+        and _slot_supports_capability(k, capability)
     ]
     order = CAPABILITY_ROUTING_ORDER.get(capability or "", [])
 
@@ -542,8 +770,36 @@ def _select_candidate_keys(
             return (0, -prio, rank, usage_ratio, k["monthly_used"])
         return (1, 0, rank, usage_ratio, k["monthly_used"])
 
-    candidates.sort(key=_sort_key)
-    return candidates
+    if candidates:
+        candidates.sort(key=_sort_key)
+        return candidates
+
+    # Standby Hot-Swap: if no active key can handle this capability, check archived keys
+    # configured with auto_unarchive_when_pool_exhausted.
+    standby = [k for k in slots if _is_slot_standby_promotable(k, now_sec, capability)]
+    if not standby:
+        return []
+    standby.sort(key=_sort_key)
+    promoted = standby[0]
+    if allow_standby_promotion:
+        promoted["status"] = "active"
+        promoted["auto_unarchive_at"] = 0
+        promoted["last_error"] = ""
+        if db_path:
+            _persist_pool_slots(
+                slots,
+                "ok",
+                0,
+                "",
+                db_path=db_path,
+                updated_slot=promoted,
+                usage_delta=0,
+            )
+        _emit_log(
+            "I",
+            f"Standby Hot-Swap promoted archived key [{promoted['provider']}:{promoted['label']}] for capability '{capability or 'any'}'",
+        )
+    return [promoted]
 
 
 def _pace(min_interval: float) -> None:
@@ -724,13 +980,19 @@ class RelayGatewayClient:
         if not all_slots:
             return "AUTH_ERROR", empty_data, {"status": "AUTH_ERROR", "http_code": 0, "latency_ms": 0, "error": "No API keys configured"}
 
-        candidates = _select_candidate_keys(cfg, capability=capability, preferred_key_id=preferred_key_id)
+        candidates = _select_candidate_keys(
+            cfg,
+            capability=capability,
+            preferred_key_id=preferred_key_id,
+            db_path=self.db_path,
+            allow_standby_promotion=True,
+        )
         if required_provider:
             candidates = [c for c in candidates if c.get("provider") == required_provider]
         if not candidates:
             now_epoch = int(time.time())
             capable_slots = [
-                s for s in all_slots if get_adapter(s.get("provider", "scraperapi")).supports(capability)
+                s for s in all_slots if _slot_supports_capability(s, capability)
             ]
             cooling_capable = [
                 s for s in capable_slots
@@ -838,7 +1100,7 @@ class RelayGatewayClient:
             }
 
             if resp.status == "QUOTA_EXCEEDED":
-                slot["status"] = "quota_exceeded"
+                slot["status"] = "archived" if slot.get("auto_archive_on_exhausted") else "quota_exceeded"
                 slot["monthly_used"] = max(slot["monthly_used"], slot["monthly_limit"])
                 slot["last_status"] = "quota_exceeded"
                 slot["last_error"] = resp.error or "Monthly quota reached"

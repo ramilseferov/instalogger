@@ -48,3 +48,7 @@ val StatusRed = Color(0xFFEF4444)
 val StatusRedLight = Color(0xFFFEE2E2)
 val StatusRedDark = Color(0xFF7F1D1D)
 val StatusRedSubtleDark = Color(0xFF351212)
+
+val AccentViolet = Color(0xFF8B5CF6)
+val AccentCyan = Color(0xFF06B6D4)
+

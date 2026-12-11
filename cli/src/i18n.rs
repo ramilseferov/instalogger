@@ -1350,6 +1350,7 @@ pub fn t_gateway_status(lang: Lang, status: &str, daily_reached: bool) -> &'stat
     match status {
         "active" => tr(lang, Key::Active),
         "paused" => tr(lang, Key::Paused),
+        "archived" => loc(lang, "Gözləmədə", "Archived", "В архиве", "Arşivde"),
         "quota_exceeded" => loc(lang, "Limit dolub", "Quota full", "Лимит исчерпан", "Kota dolu"),
         "daily_limit" => loc(
             lang,
@@ -1387,7 +1388,7 @@ pub fn t_capability(lang: Lang, cap: &str) -> &'static str {
         "stories" => loc(lang, "Hekayələr", "Stories", "Истории", "Hikayeler"),
         "highlights" => loc(lang, "Önə çıxanlar", "Highlights", "Актуальное", "Öne çıkanlar"),
         "comments" => tr(lang, Key::TabComments),
-        "tagged" => loc(lang, "Etiketlər", "Tagged", "Отметки", "Etiketlenen"),
+        "tagged" | "tagged_posts" => loc(lang, "Etiketlər", "Tagged", "Отметки", "Etiketlenen"),
         "audience" => loc(lang, "Auditoriya", "Audience", "Аудитория", "Kitle"),
         _ => loc(lang, "Digər", "Other", "Другое", "Diğer"),
     }

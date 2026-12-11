@@ -16,8 +16,10 @@ import java.net.InetAddress
 import java.net.URI
 import java.security.KeyStore
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -193,12 +195,28 @@ enum class GatewayKeyStatus(val key: String) {
     ACTIVE("active"),
     QUOTA_EXCEEDED("quota_exceeded"),
     INVALID_KEY("invalid_key"),
-    PAUSED("paused");
+    PAUSED("paused"),
+    ARCHIVED("archived");
 
     companion object {
         fun fromKey(raw: String?): GatewayKeyStatus {
             val norm = raw?.trim()?.lowercase(Locale.ROOT) ?: return ACTIVE
             return entries.firstOrNull { it.key == norm } ?: ACTIVE
+        }
+    }
+}
+
+enum class GatewayResetPeriod(val key: String) {
+    MONTHLY("monthly"),
+    EVERY_N_DAYS("every_n_days"),
+    WEEKLY("weekly"),
+    DAILY("daily"),
+    MANUAL("manual");
+
+    companion object {
+        fun fromKey(raw: String?): GatewayResetPeriod {
+            val norm = raw?.trim()?.lowercase(Locale.ROOT) ?: return MONTHLY
+            return entries.firstOrNull { it.key == norm } ?: MONTHLY
         }
     }
 }
@@ -224,7 +242,17 @@ data class GatewayKeySlot(
     val lastUsedAtMs: Long = 0L,
     val remoteRemaining: Int? = null,
     val remoteSyncedAtMs: Long = 0L,
-    val priority: Int = 0
+    val priority: Int = 0,
+    val enabledCapabilities: Set<String>? = null, // null = all provider capabilities enabled
+    val resetPeriod: GatewayResetPeriod = GatewayResetPeriod.MONTHLY,
+    val resetIntervalDays: Int = 30,
+    val resetDayOfMonth: Int = 1,
+    val nextResetAtMs: Long = 0L,
+    val autoReactivateOnReset: Boolean = true,
+    val autoArchiveOnExhausted: Boolean = false,
+    val autoUnarchiveOnReset: Boolean = true,
+    val autoUnarchiveAtMs: Long = 0L,
+    val autoUnarchiveWhenPoolExhausted: Boolean = false
 ) {
     val monthlyLimit: Int
         get() = when {
@@ -232,8 +260,36 @@ data class GatewayKeySlot(
             plan == GatewayQuotaPlan.FREE || plan == GatewayQuotaPlan.CUSTOM -> provider.defaultFreeLimit
             else -> plan.monthlyLimit
         }
+
     val capabilities: Set<String> get() = provider.capabilities
-    fun supports(capability: String): Boolean = provider.capabilities.contains(capability)
+
+    val effectiveCapabilities: Set<String>
+        get() = if (enabledCapabilities == null) {
+            provider.capabilities
+        } else {
+            provider.capabilities.filter { cap ->
+                val parent = when (cap) {
+                    "highlight_items" -> "highlights"
+                    "post_details" -> "posts"
+                    else -> cap
+                }
+                cap in enabledCapabilities || parent in enabledCapabilities
+            }.toSet()
+        }
+
+    val hasCustomScopeRestriction: Boolean
+        get() = enabledCapabilities != null && effectiveCapabilities.size < provider.capabilities.size
+
+    fun supports(capability: String): Boolean {
+        if (!provider.capabilities.contains(capability)) return false
+        val allowed = enabledCapabilities ?: return true
+        val parent = when (capability) {
+            "highlight_items" -> "highlights"
+            "post_details" -> "posts"
+            else -> capability
+        }
+        return capability in allowed || parent in allowed
+    }
 
     val remainingCredits: Int
         get() = remoteRemaining?.coerceAtLeast(0) ?: (monthlyLimit - monthlyUsed).coerceAtLeast(0)
@@ -248,11 +304,20 @@ data class GatewayKeySlot(
         get() = status == GatewayKeyStatus.QUOTA_EXCEEDED ||
             (remoteRemaining != null && remoteRemaining <= 0) ||
             (monthlyLimit > 0 && monthlyUsed >= monthlyLimit)
+    val isArchived: Boolean
+        get() = status == GatewayKeyStatus.ARCHIVED
 
     fun isInCooldown(nowMs: Long = System.currentTimeMillis()): Boolean = cooldownUntilMs > nowMs
 
     fun isUsable(nowMs: Long = System.currentTimeMillis()): Boolean =
         status == GatewayKeyStatus.ACTIVE && !isQuotaReached && !isDailyLimitReached && !isInCooldown(nowMs)
+
+    fun isStandbyPromotable(nowMs: Long = System.currentTimeMillis()): Boolean =
+        status == GatewayKeyStatus.ARCHIVED &&
+            autoUnarchiveWhenPoolExhausted &&
+            !isQuotaReached &&
+            !isDailyLimitReached &&
+            !isInCooldown(nowMs)
 }
 
 enum class GatewayFeature {
@@ -311,19 +376,29 @@ data class RelayGatewayState(
     val activeKeyCount: Int
         get() = keys.count { it.status == GatewayKeyStatus.ACTIVE && !it.isQuotaReached && !it.isDailyLimitReached }
     val exhaustedKeyCount: Int
-        get() = keys.count { it.isQuotaReached }
+        get() = keys.count { it.status != GatewayKeyStatus.ARCHIVED && it.isQuotaReached }
     val dailyLimitedKeyCount: Int
         get() = keys.count { it.status == GatewayKeyStatus.ACTIVE && !it.isQuotaReached && it.isDailyLimitReached }
     val invalidKeyCount: Int
         get() = keys.count { it.status == GatewayKeyStatus.INVALID_KEY }
     val pausedKeyCount: Int
         get() = keys.count { it.status == GatewayKeyStatus.PAUSED }
+    val archivedKeyCount: Int
+        get() = keys.count { it.status == GatewayKeyStatus.ARCHIVED }
+    val activePoolKeys: List<GatewayKeySlot>
+        get() = keys.filter { it.status != GatewayKeyStatus.ARCHIVED }
+    val archivedPoolKeys: List<GatewayKeySlot>
+        get() = keys.filter { it.status == GatewayKeyStatus.ARCHIVED }
     val hasActiveKey: Boolean
-        get() = activeKeyCount > 0
+        get() = activeKeyCount > 0 || keys.any { it.isStandbyPromotable() }
 
     val monthlyLimit: Int
         get() = if (keys.isNotEmpty()) {
-            keys.filter { it.status != GatewayKeyStatus.INVALID_KEY && it.status != GatewayKeyStatus.PAUSED }
+            keys.filter {
+                it.status != GatewayKeyStatus.INVALID_KEY &&
+                    it.status != GatewayKeyStatus.PAUSED &&
+                    it.status != GatewayKeyStatus.ARCHIVED
+            }
                 .sumOf { it.monthlyLimit }
                 .takeIf { it > 0 } ?: keys.sumOf { it.monthlyLimit }
         } else {
@@ -337,7 +412,7 @@ data class RelayGatewayState(
     val isQuotaExceeded: Boolean
         get() = isDailyQuotaExceeded || (hasKey && activeKeyCount == 0 && (exhaustedKeyCount > 0 || dailyLimitedKeyCount > 0))
     val isOperational: Boolean
-        get() = hasKey && activeKeyCount > 0 && mode != GatewayRoutingMode.OFF && !isDailyQuotaExceeded
+        get() = hasKey && hasActiveKey && mode != GatewayRoutingMode.OFF && !isDailyQuotaExceeded
 
     val supportsZeroCreditSyncCount: Int
         get() = keys.count { it.provider.supportsZeroCreditSync }
@@ -353,9 +428,8 @@ data class RelayGatewayState(
     fun hasActiveKeyFor(feature: GatewayFeature): Boolean {
         val required = RelayGatewayManager.capabilitiesForFeature(feature)
         return keys.any { slot ->
-            slot.status == GatewayKeyStatus.ACTIVE &&
-                !slot.isQuotaReached &&
-                !slot.isDailyLimitReached &&
+            ((slot.status == GatewayKeyStatus.ACTIVE && !slot.isQuotaReached && !slot.isDailyLimitReached) ||
+                slot.isStandbyPromotable()) &&
                 required.any { cap -> slot.supports(cap) }
         }
     }
@@ -482,23 +556,44 @@ class RelayGatewayManager(context: Context) {
                 if (raw.isNotBlank() && slot.isUsable(nowMs) && capOk) slot to raw else null
             }
             val order = capability?.let { GatewayProviderId.CAPABILITY_ROUTING_ORDER[it] }.orEmpty()
-            val sortedUsable = usable.sortedWith(
-                compareBy<Pair<GatewayKeySlot, String>>(
-                    { if (it.first.priority > 0) 0 else 1 },
-                    { -it.first.priority },
-                    {
-                        val idx = order.indexOf(it.first.provider)
-                        if (idx >= 0) idx else 99
-                    },
-                    { it.first.usageFraction },
-                    { it.first.monthlyUsed }
-                )
+            val candidateComparator = compareBy<Pair<GatewayKeySlot, String>>(
+                { if (it.first.priority > 0) 0 else 1 },
+                { -it.first.priority },
+                {
+                    val idx = order.indexOf(it.first.provider)
+                    if (idx >= 0) idx else 99
+                },
+                { it.first.usageFraction },
+                { it.first.monthlyUsed }
             )
-            if (sortedUsable.isNotEmpty() || !includeInactiveFallback) return sortedUsable
+            val sortedUsable = usable.sortedWith(candidateComparator)
+            if (sortedUsable.isNotEmpty()) return sortedUsable
+
+            // Standby Hot-Swap: if no active keys can serve this capability, auto-promote the
+            // highest-priority archived key with autoUnarchiveWhenPoolExhausted enabled.
+            val standbyCandidates = slots.mapNotNull { slot ->
+                val raw = secrets[slot.id]?.trim().orEmpty()
+                val capOk = capability == null || slot.supports(capability)
+                if (raw.isNotBlank() && slot.isStandbyPromotable(nowMs) && capOk) slot to raw else null
+            }.sortedWith(candidateComparator)
+            if (standbyCandidates.isNotEmpty()) {
+                val promoted = standbyCandidates.first()
+                val promotedSlot = promoted.first.copy(
+                    status = GatewayKeyStatus.ACTIVE,
+                    autoUnarchiveAtMs = 0L,
+                    cooldownUntilMs = 0L
+                )
+                val updatedSlots = slots.map { if (it.id == promotedSlot.id) promotedSlot else it }
+                prefs.edit().putString(KEY_POOL_META_JSON, serializeSlots(updatedSlots)).apply()
+                _state.value = loadStateLocked()
+                return listOf(promotedSlot to promoted.second)
+            }
+
+            if (!includeInactiveFallback) return emptyList()
             return slots.mapNotNull { slot ->
                 val raw = secrets[slot.id]?.trim().orEmpty()
                 val capOk = capability == null || slot.supports(capability)
-                if (raw.isNotBlank() && capOk) slot to raw else null
+                if (raw.isNotBlank() && slot.status != GatewayKeyStatus.ARCHIVED && capOk) slot to raw else null
             }
         }
     }
@@ -511,7 +606,17 @@ class RelayGatewayManager(context: Context) {
         baseUrl: String? = null,
         priority: Int = 0,
         monthlyLimitOverride: Int = 0,
-        dailyLimit: Int = 0
+        dailyLimit: Int = 0,
+        enabledCapabilities: Set<String>? = null,
+        resetPeriod: GatewayResetPeriod = GatewayResetPeriod.MONTHLY,
+        resetIntervalDays: Int = 30,
+        resetDayOfMonth: Int = 1,
+        autoReactivateOnReset: Boolean = true,
+        autoArchiveOnExhausted: Boolean = false,
+        autoUnarchiveOnReset: Boolean = true,
+        autoUnarchiveAtMs: Long = 0L,
+        autoUnarchiveWhenPoolExhausted: Boolean = false,
+        startArchived: Boolean = false
     ): Result<GatewayKeySlot> {
         val trimmed = rawKey.trim()
         if (trimmed.length < 8) {
@@ -525,17 +630,27 @@ class RelayGatewayManager(context: Context) {
         val resolvedProvider = provider ?: GatewayProviderId.detectFromApiKey(trimmed) ?: GatewayProviderId.SCRAPERAPI
         val cleanOverride = monthlyLimitOverride.coerceIn(0, 10_000_000)
         val cleanDailyLimit = dailyLimit.coerceIn(0, 1_000_000)
+        val cleanIntervalDays = resetIntervalDays.coerceIn(1, 365)
+        val cleanResetDay = resetDayOfMonth.coerceIn(1, 28)
+        val normalizedCaps = normalizeEnabledCapabilities(enabledCapabilities, resolvedProvider)
         val resolvedPlan = when {
             cleanOverride > 0 && plan == GatewayQuotaPlan.FREE && cleanOverride != resolvedProvider.defaultFreeLimit ->
                 GatewayQuotaPlan.CUSTOM
             else -> plan
         }
+        val nowMs = System.currentTimeMillis()
+        val nextReset = computeNextResetAtMs(
+            period = resetPeriod,
+            intervalDays = cleanIntervalDays,
+            dayOfMonth = cleanResetDay,
+            fromMs = nowMs
+        )
         synchronized(stateLock) {
             val secrets = loadSecretsLocked()
             if (secrets.values.any { it == trimmed }) {
                 return Result.failure(IllegalArgumentException("This API key is already in your pool"))
             }
-            val currentSlots = loadSlotsMetaLocked(currentYearMonth(), currentYearMonthDay()).toMutableList()
+            val currentSlots = loadSlotsMetaLocked(currentYearMonth(nowMs), currentYearMonthDay(nowMs), nowMs).toMutableList()
             if (currentSlots.size >= MAX_KEYS) {
                 return Result.failure(IllegalArgumentException("Maximum of $MAX_KEYS API keys supported"))
             }
@@ -551,12 +666,22 @@ class RelayGatewayManager(context: Context) {
                 creditsUnit = resolvedProvider.creditsUnit,
                 monthlyLimitOverride = cleanOverride,
                 monthlyUsed = 0,
-                usageMonth = currentYearMonth(),
+                usageMonth = currentYearMonth(nowMs),
                 dailyLimit = cleanDailyLimit,
                 todayUsed = 0,
-                usageDate = currentYearMonthDay(),
-                status = GatewayKeyStatus.ACTIVE,
-                priority = priority.coerceIn(0, 100)
+                usageDate = currentYearMonthDay(nowMs),
+                status = if (startArchived) GatewayKeyStatus.ARCHIVED else GatewayKeyStatus.ACTIVE,
+                priority = priority.coerceIn(0, 100),
+                enabledCapabilities = normalizedCaps,
+                resetPeriod = resetPeriod,
+                resetIntervalDays = cleanIntervalDays,
+                resetDayOfMonth = cleanResetDay,
+                nextResetAtMs = nextReset,
+                autoReactivateOnReset = autoReactivateOnReset,
+                autoArchiveOnExhausted = autoArchiveOnExhausted,
+                autoUnarchiveOnReset = autoUnarchiveOnReset,
+                autoUnarchiveAtMs = if (startArchived) autoUnarchiveAtMs.coerceAtLeast(0L) else 0L,
+                autoUnarchiveWhenPoolExhausted = autoUnarchiveWhenPoolExhausted
             )
             secrets[slotId] = trimmed
             currentSlots.add(slot)
@@ -617,6 +742,49 @@ class RelayGatewayManager(context: Context) {
         }
     }
 
+    fun archiveKey(
+        keyId: String,
+        autoUnarchiveAtMs: Long? = null,
+        autoUnarchiveOnReset: Boolean? = null,
+        autoUnarchiveWhenPoolExhausted: Boolean? = null
+    ) {
+        synchronized(stateLock) {
+            val slots = loadSlotsMetaLocked(currentYearMonth(), currentYearMonthDay()).map { slot ->
+                if (slot.id != keyId) slot
+                else slot.copy(
+                    status = GatewayKeyStatus.ARCHIVED,
+                    autoUnarchiveAtMs = autoUnarchiveAtMs?.coerceAtLeast(0L) ?: slot.autoUnarchiveAtMs,
+                    autoUnarchiveOnReset = autoUnarchiveOnReset ?: slot.autoUnarchiveOnReset,
+                    autoUnarchiveWhenPoolExhausted = autoUnarchiveWhenPoolExhausted ?: slot.autoUnarchiveWhenPoolExhausted
+                )
+            }
+            prefs.edit().putString(KEY_POOL_META_JSON, serializeSlots(slots)).apply()
+            _state.value = loadStateLocked()
+        }
+    }
+
+    fun unarchiveKey(keyId: String) {
+        synchronized(stateLock) {
+            val slots = loadSlotsMetaLocked(currentYearMonth(), currentYearMonthDay()).map { slot ->
+                if (slot.id != keyId) slot
+                else {
+                    val nextStatus = if (slot.monthlyLimit > 0 && slot.monthlyUsed >= slot.monthlyLimit) {
+                        GatewayKeyStatus.QUOTA_EXCEEDED
+                    } else {
+                        GatewayKeyStatus.ACTIVE
+                    }
+                    slot.copy(
+                        status = nextStatus,
+                        autoUnarchiveAtMs = 0L,
+                        cooldownUntilMs = 0L
+                    )
+                }
+            }
+            prefs.edit().putString(KEY_POOL_META_JSON, serializeSlots(slots)).apply()
+            _state.value = loadStateLocked()
+        }
+    }
+
     fun updateKeyMeta(
         keyId: String,
         label: String,
@@ -626,7 +794,17 @@ class RelayGatewayManager(context: Context) {
         dailyLimit: Int? = null,
         provider: GatewayProviderId? = null,
         baseUrl: String? = null,
-        clearBaseUrl: Boolean = false
+        clearBaseUrl: Boolean = false,
+        enabledCapabilities: Set<String>? = null,
+        updateEnabledCapabilities: Boolean = false,
+        resetPeriod: GatewayResetPeriod? = null,
+        resetIntervalDays: Int? = null,
+        resetDayOfMonth: Int? = null,
+        autoReactivateOnReset: Boolean? = null,
+        autoArchiveOnExhausted: Boolean? = null,
+        autoUnarchiveOnReset: Boolean? = null,
+        autoUnarchiveAtMs: Long? = null,
+        autoUnarchiveWhenPoolExhausted: Boolean? = null
     ): Result<Unit> {
         val cleanCustomUrl = if (clearBaseUrl) {
             null
@@ -642,8 +820,9 @@ class RelayGatewayManager(context: Context) {
         } else {
             null
         }
+        val nowMs = System.currentTimeMillis()
         synchronized(stateLock) {
-            val slots = loadSlotsMetaLocked(currentYearMonth(), currentYearMonthDay()).map { slot ->
+            val slots = loadSlotsMetaLocked(currentYearMonth(nowMs), currentYearMonthDay(nowMs), nowMs).map { slot ->
                 if (slot.id != keyId) slot
                 else {
                     val cleanLabel = label.trim().ifBlank { slot.label }.take(32)
@@ -662,7 +841,25 @@ class RelayGatewayManager(context: Context) {
                         plan == GatewayQuotaPlan.FREE || plan == GatewayQuotaPlan.CUSTOM -> nextProvider.defaultFreeLimit
                         else -> plan.monthlyLimit
                     }
+                    val nextPeriod = resetPeriod ?: slot.resetPeriod
+                    val nextInterval = (resetIntervalDays ?: slot.resetIntervalDays).coerceIn(1, 365)
+                    val nextDom = (resetDayOfMonth ?: slot.resetDayOfMonth).coerceIn(1, 28)
+                    val scheduleChanged = nextPeriod != slot.resetPeriod ||
+                        nextInterval != slot.resetIntervalDays ||
+                        nextDom != slot.resetDayOfMonth
+                    val nextResetAt = when {
+                        nextPeriod == GatewayResetPeriod.MANUAL -> 0L
+                        scheduleChanged || slot.nextResetAtMs <= 0L ->
+                            computeNextResetAtMs(nextPeriod, nextInterval, nextDom, nowMs)
+                        else -> slot.nextResetAtMs
+                    }
+                    val nextCaps = when {
+                        updateEnabledCapabilities -> normalizeEnabledCapabilities(enabledCapabilities, nextProvider)
+                        providerChanged -> normalizeEnabledCapabilities(slot.enabledCapabilities, nextProvider)
+                        else -> slot.enabledCapabilities
+                    }
                     val nextStatus = when {
+                        slot.status == GatewayKeyStatus.ARCHIVED -> GatewayKeyStatus.ARCHIVED
                         slot.status == GatewayKeyStatus.PAUSED -> GatewayKeyStatus.PAUSED
                         slot.status == GatewayKeyStatus.INVALID_KEY && !providerChanged -> GatewayKeyStatus.INVALID_KEY
                         effectiveLimit > 0 && slot.monthlyUsed >= effectiveLimit -> GatewayKeyStatus.QUOTA_EXCEEDED
@@ -681,7 +878,17 @@ class RelayGatewayManager(context: Context) {
                         status = nextStatus,
                         cooldownUntilMs = if (nextStatus == GatewayKeyStatus.ACTIVE && (limitIncreased || providerChanged)) 0L else slot.cooldownUntilMs,
                         lastError = if (nextStatus == GatewayKeyStatus.ACTIVE && (limitIncreased || providerChanged)) null else slot.lastError,
-                        remoteRemaining = if (providerChanged || (monthlyLimitOverride != null && monthlyLimitOverride != slot.monthlyLimitOverride)) null else slot.remoteRemaining
+                        remoteRemaining = if (providerChanged || (monthlyLimitOverride != null && monthlyLimitOverride != slot.monthlyLimitOverride)) null else slot.remoteRemaining,
+                        enabledCapabilities = nextCaps,
+                        resetPeriod = nextPeriod,
+                        resetIntervalDays = nextInterval,
+                        resetDayOfMonth = nextDom,
+                        nextResetAtMs = nextResetAt,
+                        autoReactivateOnReset = autoReactivateOnReset ?: slot.autoReactivateOnReset,
+                        autoArchiveOnExhausted = autoArchiveOnExhausted ?: slot.autoArchiveOnExhausted,
+                        autoUnarchiveOnReset = autoUnarchiveOnReset ?: slot.autoUnarchiveOnReset,
+                        autoUnarchiveAtMs = autoUnarchiveAtMs?.coerceAtLeast(0L) ?: slot.autoUnarchiveAtMs,
+                        autoUnarchiveWhenPoolExhausted = autoUnarchiveWhenPoolExhausted ?: slot.autoUnarchiveWhenPoolExhausted
                     )
                 }
             }
@@ -693,16 +900,29 @@ class RelayGatewayManager(context: Context) {
 
     fun resetKeyUsage(keyId: String) {
         synchronized(stateLock) {
-            val month = currentYearMonth()
-            val today = currentYearMonthDay()
-            val slots = loadSlotsMetaLocked(month, today).map { slot ->
+            val nowMs = System.currentTimeMillis()
+            val month = currentYearMonth(nowMs)
+            val today = currentYearMonthDay(nowMs)
+            val slots = loadSlotsMetaLocked(month, today, nowMs).map { slot ->
                 if (slot.id != keyId) slot
                 else slot.copy(
                     monthlyUsed = 0,
                     usageMonth = month,
                     todayUsed = 0,
                     usageDate = today,
-                    status = if (slot.status == GatewayKeyStatus.PAUSED) GatewayKeyStatus.PAUSED else GatewayKeyStatus.ACTIVE,
+                    remoteRemaining = null,
+                    nextResetAtMs = computeNextResetAtMs(
+                        slot.resetPeriod,
+                        slot.resetIntervalDays,
+                        slot.resetDayOfMonth,
+                        nowMs
+                    ),
+                    status = when (slot.status) {
+                        GatewayKeyStatus.PAUSED -> GatewayKeyStatus.PAUSED
+                        GatewayKeyStatus.ARCHIVED -> if (slot.autoUnarchiveOnReset) GatewayKeyStatus.ACTIVE else GatewayKeyStatus.ARCHIVED
+                        else -> GatewayKeyStatus.ACTIVE
+                    },
+                    autoUnarchiveAtMs = if (slot.status == GatewayKeyStatus.ARCHIVED && slot.autoUnarchiveOnReset) 0L else slot.autoUnarchiveAtMs,
                     cooldownUntilMs = 0L,
                     lastError = null
                 )
@@ -847,8 +1067,10 @@ class RelayGatewayManager(context: Context) {
                         (resolvedLimit > 0 && nextMonthly >= resolvedLimit)
                     val nextStatus = when {
                         markInvalidKey -> GatewayKeyStatus.INVALID_KEY
+                        limitHit && slot.autoArchiveOnExhausted -> GatewayKeyStatus.ARCHIVED
                         limitHit -> GatewayKeyStatus.QUOTA_EXCEEDED
                         slot.status == GatewayKeyStatus.PAUSED -> GatewayKeyStatus.PAUSED
+                        slot.status == GatewayKeyStatus.ARCHIVED -> GatewayKeyStatus.ARCHIVED
                         else -> GatewayKeyStatus.ACTIVE
                     }
                     val nextCooldown = if (cooldownMs > 0L) nowMs + cooldownMs else 0L
@@ -900,10 +1122,10 @@ class RelayGatewayManager(context: Context) {
         latencyMs: Long
     ) {
         synchronized(stateLock) {
-            val month = currentYearMonth()
-            val today = currentYearMonthDay()
             val nowMs = System.currentTimeMillis()
-            val slots = loadSlotsMetaLocked(month, today).map { slot ->
+            val month = currentYearMonth(nowMs)
+            val today = currentYearMonthDay(nowMs)
+            val slots = loadSlotsMetaLocked(month, today, nowMs).map { slot ->
                 if (slot.id != keyId) slot
                 else {
                     val limitOverride = if (remoteLimit != null && remoteLimit > 0) remoteLimit else slot.monthlyLimitOverride
@@ -918,6 +1140,8 @@ class RelayGatewayManager(context: Context) {
                         (effectiveLimit > 0 && syncedUsed >= effectiveLimit)
                     val nextStatus = when {
                         slot.status == GatewayKeyStatus.PAUSED -> GatewayKeyStatus.PAUSED
+                        slot.status == GatewayKeyStatus.ARCHIVED -> GatewayKeyStatus.ARCHIVED
+                        exhausted && slot.autoArchiveOnExhausted -> GatewayKeyStatus.ARCHIVED
                         exhausted -> GatewayKeyStatus.QUOTA_EXCEEDED
                         else -> GatewayKeyStatus.ACTIVE
                     }
@@ -973,17 +1197,28 @@ class RelayGatewayManager(context: Context) {
 
     fun resetMonthlyUsage() {
         synchronized(stateLock) {
-            val month = currentYearMonth()
-            val today = currentYearMonthDay()
-            val slots = loadSlotsMetaLocked(month, today).map { slot ->
+            val nowMs = System.currentTimeMillis()
+            val month = currentYearMonth(nowMs)
+            val today = currentYearMonthDay(nowMs)
+            val slots = loadSlotsMetaLocked(month, today, nowMs).map { slot ->
+                val reactivate = (slot.status == GatewayKeyStatus.QUOTA_EXCEEDED && slot.autoReactivateOnReset) ||
+                    (slot.status == GatewayKeyStatus.ARCHIVED && slot.autoUnarchiveOnReset)
                 slot.copy(
                     monthlyUsed = 0,
                     usageMonth = month,
                     todayUsed = 0,
                     usageDate = today,
-                    status = if (slot.status == GatewayKeyStatus.QUOTA_EXCEEDED) GatewayKeyStatus.ACTIVE else slot.status,
+                    remoteRemaining = null,
+                    nextResetAtMs = computeNextResetAtMs(
+                        slot.resetPeriod,
+                        slot.resetIntervalDays,
+                        slot.resetDayOfMonth,
+                        nowMs
+                    ),
+                    status = if (reactivate) GatewayKeyStatus.ACTIVE else slot.status,
+                    autoUnarchiveAtMs = if (reactivate) 0L else slot.autoUnarchiveAtMs,
                     cooldownUntilMs = 0L,
-                    lastError = if (slot.status == GatewayKeyStatus.QUOTA_EXCEEDED) null else slot.lastError
+                    lastError = if (reactivate) null else slot.lastError
                 )
             }
             prefs.edit()
@@ -999,11 +1234,16 @@ class RelayGatewayManager(context: Context) {
     }
 
     private fun ensureCurrentPeriod(current: RelayGatewayState): RelayGatewayState {
-        val month = currentYearMonth()
-        val today = currentYearMonthDay()
-        if (current.usageMonth == month && current.usageDate == today) return current
+        val nowMs = System.currentTimeMillis()
+        val month = currentYearMonth(nowMs)
+        val today = currentYearMonthDay(nowMs)
+        val hasScheduledTrigger = current.keys.any { slot ->
+            (slot.resetPeriod != GatewayResetPeriod.MANUAL && slot.nextResetAtMs in 1L..nowMs) ||
+                (slot.status == GatewayKeyStatus.ARCHIVED && slot.autoUnarchiveAtMs in 1L..nowMs)
+        }
+        if (current.usageMonth == month && current.usageDate == today && !hasScheduledTrigger) return current
         synchronized(stateLock) {
-            val refreshedSlots = loadSlotsMetaLocked(month, today)
+            val refreshedSlots = loadSlotsMetaLocked(month, today, nowMs)
             val editor = prefs.edit()
                 .putString(KEY_POOL_META_JSON, serializeSlots(refreshedSlots))
                 .putString(KEY_USAGE_MONTH, month)
@@ -1091,7 +1331,11 @@ class RelayGatewayManager(context: Context) {
         return true
     }
 
-    private fun loadSlotsMetaLocked(nowMonth: String, nowDate: String): List<GatewayKeySlot> {
+    private fun loadSlotsMetaLocked(
+        nowMonth: String,
+        nowDate: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<GatewayKeySlot> {
         val raw = prefs.getString(KEY_POOL_META_JSON, "").orEmpty()
         if (raw.isBlank()) return emptyList()
         val parsed = mutableListOf<GatewayKeySlot>()
@@ -1108,56 +1352,82 @@ class RelayGatewayManager(context: Context) {
                 val plan = GatewayQuotaPlan.fromKey(o.get("plan")?.asString)
                 val creditsUnit = o.get("creditsUnit")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() } ?: provider.creditsUnit
                 val limitOverride = (o.get("monthlyLimitOverride")?.takeIf { !it.isJsonNull }?.asInt ?: 0).coerceAtLeast(0)
-                val effectiveLimit = when {
-                    limitOverride > 0 -> limitOverride
-                    plan == GatewayQuotaPlan.FREE || plan == GatewayQuotaPlan.CUSTOM -> provider.defaultFreeLimit
-                    else -> plan.monthlyLimit
-                }
                 val slotMonth = o.get("usageMonth")?.asString ?: ""
                 val slotDate = o.get("usageDate")?.asString ?: ""
-                val rawMonthly = if (slotMonth == nowMonth) (o.get("monthlyUsed")?.asInt ?: 0).coerceAtLeast(0) else 0
+                val rawMonthly = (o.get("monthlyUsed")?.takeIf { !it.isJsonNull }?.asInt ?: 0).coerceAtLeast(0)
                 val dailyLimit = (o.get("dailyLimit")?.takeIf { !it.isJsonNull }?.asInt ?: 0).coerceIn(0, 1_000_000)
-                val rawToday = if (slotDate == nowDate) (o.get("todayUsed")?.asInt ?: 0).coerceAtLeast(0) else 0
-                var status = GatewayKeyStatus.fromKey(o.get("status")?.asString)
-                // Auto-recover QUOTA_EXCEEDED keys when a brand new calendar month starts
-                if (slotMonth.isNotBlank() && slotMonth != nowMonth && status == GatewayKeyStatus.QUOTA_EXCEEDED) {
-                    status = GatewayKeyStatus.ACTIVE
-                }
-                if (status == GatewayKeyStatus.ACTIVE && effectiveLimit > 0 && rawMonthly >= effectiveLimit) {
-                    status = GatewayKeyStatus.QUOTA_EXCEEDED
-                }
-                val cooldown = o.get("cooldownUntilMs")?.asLong ?: 0L
+                val rawToday = (o.get("todayUsed")?.takeIf { !it.isJsonNull }?.asInt ?: 0).coerceAtLeast(0)
+                val status = GatewayKeyStatus.fromKey(o.get("status")?.asString)
+                val cooldown = o.get("cooldownUntilMs")?.takeIf { !it.isJsonNull }?.asLong ?: 0L
                 val lastError = o.get("lastError")?.takeIf { !it.isJsonNull }?.asString
-                val lastLatency = o.get("lastLatencyMs")?.asLong ?: 0L
-                val lastUsed = o.get("lastUsedAtMs")?.asLong ?: 0L
+                val lastLatency = o.get("lastLatencyMs")?.takeIf { !it.isJsonNull }?.asLong ?: 0L
+                val lastUsed = o.get("lastUsedAtMs")?.takeIf { !it.isJsonNull }?.asLong ?: 0L
                 val remoteRemaining = o.get("remoteRemaining")?.takeIf { !it.isJsonNull }?.asInt
                 val remoteSyncedAtMs = o.get("remoteSyncedAtMs")?.takeIf { !it.isJsonNull }?.asLong ?: 0L
                 val priority = (o.get("priority")?.takeIf { !it.isJsonNull }?.asInt ?: 0).coerceIn(0, 100)
-                parsed.add(
-                    GatewayKeySlot(
-                        id = id,
-                        label = label,
-                        maskedKey = masked,
-                        provider = provider,
-                        baseUrl = customBase,
-                        plan = plan,
-                        creditsUnit = creditsUnit,
-                        monthlyLimitOverride = limitOverride,
-                        monthlyUsed = rawMonthly,
-                        usageMonth = nowMonth,
-                        dailyLimit = dailyLimit,
-                        todayUsed = rawToday,
-                        usageDate = nowDate,
-                        status = status,
-                        cooldownUntilMs = cooldown,
-                        lastError = lastError,
-                        lastLatencyMs = lastLatency,
-                        lastUsedAtMs = lastUsed,
-                        remoteRemaining = remoteRemaining,
-                        remoteSyncedAtMs = remoteSyncedAtMs,
-                        priority = priority
-                    )
+
+                val capsElem = o.get("enabledCapabilities") ?: o.get("enabled_capabilities")
+                val enabledCaps: Set<String>? = if (capsElem != null && capsElem.isJsonArray) {
+                    capsElem.asJsonArray.mapNotNull { it.takeIf { p -> p.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT) }
+                        .filter { it.isNotBlank() }
+                        .toSet()
+                } else {
+                    null
+                }
+                val resetPeriod = GatewayResetPeriod.fromKey(
+                    (o.get("resetPeriod") ?: o.get("reset_period"))?.takeIf { !it.isJsonNull }?.asString
                 )
+                val resetIntervalDays = ((o.get("resetIntervalDays") ?: o.get("reset_interval_days"))
+                    ?.takeIf { !it.isJsonNull }?.asInt ?: 30).coerceIn(1, 365)
+                val resetDayOfMonth = ((o.get("resetDayOfMonth") ?: o.get("reset_day_of_month"))
+                    ?.takeIf { !it.isJsonNull }?.asInt ?: 1).coerceIn(1, 28)
+                val nextResetAtMs = ((o.get("nextResetAtMs") ?: o.get("next_reset_at"))
+                    ?.takeIf { !it.isJsonNull }?.asLong ?: 0L).coerceAtLeast(0L)
+                val autoReactivateOnReset = (o.get("autoReactivateOnReset") ?: o.get("auto_reactivate_on_reset"))
+                    ?.takeIf { !it.isJsonNull }?.asBoolean ?: true
+                val autoArchiveOnExhausted = (o.get("autoArchiveOnExhausted") ?: o.get("auto_archive_on_exhausted"))
+                    ?.takeIf { !it.isJsonNull }?.asBoolean ?: false
+                val autoUnarchiveOnReset = (o.get("autoUnarchiveOnReset") ?: o.get("auto_unarchive_on_reset"))
+                    ?.takeIf { !it.isJsonNull }?.asBoolean ?: true
+                val autoUnarchiveAtMs = ((o.get("autoUnarchiveAtMs") ?: o.get("auto_unarchive_at"))
+                    ?.takeIf { !it.isJsonNull }?.asLong ?: 0L).coerceAtLeast(0L)
+                val autoUnarchiveWhenPoolExhausted = (o.get("autoUnarchiveWhenPoolExhausted") ?: o.get("auto_unarchive_when_pool_exhausted"))
+                    ?.takeIf { !it.isJsonNull }?.asBoolean ?: false
+
+                val rawSlot = GatewayKeySlot(
+                    id = id,
+                    label = label,
+                    maskedKey = masked,
+                    provider = provider,
+                    baseUrl = customBase,
+                    plan = plan,
+                    creditsUnit = creditsUnit,
+                    monthlyLimitOverride = limitOverride,
+                    monthlyUsed = rawMonthly,
+                    usageMonth = slotMonth,
+                    dailyLimit = dailyLimit,
+                    todayUsed = rawToday,
+                    usageDate = slotDate,
+                    status = status,
+                    cooldownUntilMs = cooldown,
+                    lastError = lastError,
+                    lastLatencyMs = lastLatency,
+                    lastUsedAtMs = lastUsed,
+                    remoteRemaining = remoteRemaining,
+                    remoteSyncedAtMs = remoteSyncedAtMs,
+                    priority = priority,
+                    enabledCapabilities = normalizeEnabledCapabilities(enabledCaps, provider),
+                    resetPeriod = resetPeriod,
+                    resetIntervalDays = resetIntervalDays,
+                    resetDayOfMonth = resetDayOfMonth,
+                    nextResetAtMs = nextResetAtMs,
+                    autoReactivateOnReset = autoReactivateOnReset,
+                    autoArchiveOnExhausted = autoArchiveOnExhausted,
+                    autoUnarchiveOnReset = autoUnarchiveOnReset,
+                    autoUnarchiveAtMs = autoUnarchiveAtMs,
+                    autoUnarchiveWhenPoolExhausted = autoUnarchiveWhenPoolExhausted
+                )
+                parsed.add(evaluateSlotLifecycle(rawSlot, nowMonth, nowDate, nowMs))
             }
         }
         return parsed
@@ -1188,6 +1458,20 @@ class RelayGatewayManager(context: Context) {
                 if (slot.remoteRemaining != null) addProperty("remoteRemaining", slot.remoteRemaining)
                 if (slot.remoteSyncedAtMs > 0L) addProperty("remoteSyncedAtMs", slot.remoteSyncedAtMs)
                 if (slot.priority > 0) addProperty("priority", slot.priority)
+                if (slot.enabledCapabilities != null) {
+                    val capsArr = JsonArray()
+                    slot.enabledCapabilities.sorted().forEach { capsArr.add(it) }
+                    add("enabledCapabilities", capsArr)
+                }
+                addProperty("resetPeriod", slot.resetPeriod.key)
+                addProperty("resetIntervalDays", slot.resetIntervalDays)
+                addProperty("resetDayOfMonth", slot.resetDayOfMonth)
+                if (slot.nextResetAtMs > 0L) addProperty("nextResetAtMs", slot.nextResetAtMs)
+                addProperty("autoReactivateOnReset", slot.autoReactivateOnReset)
+                addProperty("autoArchiveOnExhausted", slot.autoArchiveOnExhausted)
+                addProperty("autoUnarchiveOnReset", slot.autoUnarchiveOnReset)
+                if (slot.autoUnarchiveAtMs > 0L) addProperty("autoUnarchiveAtMs", slot.autoUnarchiveAtMs)
+                addProperty("autoUnarchiveWhenPoolExhausted", slot.autoUnarchiveWhenPoolExhausted)
             }
             arr.add(o)
         }
@@ -1466,6 +1750,176 @@ class RelayGatewayManager(context: Context) {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "instalogger_relay_gateway_aes"
         private const val ENCRYPTED_PREFIX = "enc:v1:"
+
+        private const val DAY_MS = 24L * 60L * 60L * 1000L
+
+        /**
+         * Normalizes user-provided per-key capabilities against the provider's supported set.
+         * Returns null when all top-level provider capabilities are enabled (clean default).
+         */
+        fun normalizeEnabledCapabilities(
+            raw: Set<String>?,
+            provider: GatewayProviderId
+        ): Set<String>? {
+            if (raw == null) return null
+            val topLevelProviderCaps = provider.capabilities.filterNot {
+                it == "highlight_items" || it == "post_details"
+            }.toSet()
+            val cleaned = raw.map { it.trim().lowercase(Locale.ROOT) }
+                .filter { it in topLevelProviderCaps }
+                .toSet()
+            return if (cleaned == topLevelProviderCaps) null else cleaned
+        }
+
+        /**
+         * Computes the next scheduled renewal timestamp in epoch ms for a key slot.
+         * Returns 0L for MANUAL reset period.
+         */
+        fun computeNextResetAtMs(
+            period: GatewayResetPeriod,
+            intervalDays: Int = 30,
+            dayOfMonth: Int = 1,
+            fromMs: Long = System.currentTimeMillis(),
+            timeZone: TimeZone = TimeZone.getTimeZone("UTC")
+        ): Long {
+            return when (period) {
+                GatewayResetPeriod.MANUAL -> 0L
+                GatewayResetPeriod.DAILY -> {
+                    val cal = Calendar.getInstance(timeZone).apply {
+                        timeInMillis = fromMs
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                        add(Calendar.DAY_OF_YEAR, 1)
+                    }
+                    cal.timeInMillis
+                }
+                GatewayResetPeriod.WEEKLY -> {
+                    val cal = Calendar.getInstance(timeZone).apply {
+                        timeInMillis = fromMs
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                        add(Calendar.DAY_OF_YEAR, 7)
+                    }
+                    cal.timeInMillis
+                }
+                GatewayResetPeriod.EVERY_N_DAYS -> {
+                    val safeDays = intervalDays.coerceIn(1, 365)
+                    fromMs + safeDays.toLong() * DAY_MS
+                }
+                GatewayResetPeriod.MONTHLY -> {
+                    val dom = dayOfMonth.coerceIn(1, 28)
+                    val cal = Calendar.getInstance(timeZone).apply {
+                        timeInMillis = fromMs
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                        set(Calendar.DAY_OF_MONTH, dom)
+                    }
+                    if (cal.timeInMillis <= fromMs) {
+                        cal.add(Calendar.MONTH, 1)
+                        cal.set(Calendar.DAY_OF_MONTH, dom)
+                    }
+                    cal.timeInMillis
+                }
+            }
+        }
+
+        /**
+         * Pure lifecycle evaluator handling daily counter rollover, scheduled quota renewal,
+         * automatic reactivation, and scheduled auto-unarchive.
+         */
+        fun evaluateSlotLifecycle(
+            slot: GatewayKeySlot,
+            nowMonth: String,
+            nowDate: String,
+            nowMs: Long = System.currentTimeMillis()
+        ): GatewayKeySlot {
+            var monthlyUsed = slot.monthlyUsed.coerceAtLeast(0)
+            var todayUsed = if (slot.usageDate == nowDate) slot.todayUsed.coerceAtLeast(0) else 0
+            var status = slot.status
+            var cooldownUntilMs = slot.cooldownUntilMs
+            var lastError = slot.lastError
+            var remoteRemaining = slot.remoteRemaining
+            var autoUnarchiveAtMs = slot.autoUnarchiveAtMs
+            var nextResetAtMs = slot.nextResetAtMs
+
+            // 1. Scheduled auto-unarchive timestamp check
+            if (status == GatewayKeyStatus.ARCHIVED && autoUnarchiveAtMs in 1L..nowMs) {
+                status = if (slot.monthlyLimit > 0 && monthlyUsed >= slot.monthlyLimit) {
+                    GatewayKeyStatus.QUOTA_EXCEEDED
+                } else {
+                    GatewayKeyStatus.ACTIVE
+                }
+                autoUnarchiveAtMs = 0L
+                cooldownUntilMs = 0L
+            }
+
+            // 2. Scheduled quota renewal / period rollover check
+            if (slot.resetPeriod == GatewayResetPeriod.MANUAL) {
+                nextResetAtMs = 0L
+            } else {
+                val legacyMonthlyRollover =
+                    slot.resetPeriod == GatewayResetPeriod.MONTHLY &&
+                        nextResetAtMs <= 0L &&
+                        slot.usageMonth.isNotBlank() &&
+                        slot.usageMonth != nowMonth
+                val scheduleTriggered = nextResetAtMs in 1L..nowMs
+
+                if (legacyMonthlyRollover || scheduleTriggered) {
+                    monthlyUsed = 0
+                    todayUsed = 0
+                    remoteRemaining = null
+                    cooldownUntilMs = 0L
+                    lastError = null
+                    nextResetAtMs = computeNextResetAtMs(
+                        period = slot.resetPeriod,
+                        intervalDays = slot.resetIntervalDays,
+                        dayOfMonth = slot.resetDayOfMonth,
+                        fromMs = nowMs
+                    )
+                    if (status == GatewayKeyStatus.QUOTA_EXCEEDED && slot.autoReactivateOnReset) {
+                        status = GatewayKeyStatus.ACTIVE
+                    } else if (status == GatewayKeyStatus.ARCHIVED && slot.autoUnarchiveOnReset) {
+                        status = GatewayKeyStatus.ACTIVE
+                        autoUnarchiveAtMs = 0L
+                    }
+                } else if (nextResetAtMs <= 0L) {
+                    nextResetAtMs = computeNextResetAtMs(
+                        period = slot.resetPeriod,
+                        intervalDays = slot.resetIntervalDays,
+                        dayOfMonth = slot.resetDayOfMonth,
+                        fromMs = nowMs
+                    )
+                }
+            }
+
+            // 3. Enforce quota status consistency
+            if (status == GatewayKeyStatus.ACTIVE && slot.monthlyLimit > 0 && monthlyUsed >= slot.monthlyLimit) {
+                status = if (slot.autoArchiveOnExhausted) {
+                    GatewayKeyStatus.ARCHIVED
+                } else {
+                    GatewayKeyStatus.QUOTA_EXCEEDED
+                }
+            }
+
+            return slot.copy(
+                monthlyUsed = monthlyUsed,
+                usageMonth = nowMonth,
+                todayUsed = todayUsed,
+                usageDate = nowDate,
+                status = status,
+                cooldownUntilMs = cooldownUntilMs,
+                lastError = lastError,
+                remoteRemaining = remoteRemaining,
+                nextResetAtMs = nextResetAtMs,
+                autoUnarchiveAtMs = autoUnarchiveAtMs
+            )
+        }
 
         fun currentYearMonth(nowMs: Long = System.currentTimeMillis()): String {
             return SimpleDateFormat("yyyy-MM", Locale.US).format(Date(nowMs))

@@ -44,6 +44,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.ContentCopy
@@ -60,6 +61,7 @@ import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -531,7 +533,8 @@ internal fun AddGatewayKeyBottomSheet(
         provider: GatewayProviderId,
         customBaseUrl: String?,
         monthlyLimit: Int,
-        dailyLimit: Int
+        dailyLimit: Int,
+        automation: GatewayKeyAutomationDraft
     ) -> String?
 ) {
     val context = LocalContext.current
@@ -547,6 +550,7 @@ internal fun AddGatewayKeyBottomSheet(
     var limitEditedManually by remember { mutableStateOf(false) }
     var showKeyText by remember { mutableStateOf(false) }
     var addKeyError by remember { mutableStateOf<String?>(null) }
+    var automation by remember { mutableStateOf(GatewayKeyAutomationDraft()) }
 
     val limitPresets = remember(selectedProvider) {
         linkedSetOf(
@@ -840,6 +844,28 @@ internal fun AddGatewayKeyBottomSheet(
                             placeholder = { Text(stringResource(R.string.gateway_key_daily_limit_hint)) }
                         )
                     }
+
+                    // Per-Key Capability Scopes
+                    GatewayKeyScopeSelectorSection(
+                        provider = selectedProvider,
+                        enabledCapabilities = automation.enabledCapabilities,
+                        onEnabledCapabilitiesChange = { nextCaps ->
+                            automation = automation.copy(enabledCapabilities = nextCaps)
+                        }
+                    )
+
+                    // Renewal Period & Auto-Reactivation Schedule
+                    GatewayKeyRenewalScheduleSection(
+                        draft = automation,
+                        onChange = { automation = it }
+                    )
+
+                    // Waiting / Archive Queue & Auto-Unarchive Triggers
+                    GatewayKeyArchiveAutomationSection(
+                        isAddMode = true,
+                        draft = automation,
+                        onChange = { automation = it }
+                    )
                 }
 
                 Spacer(Modifier.height(12.dp))
@@ -892,7 +918,8 @@ internal fun AddGatewayKeyBottomSheet(
                                 selectedProvider,
                                 if (selectedProvider == GatewayProviderId.CUSTOM) customBaseUrlDraft.trim().ifBlank { null } else null,
                                 parsedLimit,
-                                parsedDaily
+                                parsedDaily,
+                                automation
                             )
                             if (err != null) {
                                 addKeyError = err
@@ -924,6 +951,7 @@ internal fun EditGatewayKeyBottomSheet(
     onDismiss: () -> Unit,
     onSyncBalance: () -> Unit,
     onResetUsage: () -> Unit,
+    onToggleArchive: () -> Unit,
     onDelete: () -> Unit,
     onSave: (
         label: String,
@@ -931,7 +959,8 @@ internal fun EditGatewayKeyBottomSheet(
         customBaseUrl: String?,
         monthlyLimit: Int,
         dailyLimit: Int,
-        priority: Int
+        priority: Int,
+        automation: GatewayKeyAutomationDraft
     ) -> String?
 ) {
     val haptic = LocalHapticFeedback.current
@@ -943,6 +972,7 @@ internal fun EditGatewayKeyBottomSheet(
     var monthlyLimitText by remember(slot.id) { mutableStateOf(slot.monthlyLimit.toString()) }
     var dailyLimitText by remember(slot.id) { mutableStateOf(slot.dailyLimit.toString()) }
     var priorityText by remember(slot.id) { mutableStateOf(slot.priority.toString()) }
+    var automation by remember(slot.id) { mutableStateOf(GatewayKeyAutomationDraft.fromSlot(slot)) }
     var monthlyError by remember { mutableStateOf(false) }
     var dailyError by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
@@ -1225,6 +1255,28 @@ internal fun EditGatewayKeyBottomSheet(
                     label = { Text(stringResource(R.string.gateway_priority_label)) }
                 )
 
+                // Per-Key Capability Scopes
+                GatewayKeyScopeSelectorSection(
+                    provider = provider,
+                    enabledCapabilities = automation.enabledCapabilities,
+                    onEnabledCapabilitiesChange = { nextCaps ->
+                        automation = automation.copy(enabledCapabilities = nextCaps)
+                    }
+                )
+
+                // Renewal Period & Auto-Reactivation Schedule
+                GatewayKeyRenewalScheduleSection(
+                    draft = automation,
+                    onChange = { automation = it }
+                )
+
+                // Waiting / Archive Queue & Auto-Unarchive Triggers
+                GatewayKeyArchiveAutomationSection(
+                    isAddMode = false,
+                    draft = automation,
+                    onChange = { automation = it }
+                )
+
                 saveError?.let { err ->
                     Text(
                         text = err,
@@ -1305,6 +1357,33 @@ internal fun EditGatewayKeyBottomSheet(
                         }
                     }
 
+                    OutlinedButton(
+                        onClick = {
+                            onToggleArchive()
+                            dismiss()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("gateway_edit_archive_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (slot.isArchived) Icons.Default.Unarchive else Icons.Default.Archive,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(
+                                if (slot.isArchived) R.string.gateway_key_action_unarchive
+                                else R.string.gateway_key_action_archive
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
                     TextButton(
                         onClick = onDelete,
                         colors = ButtonDefaults.textButtonColors(contentColor = StatusRed),
@@ -1354,7 +1433,8 @@ internal fun EditGatewayKeyBottomSheet(
                             if (provider == GatewayProviderId.CUSTOM) customBaseUrl.trim().ifBlank { null } else null,
                             lim,
                             daily,
-                            prio
+                            prio,
+                            automation
                         )
                         if (err != null) {
                             saveError = err

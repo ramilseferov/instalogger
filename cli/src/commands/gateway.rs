@@ -1,3 +1,5 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use serde_json::json;
 
 use crate::api::dto::GatewaySnapshot;
@@ -243,6 +245,15 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                 limit,
                 daily_limit,
                 priority,
+                scopes,
+                reset_period,
+                reset_days,
+                billing_day,
+                auto_reactivate,
+                auto_archive,
+                auto_unarchive_on_reset,
+                standby_hotswap,
+                start_archived,
                 from_file,
                 stdin,
             } => {
@@ -268,6 +279,7 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                         None
                     }
                 });
+                let initial_status = if start_archived { "archived" } else { "active" };
                 let payload = json!({
                     "add_key": {
                         "label": label,
@@ -278,6 +290,15 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                         "monthly_limit": clamped_limit,
                         "daily_limit": clamped_daily,
                         "priority": priority,
+                        "initial_status": initial_status,
+                        "enabled_capabilities": scopes,
+                        "reset_period": reset_period,
+                        "reset_interval_days": reset_days.map(|d| d.clamp(1, 365)),
+                        "reset_day_of_month": billing_day.map(|d| d.clamp(1, 28)),
+                        "auto_reactivate_on_reset": auto_reactivate,
+                        "auto_archive_on_exhausted": auto_archive,
+                        "auto_unarchive_on_reset": auto_unarchive_on_reset,
+                        "auto_unarchive_when_pool_exhausted": standby_hotswap,
                     }
                 });
                 let gw = with_auth(ctx, || ctx.api.update_gateway(payload.clone())).await?;
@@ -338,6 +359,42 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                 }
                 Ok(())
             }
+            GatewayKeysCmd::Archive { key_id } => {
+                let gw = with_auth(ctx, || {
+                    ctx.api.update_gateway(json!({ "archive_key_id": key_id }))
+                })
+                .await?;
+                if ctx.out.json {
+                    ctx.out.print_json(&gw);
+                } else {
+                    ctx.out.ok(loc(
+                        l,
+                        "API açarı gözləmə / arxiv növbəsinə köçürüldü.",
+                        "API key moved to waiting / archive queue.",
+                        "API-ключ перемещён в очередь ожидания / архив.",
+                        "API anahtarı bekleme / arşiv kuyruğuna taşındı.",
+                    ));
+                }
+                Ok(())
+            }
+            GatewayKeysCmd::Unarchive { key_id } => {
+                let gw = with_auth(ctx, || {
+                    ctx.api.update_gateway(json!({ "unarchive_key_id": key_id }))
+                })
+                .await?;
+                if ctx.out.json {
+                    ctx.out.print_json(&gw);
+                } else {
+                    ctx.out.ok(loc(
+                        l,
+                        "API açarı arxivdən çıxarıldı və aktiv edildi.",
+                        "API key restored from archive to active pool.",
+                        "API-ключ восстановлен из архива в активный пул.",
+                        "API anahtarı arşivden çıkarılıp aktifleştirildi.",
+                    ));
+                }
+                Ok(())
+            }
             GatewayKeysCmd::Reset { key_id, all } => {
                 let payload = if all {
                     json!({ "reset_usage": true })
@@ -378,9 +435,30 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                 base_url,
                 label,
                 priority,
+                scopes,
+                clear_scopes,
+                reset_period,
+                reset_days,
+                billing_day,
+                auto_reactivate,
+                auto_archive,
+                auto_unarchive_on_reset,
+                standby_hotswap,
+                unarchive_in_days,
             } => {
                 let clamped_limit = limit.filter(|&v| v > 0).map(|v| v.clamp(1, 10_000_000));
                 let clamped_daily = daily_limit.map(|v| v.clamp(0, 1_000_000));
+                let auto_unarchive_at = unarchive_in_days.map(|days| {
+                    if days == 0 {
+                        0_i64
+                    } else {
+                        let now_ms = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map(|d| d.as_millis() as i64)
+                            .unwrap_or(0);
+                        now_ms + (days as i64) * 86_400_000
+                    }
+                });
                 let payload = json!({
                     "update_key_plan": {
                         "id": key_id,
@@ -391,6 +469,16 @@ pub async fn run(ctx: &AppCtx, action: GatewayCmd) -> Result<(), ApiError> {
                         "base_url": base_url,
                         "label": label,
                         "priority": priority.map(|p| p.clamp(0, 100)),
+                        "enabled_capabilities": scopes,
+                        "clear_capability_filter": clear_scopes,
+                        "reset_period": reset_period,
+                        "reset_interval_days": reset_days.map(|d| d.clamp(1, 365)),
+                        "reset_day_of_month": billing_day.map(|d| d.clamp(1, 28)),
+                        "auto_reactivate_on_reset": auto_reactivate,
+                        "auto_archive_on_exhausted": auto_archive,
+                        "auto_unarchive_on_reset": auto_unarchive_on_reset,
+                        "auto_unarchive_at": auto_unarchive_at,
+                        "auto_unarchive_when_pool_exhausted": standby_hotswap,
                     }
                 });
                 let gw = with_auth(ctx, || ctx.api.update_gateway(payload.clone())).await?;
@@ -667,10 +755,19 @@ fn print_gateway_overview(ctx: &AppCtx, gw: &GatewaySnapshot) {
     } else {
         String::new()
     };
+    let archived_note = if gw.archived_key_count > 0 {
+        format!(
+            " · {} {}",
+            gw.archived_key_count,
+            loc(l, "arxivdə", "archived", "в архиве", "arşivde")
+        )
+    } else {
+        String::new()
+    };
     ctx.out.kv(
         loc(l, "Açar Hovuzu", "Key Pool", "Пул ключей", "Anahtar Havuzu"),
         &format!(
-            "{} {} · {} {} · {} {}{} ({}/{} {})",
+            "{} {} · {} {} · {} {}{}{} ({}/{} {})",
             gw.active_key_count,
             tr(l, Key::Active),
             gw.paused_key_count,
@@ -678,6 +775,7 @@ fn print_gateway_overview(ctx: &AppCtx, gw: &GatewaySnapshot) {
             gw.exhausted_key_count,
             loc(l, "limit dolub", "full", "исчерп.", "dolu"),
             daily_note,
+            archived_note,
             gw.keys.len(),
             max_keys,
             loc(l, "maks", "max", "макс", "maks")
@@ -858,6 +956,7 @@ fn print_keys_table(ctx: &AppCtx, gw: &GatewaySnapshot) {
             1,
         ),
         Column::new(loc(l, "Günlük", "Daily", "День", "Günlük"), 11, 2),
+        Column::new(loc(l, "Yeniləmə / Sahə", "Schedule / Scopes", "Сброс / Обл.", "Yenileme / Alan"), 18, 2),
         Column::new(tr(l, Key::Status), 13, 1),
         Column::new("ID", 16, 3),
     ];
@@ -904,6 +1003,23 @@ fn print_keys_table(ctx: &AppCtx, gw: &GatewaySnapshot) {
             } else {
                 loc(l, "avto", "auto", "авто", "oto").into()
             };
+            let period_tag = match k.reset_period.as_str() {
+                "every_n_days" => format!("{}d", k.reset_interval_days.max(1)),
+                "weekly" => "7d".into(),
+                "daily" => "1d".into(),
+                "manual" => "manual".into(),
+                _ => format!("m:{}", k.reset_day_of_month.clamp(1, 28)),
+            };
+            let scope_tag = match &k.enabled_capabilities {
+                Some(caps) if !caps.is_empty() => format!(" · {}sc", caps.len()),
+                _ => String::new(),
+            };
+            let swap_tag = if k.auto_unarchive_when_pool_exhausted {
+                " · ⚡"
+            } else {
+                ""
+            };
+            let schedule_str = format!("{}{}{}", period_tag, scope_tag, swap_tag);
             vec![
                 k.label.clone(),
                 provider_short_name(&k.provider).to_string(),
@@ -911,6 +1027,7 @@ fn print_keys_table(ctx: &AppCtx, gw: &GatewaySnapshot) {
                 prio_str,
                 quota_str,
                 daily_str,
+                schedule_str,
                 t_gateway_status(l, &k.status, k.is_daily_limit_reached).into(),
                 k.id.clone(),
             ]

@@ -607,6 +607,7 @@ fun ProfileDetailScreen(
                         highlightMedia = allHighlightMedia,
                         reposts = reposts,
                         changeLogs = logs,
+                        comments = allComments,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                     )
                 }

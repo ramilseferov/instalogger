@@ -350,7 +350,21 @@ pub struct ActivityCategoryCounts {
     #[serde(default)]
     pub reposts: u32,
     #[serde(default)]
+    pub comments: u32,
+    #[serde(default)]
     pub changes: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TimeOfDayBreakdown {
+    #[serde(default)]
+    pub morning: u32,
+    #[serde(default)]
+    pub afternoon: u32,
+    #[serde(default)]
+    pub evening: u32,
+    #[serde(default)]
+    pub night: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -367,6 +381,8 @@ pub struct ActivityDayCell {
     pub stories: u32,
     #[serde(default)]
     pub reposts: u32,
+    #[serde(default)]
+    pub comments: u32,
     #[serde(default)]
     pub changes: u32,
 }
@@ -391,6 +407,28 @@ pub struct ActivityHeatmapSummary {
     pub longest_streak_days: u32,
     #[serde(default)]
     pub by_category: ActivityCategoryCounts,
+    #[serde(default)]
+    pub hourly_totals: Vec<u32>,
+    #[serde(default)]
+    pub weekday_totals: Vec<u32>,
+    #[serde(default)]
+    pub time_of_day: TimeOfDayBreakdown,
+    #[serde(default)]
+    pub chronotype: String,
+    #[serde(default)]
+    pub weekday_events: u32,
+    #[serde(default)]
+    pub weekend_events: u32,
+    #[serde(default)]
+    pub weekend_activity_pct: f64,
+    #[serde(default)]
+    pub consistency_score: u8,
+    #[serde(default)]
+    pub avg_per_active_day: f64,
+    #[serde(default)]
+    pub trend_delta_pct: Option<i32>,
+    #[serde(default)]
+    pub quietest_hour_start: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

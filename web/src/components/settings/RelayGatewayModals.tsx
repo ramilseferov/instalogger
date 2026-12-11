@@ -3,9 +3,15 @@ import {
   RelayGatewayKeySlot,
   RelayGatewayPlan,
   RelayGatewayProviderId,
+  RelayGatewayResetPeriod,
 } from '../../types';
 import {
+  Archive,
+  ArchiveRestore,
+  Bookmark,
+  CalendarClock,
   Check,
+  Clock,
   Copy,
   ExternalLink,
   Film,
@@ -20,8 +26,8 @@ import {
   Trash2,
   User,
   Users,
-  Bookmark,
   X,
+  Zap,
 } from 'lucide-react';
 
 export const LIMIT_PRESETS: { value: number; label: string }[] = [
@@ -55,6 +61,27 @@ export const PROVIDER_DEFAULT_LIMITS: Record<string, number> = {
   scraperapi: 1_000,
   custom: 1_000,
 };
+
+export const PROVIDER_CAPABILITIES: Record<string, string[]> = {
+  apish: ['profiles', 'posts', 'reels', 'highlights', 'comments'],
+  extracto: ['stories', 'profiles', 'posts', 'comments'],
+  hasdata: ['comments', 'profiles', 'posts', 'reels'],
+  apify: ['profiles', 'posts', 'reels', 'tagged_posts', 'comments'],
+  scraperapi: ['profiles', 'posts', 'reels', 'stories', 'highlights', 'comments', 'tagged_posts', 'audience'],
+  custom: ['profiles', 'posts', 'reels', 'stories', 'highlights', 'comments', 'tagged_posts', 'audience'],
+};
+
+export const RESET_PERIOD_OPTIONS: RelayGatewayResetPeriod[] = [
+  'monthly',
+  'every_n_days',
+  'weekly',
+  'daily',
+  'manual',
+];
+
+export const INTERVAL_DAY_PRESETS = [7, 14, 30, 60, 90];
+
+export const UNARCHIVE_DELAY_PRESETS = [0, 1, 3, 7, 14, 30];
 
 export interface ProviderShowcaseItem {
   id: RelayGatewayProviderId;
@@ -188,7 +215,32 @@ export function formatCredits(value: number, unit?: string): string {
   return value.toLocaleString();
 }
 
-const CAP_ICONS: Record<string, React.ComponentType<{ size?: number; className?: string }>> = {
+export function formatRelativeCountdown(epochMs?: number, nowMs = Date.now()): string | null {
+  if (!epochMs || epochMs <= 0) return null;
+  const diff = epochMs - nowMs;
+  if (diff <= 0) return '<1h';
+  const totalMinutes = Math.floor(diff / 60_000);
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+  if (days >= 2) return `${days}d`;
+  if (days === 1) return hours > 0 ? `1d ${hours}h` : '1d';
+  if (hours >= 1) return `${hours}h`;
+  return `${Math.max(1, totalMinutes)}m`;
+}
+
+export function formatShortDate(epochMs?: number): string {
+  if (!epochMs || epochMs <= 0) return '—';
+  try {
+    return new Date(epochMs).toLocaleDateString(undefined, {
+      month: 'short',
+      day: 'numeric',
+    });
+  } catch {
+    return '—';
+  }
+}
+
+export const CAP_ICONS: Record<string, React.ComponentType<{ size?: number; className?: string }>> = {
   profiles: User,
   posts: LayoutGrid,
   reels: Film,
@@ -197,6 +249,334 @@ const CAP_ICONS: Record<string, React.ComponentType<{ size?: number; className?:
   comments: MessageCircle,
   tagged_posts: Tag,
   audience: Users,
+};
+
+export interface GatewayAutomationLabels {
+  scopesTitle: string;
+  scopesSubtitle: string;
+  scopesAll: string;
+  renewalTitle: string;
+  renewalPeriodLabel: string;
+  periodLabels: Record<RelayGatewayResetPeriod, string>;
+  billingDayLabel: string;
+  intervalDaysLabel: string;
+  autoReactivateLabel: string;
+  autoArchiveExhaustedLabel: string;
+  archiveAutomationTitle: string;
+  autoUnarchiveOnResetLabel: string;
+  autoUnarchiveHotSwapLabel: string;
+  autoUnarchiveDelayLabel: string;
+  delayOff: string;
+  scheduledFor: (dateStr: string, rel: string) => string;
+  addToWaitingQueue?: string;
+}
+
+export interface GatewayAutomationState {
+  enabledCapabilities: string[] | null; // null = all supported
+  resetPeriod: RelayGatewayResetPeriod;
+  resetIntervalDays: number;
+  resetDayOfMonth: number;
+  autoReactivateOnReset: boolean;
+  autoArchiveOnExhausted: boolean;
+  autoUnarchiveOnReset: boolean;
+  autoUnarchiveAt: number;
+  autoUnarchiveWhenPoolExhausted: boolean;
+  startArchived?: boolean;
+}
+
+interface GatewayAutomationSectionsProps {
+  provider: RelayGatewayProviderId | string;
+  state: GatewayAutomationState;
+  onChange: (next: GatewayAutomationState) => void;
+  caps: Record<string, string>;
+  labels: GatewayAutomationLabels;
+  showStartArchivedToggle?: boolean;
+}
+
+export const GatewayAutomationSections: React.FC<GatewayAutomationSectionsProps> = ({
+  provider,
+  state,
+  onChange,
+  caps,
+  labels,
+  showStartArchivedToggle = false,
+}) => {
+  const supported = PROVIDER_CAPABILITIES[provider] || PROVIDER_CAPABILITIES.custom;
+  const allSelected = state.enabledCapabilities === null;
+  const selectedSet = new Set(allSelected ? supported : state.enabledCapabilities || []);
+
+  const toggleCap = (cap: string) => {
+    const next = new Set(selectedSet);
+    if (next.has(cap)) {
+      if (next.size <= 1) return; // keep at least one capability active
+      next.delete(cap);
+    } else {
+      next.add(cap);
+    }
+    const coversAll = supported.every((c) => next.has(c));
+    onChange({
+      ...state,
+      enabledCapabilities: coversAll ? null : Array.from(next),
+    });
+  };
+
+  const applyDelayDays = (days: number) => {
+    onChange({
+      ...state,
+      autoUnarchiveAt: days > 0 ? Date.now() + days * 86_400_000 : 0,
+    });
+  };
+
+  const currentRel = formatRelativeCountdown(state.autoUnarchiveAt);
+
+  return (
+    <div className="space-y-3.5">
+      {/* 1. Per-Key Capability Scopes */}
+      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 p-3 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <div className="text-xs font-semibold text-[var(--text-primary)]">
+              {labels.scopesTitle}
+            </div>
+            <div className="text-[11px] text-[var(--text-muted)]">{labels.scopesSubtitle}</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onChange({ ...state, enabledCapabilities: null })}
+            className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+              allSelected
+                ? 'border-[#0C7FF2] bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            {labels.scopesAll}
+          </button>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {supported.map((cap) => {
+            const active = selectedSet.has(cap);
+            const CapIcon = CAP_ICONS[cap] || Sparkles;
+            return (
+              <button
+                key={cap}
+                type="button"
+                onClick={() => toggleCap(cap)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-medium transition-all duration-150 ${
+                  active
+                    ? 'border-[#0C7FF2]/55 bg-[#0C7FF2]/12 text-[#0C7FF2] dark:text-[#58A6FF]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 text-[var(--text-muted)] hover:text-[var(--text-primary)] opacity-70'
+                }`}
+              >
+                <CapIcon size={12} />
+                <span>{caps[cap] || cap}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 2. Auto-Renewal & Quota Reset Schedule */}
+      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 p-3 space-y-2.5">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+          <CalendarClock size={14} className="text-[#0C7FF2]" />
+          <span>{labels.renewalTitle}</span>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="text-[11px] text-[var(--text-muted)]">{labels.renewalPeriodLabel}</div>
+          <div className="flex flex-wrap gap-1">
+            {RESET_PERIOD_OPTIONS.map((period) => {
+              const active = state.resetPeriod === period;
+              return (
+                <button
+                  key={period}
+                  type="button"
+                  onClick={() => onChange({ ...state, resetPeriod: period })}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                    active
+                      ? 'border-[#0C7FF2] bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {labels.periodLabels[period]}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {state.resetPeriod === 'monthly' && (
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <span className="text-[11px] text-[var(--text-secondary)]">
+              {labels.billingDayLabel}
+            </span>
+            <input
+              type="number"
+              min={1}
+              max={28}
+              value={state.resetDayOfMonth}
+              onChange={(e) => {
+                const v = Number.parseInt(e.target.value, 10);
+                onChange({
+                  ...state,
+                  resetDayOfMonth: Number.isFinite(v) ? Math.max(1, Math.min(28, v)) : 1,
+                });
+              }}
+              className="w-20 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-mono text-center text-[var(--text-primary)] focus:outline-none focus:border-[#0C7FF2]"
+            />
+          </div>
+        )}
+
+        {state.resetPeriod === 'every_n_days' && (
+          <div className="space-y-1.5 pt-0.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-[var(--text-secondary)]">
+                {labels.intervalDaysLabel}
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={365}
+                value={state.resetIntervalDays}
+                onChange={(e) => {
+                  const v = Number.parseInt(e.target.value, 10);
+                  onChange({
+                    ...state,
+                    resetIntervalDays: Number.isFinite(v) ? Math.max(1, Math.min(365, v)) : 30,
+                  });
+                }}
+                className="w-20 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-mono text-center text-[var(--text-primary)] focus:outline-none focus:border-[#0C7FF2]"
+              />
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {INTERVAL_DAY_PRESETS.map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => onChange({ ...state, resetIntervalDays: d })}
+                  className={`px-2 py-0.5 rounded-md border text-[11px] font-mono transition-colors ${
+                    state.resetIntervalDays === d
+                      ? 'border-[#0C7FF2] bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {d}d
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-1.5 pt-1">
+          <label className="flex items-center justify-between gap-2 cursor-pointer text-xs text-[var(--text-primary)]">
+            <span>{labels.autoReactivateLabel}</span>
+            <input
+              type="checkbox"
+              checked={state.autoReactivateOnReset}
+              onChange={(e) =>
+                onChange({ ...state, autoReactivateOnReset: e.target.checked })
+              }
+              className="accent-[#0C7FF2] h-4 w-4 rounded"
+            />
+          </label>
+          <label className="flex items-center justify-between gap-2 cursor-pointer text-xs text-[var(--text-primary)]">
+            <span>{labels.autoArchiveExhaustedLabel}</span>
+            <input
+              type="checkbox"
+              checked={state.autoArchiveOnExhausted}
+              onChange={(e) =>
+                onChange({ ...state, autoArchiveOnExhausted: e.target.checked })
+              }
+              className="accent-[#0C7FF2] h-4 w-4 rounded"
+            />
+          </label>
+        </div>
+      </div>
+
+      {/* 3. Waiting Queue / Archive Automation */}
+      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 p-3 space-y-2.5">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+          <Archive size={14} className="text-violet-500" />
+          <span>{labels.archiveAutomationTitle}</span>
+        </div>
+
+        <div className="space-y-1.5">
+          {showStartArchivedToggle && labels.addToWaitingQueue && (
+            <label className="flex items-center justify-between gap-2 cursor-pointer text-xs text-[var(--text-primary)]">
+              <span>{labels.addToWaitingQueue}</span>
+              <input
+                type="checkbox"
+                checked={Boolean(state.startArchived)}
+                onChange={(e) =>
+                  onChange({ ...state, startArchived: e.target.checked })
+                }
+                className="accent-violet-500 h-4 w-4 rounded"
+              />
+            </label>
+          )}
+          <label className="flex items-center justify-between gap-2 cursor-pointer text-xs text-[var(--text-primary)]">
+            <span>{labels.autoUnarchiveOnResetLabel}</span>
+            <input
+              type="checkbox"
+              checked={state.autoUnarchiveOnReset}
+              onChange={(e) =>
+                onChange({ ...state, autoUnarchiveOnReset: e.target.checked })
+              }
+              className="accent-[#0C7FF2] h-4 w-4 rounded"
+            />
+          </label>
+          <label className="flex items-center justify-between gap-2 cursor-pointer text-xs text-[var(--text-primary)]">
+            <span className="inline-flex items-center gap-1">
+              <Zap size={12} className="text-amber-500 shrink-0" />
+              {labels.autoUnarchiveHotSwapLabel}
+            </span>
+            <input
+              type="checkbox"
+              checked={state.autoUnarchiveWhenPoolExhausted}
+              onChange={(e) =>
+                onChange({ ...state, autoUnarchiveWhenPoolExhausted: e.target.checked })
+              }
+              className="accent-[#0C7FF2] h-4 w-4 rounded"
+            />
+          </label>
+        </div>
+
+        <div className="space-y-1.5 pt-0.5">
+          <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+            <span className="inline-flex items-center gap-1">
+              <Clock size={11} />
+              {labels.autoUnarchiveDelayLabel}
+            </span>
+            {state.autoUnarchiveAt > 0 && currentRel && (
+              <span className="text-violet-600 dark:text-violet-400 font-medium">
+                {labels.scheduledFor(formatShortDate(state.autoUnarchiveAt), currentRel)}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {UNARCHIVE_DELAY_PRESETS.map((days) => {
+              const isOff = days === 0 && state.autoUnarchiveAt <= 0;
+              return (
+                <button
+                  key={days}
+                  type="button"
+                  onClick={() => applyDelayDays(days)}
+                  className={`px-2 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                    isOff
+                      ? 'border-violet-500/60 bg-violet-500/12 text-violet-700 dark:text-violet-300'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {days === 0 ? labels.delayOff : `+${days}d`}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 };
 
 interface GetApiKeyModalProps {
@@ -383,6 +763,8 @@ interface EditGatewayKeyModalProps {
   saving: boolean;
   syncingThis: boolean;
   syncFeedback: string | null;
+  caps: Record<string, string>;
+  automationLabels: GatewayAutomationLabels;
   labels: {
     title: string;
     subtitle: string;
@@ -398,6 +780,8 @@ interface EditGatewayKeyModalProps {
     quickActions: string;
     syncBalance: string;
     reset: string;
+    archive: string;
+    unarchive: string;
     remove: string;
     cancel: string;
     save: string;
@@ -405,6 +789,7 @@ interface EditGatewayKeyModalProps {
   onClose: () => void;
   onSyncBalance: () => void;
   onResetUsage: () => void;
+  onToggleArchive: () => void;
   onDelete: () => void;
   onSave: (payload: {
     label: string;
@@ -413,6 +798,16 @@ interface EditGatewayKeyModalProps {
     monthly_limit: number;
     daily_limit: number;
     priority: number;
+    enabled_capabilities?: string[];
+    clear_capability_filter?: boolean;
+    reset_period: RelayGatewayResetPeriod;
+    reset_interval_days: number;
+    reset_day_of_month: number;
+    auto_reactivate_on_reset: boolean;
+    auto_archive_on_exhausted: boolean;
+    auto_unarchive_on_reset: boolean;
+    auto_unarchive_at: number;
+    auto_unarchive_when_pool_exhausted: boolean;
   }) => void;
 }
 
@@ -421,10 +816,13 @@ export const EditGatewayKeyModal: React.FC<EditGatewayKeyModalProps> = ({
   saving,
   syncingThis,
   syncFeedback,
+  caps,
+  automationLabels,
   labels,
   onClose,
   onSyncBalance,
   onResetUsage,
+  onToggleArchive,
   onDelete,
   onSave,
 }) => {
@@ -436,6 +834,20 @@ export const EditGatewayKeyModal: React.FC<EditGatewayKeyModalProps> = ({
   const [monthlyLimit, setMonthlyLimit] = useState(String(slot.monthly_limit || 1_000));
   const [dailyLimit, setDailyLimit] = useState(String(slot.daily_limit ?? 0));
   const [priority, setPriority] = useState(String(slot.priority ?? 0));
+  const [automation, setAutomation] = useState<GatewayAutomationState>({
+    enabledCapabilities:
+      slot.enabled_capabilities && slot.enabled_capabilities.length > 0
+        ? slot.enabled_capabilities
+        : null,
+    resetPeriod: slot.reset_period || 'monthly',
+    resetIntervalDays: slot.reset_interval_days || 30,
+    resetDayOfMonth: slot.reset_day_of_month || 1,
+    autoReactivateOnReset: slot.auto_reactivate_on_reset ?? true,
+    autoArchiveOnExhausted: slot.auto_archive_on_exhausted ?? false,
+    autoUnarchiveOnReset: slot.auto_unarchive_on_reset ?? true,
+    autoUnarchiveAt: slot.auto_unarchive_at ?? 0,
+    autoUnarchiveWhenPoolExhausted: slot.auto_unarchive_when_pool_exhausted ?? false,
+  });
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -446,6 +858,7 @@ export const EditGatewayKeyModal: React.FC<EditGatewayKeyModalProps> = ({
   }, [onClose]);
 
   const supportsSync = ZERO_CREDIT_PROVIDERS.has(slot.provider || 'scraperapi');
+  const isArchived = slot.status === 'archived';
 
   const handleSubmit = () => {
     const rawMonthly = Number.parseInt(monthlyLimit.replace(/[^0-9]/g, ''), 10);
@@ -470,6 +883,16 @@ export const EditGatewayKeyModal: React.FC<EditGatewayKeyModalProps> = ({
       monthly_limit: effectiveMonthly,
       daily_limit: effectiveDaily,
       priority: clampedPriority,
+      enabled_capabilities: automation.enabledCapabilities ?? undefined,
+      clear_capability_filter: automation.enabledCapabilities === null,
+      reset_period: automation.resetPeriod,
+      reset_interval_days: automation.resetIntervalDays,
+      reset_day_of_month: automation.resetDayOfMonth,
+      auto_reactivate_on_reset: automation.autoReactivateOnReset,
+      auto_archive_on_exhausted: automation.autoArchiveOnExhausted,
+      auto_unarchive_on_reset: automation.autoUnarchiveOnReset,
+      auto_unarchive_at: automation.autoUnarchiveAt,
+      auto_unarchive_when_pool_exhausted: automation.autoUnarchiveWhenPoolExhausted,
     });
   };
 
@@ -479,7 +902,7 @@ export const EditGatewayKeyModal: React.FC<EditGatewayKeyModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg max-h-[88vh] flex flex-col rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150"
+        className="w-full max-w-xl max-h-[88vh] flex flex-col rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -528,7 +951,10 @@ export const EditGatewayKeyModal: React.FC<EditGatewayKeyModalProps> = ({
                 <button
                   key={p.id}
                   type="button"
-                  onClick={() => setProvider(p.id)}
+                  onClick={() => {
+                    setProvider(p.id);
+                    setAutomation((cur) => ({ ...cur, enabledCapabilities: null }));
+                  }}
                   className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
                     provider === p.id
                       ? 'border-[#0C7FF2] bg-[var(--accent-soft)] text-[#0C7FF2] dark:text-[#58A6FF]'
@@ -636,6 +1062,15 @@ export const EditGatewayKeyModal: React.FC<EditGatewayKeyModalProps> = ({
             />
           </div>
 
+          {/* Per-Key Scopes, Auto-Renewal & Waiting Queue Automation */}
+          <GatewayAutomationSections
+            provider={provider}
+            state={automation}
+            onChange={setAutomation}
+            caps={caps}
+            labels={automationLabels}
+          />
+
           {/* Quick Actions */}
           <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2.5">
             <div className="text-xs font-medium text-[var(--text-secondary)]">
@@ -666,6 +1101,15 @@ export const EditGatewayKeyModal: React.FC<EditGatewayKeyModalProps> = ({
               >
                 <RotateCcw size={13} />
                 {labels.reset}
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={onToggleArchive}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-violet-500/35 bg-violet-500/10 text-xs font-medium text-violet-700 dark:text-violet-300 hover:bg-violet-500/15 transition-colors"
+              >
+                {isArchived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
+                {isArchived ? labels.unarchive : labels.archive}
               </button>
             </div>
             <button

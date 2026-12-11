@@ -668,7 +668,139 @@ class RelayGatewayClientTest {
         assertEquals("https://lookaside.fbsbx.com/sticker/555.webp", reply.mediaAttachmentUrl)
         assertEquals("sticker", reply.mediaAttachmentType)
     }
+
+    @Test
+    fun perKeyEnabledCapabilities_restrictsRoutingAndMapsAliasesCleanly() {
+        val restricted = GatewayKeySlot(
+            id = "k_scoped",
+            label = "Highlights Only",
+            maskedKey = "••••4321",
+            provider = GatewayProviderId.APISH,
+            plan = GatewayQuotaPlan.FREE,
+            status = GatewayKeyStatus.ACTIVE,
+            enabledCapabilities = setOf("highlights", "posts")
+        )
+        assertTrue(restricted.supports("highlights"))
+        assertTrue(restricted.supports("highlight_items"))
+        assertTrue(restricted.supports("posts"))
+        assertTrue(restricted.supports("post_details"))
+        assertFalse(restricted.supports("profiles"))
+        assertFalse(restricted.supports("comments"))
+        assertFalse(restricted.supports("stories"))
+
+        val state = RelayGatewayState(
+            keys = listOf(restricted),
+            hasKey = true,
+            mode = GatewayRoutingMode.FALLBACK
+        )
+        assertTrue(state.hasActiveKeyFor(GatewayFeature.HIGHLIGHTS))
+        assertTrue(state.hasActiveKeyFor(GatewayFeature.POSTS))
+        assertFalse(state.hasActiveKeyFor(GatewayFeature.COMMENTS))
+        assertFalse(state.hasActiveKeyFor(GatewayFeature.PROFILES))
+
+        // Enabling all top-level provider capabilities normalizes back to null (unrestricted)
+        val allApish = setOf("profiles", "posts", "reels", "highlights", "comments")
+        assertNull(RelayGatewayManager.normalizeEnabledCapabilities(allApish, GatewayProviderId.APISH))
+    }
+
+    @Test
+    fun renewalSchedule_andArchiveAutomation_lifecycleEvaluatesCorrectly() {
+        val nowMs = 1_780_000_000_000L
+
+        assertEquals(0L, RelayGatewayManager.computeNextResetAtMs(GatewayResetPeriod.MANUAL, fromMs = nowMs))
+        val dailyNext = RelayGatewayManager.computeNextResetAtMs(GatewayResetPeriod.DAILY, fromMs = nowMs)
+        assertTrue(dailyNext > nowMs && dailyNext <= nowMs + 86_400_000L)
+
+        val every10Next = RelayGatewayManager.computeNextResetAtMs(
+            GatewayResetPeriod.EVERY_N_DAYS,
+            intervalDays = 10,
+            fromMs = nowMs
+        )
+        assertEquals(nowMs + 10L * 86_400_000L, every10Next)
+
+        val monthlyNext = RelayGatewayManager.computeNextResetAtMs(
+            GatewayResetPeriod.MONTHLY,
+            dayOfMonth = 15,
+            fromMs = nowMs
+        )
+        assertTrue(monthlyNext > nowMs)
+
+        // 1. Exhausted key due for renewal resets usage & auto-reactivates
+        val exhaustedDue = GatewayKeySlot(
+            id = "k_due",
+            label = "Monthly Key",
+            maskedKey = "••••1111",
+            provider = GatewayProviderId.EXTRACTO,
+            plan = GatewayQuotaPlan.FREE,
+            monthlyUsed = 2_500,
+            status = GatewayKeyStatus.QUOTA_EXCEEDED,
+            resetPeriod = GatewayResetPeriod.EVERY_N_DAYS,
+            resetIntervalDays = 30,
+            nextResetAtMs = nowMs - 1_000L,
+            autoReactivateOnReset = true
+        )
+        val renewed = RelayGatewayManager.evaluateSlotLifecycle(exhaustedDue, "2026-06", "2026-06-01", nowMs)
+        assertEquals(0, renewed.monthlyUsed)
+        assertEquals(GatewayKeyStatus.ACTIVE, renewed.status)
+        assertEquals(nowMs + 30L * 86_400_000L, renewed.nextResetAtMs)
+
+        // 2. Archived key due for renewal auto-unarchives when autoUnarchiveOnReset=true
+        val archivedOnReset = exhaustedDue.copy(
+            id = "k_arch_reset",
+            status = GatewayKeyStatus.ARCHIVED,
+            autoUnarchiveOnReset = true
+        )
+        val restoredByReset = RelayGatewayManager.evaluateSlotLifecycle(archivedOnReset, "2026-06", "2026-06-01", nowMs)
+        assertEquals(GatewayKeyStatus.ACTIVE, restoredByReset.status)
+        assertEquals(0, restoredByReset.monthlyUsed)
+
+        // 3. Archived key with scheduled autoUnarchiveAtMs <= nowMs restores cleanly
+        val archivedScheduled = GatewayKeySlot(
+            id = "k_arch_timer",
+            label = "Standby",
+            maskedKey = "••••2222",
+            provider = GatewayProviderId.APISH,
+            plan = GatewayQuotaPlan.FREE,
+            monthlyUsed = 10,
+            status = GatewayKeyStatus.ARCHIVED,
+            resetPeriod = GatewayResetPeriod.MANUAL,
+            autoUnarchiveAtMs = nowMs - 500L
+        )
+        val restoredByTimer = RelayGatewayManager.evaluateSlotLifecycle(archivedScheduled, "2026-06", "2026-06-01", nowMs)
+        assertEquals(GatewayKeyStatus.ACTIVE, restoredByTimer.status)
+        assertEquals(0L, restoredByTimer.autoUnarchiveAtMs)
+
+        // 4. Standby Hot-Swap promotability check
+        val standbyHotSwap = GatewayKeySlot(
+            id = "k_swap",
+            label = "HotSwap",
+            maskedKey = "••••3333",
+            provider = GatewayProviderId.APISH,
+            plan = GatewayQuotaPlan.FREE,
+            monthlyUsed = 0,
+            status = GatewayKeyStatus.ARCHIVED,
+            autoUnarchiveWhenPoolExhausted = true
+        )
+        assertFalse(standbyHotSwap.isUsable(nowMs))
+        assertTrue(standbyHotSwap.isStandbyPromotable(nowMs))
+
+        // 5. Auto-archive when quota reaches limit
+        val autoArchiveFull = GatewayKeySlot(
+            id = "k_autoarch",
+            label = "AutoArch",
+            maskedKey = "••••4444",
+            provider = GatewayProviderId.APISH,
+            plan = GatewayQuotaPlan.FREE,
+            monthlyUsed = 1_000,
+            status = GatewayKeyStatus.ACTIVE,
+            resetPeriod = GatewayResetPeriod.MANUAL,
+            autoArchiveOnExhausted = true
+        )
+        val archivedAfterFull = RelayGatewayManager.evaluateSlotLifecycle(autoArchiveFull, "2026-06", "2026-06-01", nowMs)
+        assertEquals(GatewayKeyStatus.ARCHIVED, archivedAfterFull.status)
+    }
 }
+
 
 
 

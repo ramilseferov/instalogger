@@ -670,7 +670,129 @@ class MultiProviderGatewayTests(unittest.TestCase):
             second_post_payload = m_scr.call_args_list[1].kwargs.get("json_body") or {}
             self.assertEqual(second_post_payload.get("endCursor"), "posts_p2")
 
+    def test_per_key_scopes_renewal_schedule_archive_and_standby_hotswap(self):
+        import time
+        from engine.relay_gateway import (
+            _compute_next_reset_at_ms,
+            _normalize_key_slot,
+            _select_candidate_keys,
+            _slot_supports_capability,
+            load_gateway_config,
+        )
+
+        now_ms = int(time.time() * 1000)
+
+        # 1. Renewal schedule calculations
+        self.assertEqual(_compute_next_reset_at_ms("manual", from_ms=now_ms), 0)
+        self.assertEqual(
+            _compute_next_reset_at_ms("every_n_days", interval_days=14, from_ms=now_ms),
+            now_ms + 14 * 86_400_000,
+        )
+        self.assertGreater(_compute_next_reset_at_ms("monthly", day_of_month=10, from_ms=now_ms), now_ms)
+
+        # 2. Per-key capability scopes + alias mapping
+        scoped = _normalize_key_slot(
+            {
+                "id": "k_scoped",
+                "api_key": "ash_live_scope1",
+                "provider": "apish",
+                "enabled_capabilities": ["highlights", "posts"],
+            },
+            0,
+            "2026-06",
+            today_now="2026-06-01",
+            now_ms=now_ms,
+        )
+        self.assertTrue(_slot_supports_capability(scoped, "highlights"))
+        self.assertTrue(_slot_supports_capability(scoped, "highlight_items"))
+        self.assertTrue(_slot_supports_capability(scoped, "posts"))
+        self.assertTrue(_slot_supports_capability(scoped, "post_details"))
+        self.assertFalse(_slot_supports_capability(scoped, "comments"))
+        self.assertFalse(_slot_supports_capability(scoped, "profiles"))
+
+        # 3. Exhausted key past next_reset_at automatically resets and reactivates
+        due_slot = _normalize_key_slot(
+            {
+                "id": "k_due",
+                "api_key": "ext_due123",
+                "provider": "extracto",
+                "monthly_used": 2500,
+                "monthly_limit": 2500,
+                "status": "quota_exceeded",
+                "reset_period": "every_n_days",
+                "reset_interval_days": 30,
+                "next_reset_at": now_ms - 5_000,
+                "auto_reactivate_on_reset": True,
+            },
+            0,
+            "2026-06",
+            today_now="2026-06-01",
+            now_ms=now_ms,
+        )
+        self.assertEqual(due_slot["monthly_used"], 0)
+        self.assertEqual(due_slot["status"], "active")
+        self.assertGreater(due_slot["next_reset_at"], now_ms)
+
+        # 4. Archived key with due scheduled timer restores automatically
+        sched_arch = _normalize_key_slot(
+            {
+                "id": "k_arch_timer",
+                "api_key": "ash_live_arch1",
+                "provider": "apish",
+                "status": "archived",
+                "reset_period": "manual",
+                "auto_unarchive_at": now_ms - 1_000,
+            },
+            0,
+            "2026-06",
+            today_now="2026-06-01",
+            now_ms=now_ms,
+        )
+        self.assertEqual(sched_arch["status"], "active")
+        self.assertEqual(sched_arch["auto_unarchive_at"], 0)
+
+        # 5. Standby Hot-Swap promotes archived standby key when active pool is exhausted
+        db_path = self._make_temp_db([
+            {
+                "id": "k_active_full",
+                "label": "Exhausted Active",
+                "api_key": "ash_live_full1",
+                "provider": "apish",
+                "monthly_used": 1000,
+                "monthly_limit": 1000,
+                "status": "quota_exceeded",
+                "reset_period": "manual",
+            },
+            {
+                "id": "k_standby",
+                "label": "Standby Reserve",
+                "api_key": "ash_live_reserve2",
+                "provider": "apish",
+                "monthly_used": 0,
+                "monthly_limit": 1000,
+                "status": "archived",
+                "reset_period": "manual",
+                "auto_unarchive_when_pool_exhausted": True,
+            },
+        ])
+        cfg = load_gateway_config(db_path)
+        self.assertEqual(cfg["archived_key_count"], 1)
+        self.assertEqual(cfg["standby_hot_swap_count"], 1)
+        promoted = _select_candidate_keys(
+            cfg,
+            capability="profiles",
+            db_path=db_path,
+            allow_standby_promotion=True,
+        )
+        self.assertEqual([k["id"] for k in promoted], ["k_standby"])
+        self.assertEqual(promoted[0]["status"], "active")
+        # Reloading from DB confirms promotion was persisted
+        cfg_after = load_gateway_config(db_path)
+        self.assertEqual(cfg_after["archived_key_count"], 0)
+        self.assertEqual(cfg_after["active_key_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 

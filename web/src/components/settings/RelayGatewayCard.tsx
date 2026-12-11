@@ -12,6 +12,10 @@ import { Card } from '../common/Card';
 import { Button } from '../common/Button';
 import { useI18n } from '../../i18n';
 import {
+  Archive,
+  ArchiveRestore,
+  CalendarClock,
+  Clock,
   Cloud,
   CloudOff,
   Eye,
@@ -34,8 +38,13 @@ import {
   EditGatewayKeyModal,
   formatCompactLimit,
   formatCredits,
+  formatRelativeCountdown,
+  GatewayAutomationLabels,
+  GatewayAutomationSections,
+  GatewayAutomationState,
   GetApiKeyModal,
   LIMIT_PRESETS,
+  PROVIDER_CAPABILITIES,
   PROVIDER_DEFAULT_LIMITS,
   PROVIDER_LABELS,
   PROVIDERS,
@@ -117,6 +126,19 @@ interface GatewayCopy {
   statusDaily: string;
   statusInvalid: string;
   statusPaused: string;
+  statusArchived: string;
+  tabActivePool: string;
+  tabWaitingQueue: string;
+  emptyActivePool: string;
+  emptyWaitingQueue: string;
+  archiveTitle: string;
+  unarchiveTitle: string;
+  keyArchived: string;
+  keyUnarchived: string;
+  autoSwapBadge: string;
+  customScopesBadge: (n: number, total: number) => string;
+  configureAutomation: string;
+  automation: GatewayAutomationLabels;
   routingMode: string;
   modeLabels: Record<RelayGatewayMode, string>;
   modeDesc: Record<RelayGatewayMode, string>;
@@ -208,6 +230,43 @@ const GATEWAY_COPY: Record<'az' | 'en' | 'tr' | 'ru', GatewayCopy> = {
     statusDaily: 'Gündəlik limit',
     statusInvalid: 'Yanlış açar',
     statusPaused: 'Dayandırılıb',
+    statusArchived: 'Gözləmədə / Arxiv',
+    tabActivePool: 'Aktiv Hovuz',
+    tabWaitingQueue: 'Gözləmə / Arxiv',
+    emptyActivePool: 'Aktiv hovuzda açar yoxdur. Yeni açar əlavə edin və ya gözləmə növbəsindən aktivləşdirin.',
+    emptyWaitingQueue: 'Gözləmə növbəsi boşdur. Ehtiyat açarları burada saxlayıb avtomatik aktivləşmə qura bilərsiniz.',
+    archiveTitle: 'Gözləmə növbəsinə / arxivə göndər',
+    unarchiveTitle: 'Arxivdən çıxar və aktiv et',
+    keyArchived: 'Açar gözləmə / arxiv növbəsinə köçürüldü',
+    keyUnarchived: 'Açar arxivdən çıxarıldı və aktiv edildi',
+    autoSwapBadge: 'Avto-Keçid',
+    customScopesBadge: (n, total) => `${n}/${total} sahə`,
+    configureAutomation: 'Yeniləmə periodu, sahələr və arxiv avtomatlaşdırması',
+    automation: {
+      scopesTitle: 'İstifadə sahələri (bu açar üçün)',
+      scopesSubtitle: 'Bu açarın yalnız hansı əməliyyatlarda işləyəcəyini seçin.',
+      scopesAll: 'Hamısı',
+      renewalTitle: 'Avtomatik yeniləmə və sıfırlama periodu',
+      renewalPeriodLabel: 'Yeniləmə tezliyi',
+      periodLabels: {
+        monthly: 'Aylıq',
+        every_n_days: 'Hər N gün',
+        weekly: 'Həftəlik',
+        daily: 'Gündəlik',
+        manual: 'Əl ilə',
+      },
+      billingDayLabel: 'Yeniləmə günü (1–28)',
+      intervalDaysLabel: 'İnterval (gün)',
+      autoReactivateLabel: 'Yeniləndikdə limiti sıfırla və avtomatik aktivləşdir',
+      autoArchiveExhaustedLabel: 'Limit dolduqda avtomatik arxivə köçür',
+      archiveAutomationTitle: 'Gözləmə növbəsi və avtomatik arxivdən çıxarma',
+      autoUnarchiveOnResetLabel: 'Yeniləmə periodu çatdıqda avtomatik arxivdən çıxar',
+      autoUnarchiveHotSwapLabel: 'Aktiv açarlar bitdikdə dərhal aktiv et (Auto-Swap)',
+      autoUnarchiveDelayLabel: 'Vaxta görə avtomatik çıxarma',
+      delayOff: 'Bağlı',
+      scheduledFor: (d, rel) => `${d} (${rel})`,
+      addToWaitingQueue: 'Birbaşa gözləmə / arxiv növbəsinə əlavə et',
+    },
     routingMode: 'İşləmə Rejimi',
     modeLabels: { off: 'Bağlı', fallback: 'Ehtiyat', priority: 'Öncəlikli' },
     modeDesc: {
@@ -307,6 +366,43 @@ const GATEWAY_COPY: Record<'az' | 'en' | 'tr' | 'ru', GatewayCopy> = {
     statusDaily: 'Daily limit',
     statusInvalid: 'Invalid key',
     statusPaused: 'Paused',
+    statusArchived: 'Waiting / Archived',
+    tabActivePool: 'Active Pool',
+    tabWaitingQueue: 'Waiting / Archive',
+    emptyActivePool: 'No keys in the active pool. Add a key or restore one from the waiting queue.',
+    emptyWaitingQueue: 'Waiting queue is empty. Park standby keys here with scheduled or hot-swap auto-restore.',
+    archiveTitle: 'Move to waiting / archive queue',
+    unarchiveTitle: 'Restore from archive to active pool',
+    keyArchived: 'Key moved to waiting / archive queue',
+    keyUnarchived: 'Key restored from archive',
+    autoSwapBadge: 'Auto-Swap',
+    customScopesBadge: (n, total) => `${n}/${total} scopes`,
+    configureAutomation: 'Renewal schedule, scopes & archive automation',
+    automation: {
+      scopesTitle: 'Allowed scopes (per key)',
+      scopesSubtitle: 'Choose exactly which endpoints this key can serve.',
+      scopesAll: 'All',
+      renewalTitle: 'Auto-renewal & quota reset schedule',
+      renewalPeriodLabel: 'Renewal frequency',
+      periodLabels: {
+        monthly: 'Monthly',
+        every_n_days: 'Every N days',
+        weekly: 'Weekly',
+        daily: 'Daily',
+        manual: 'Manual',
+      },
+      billingDayLabel: 'Billing reset day (1–28)',
+      intervalDaysLabel: 'Interval (days)',
+      autoReactivateLabel: 'Auto-reset quota & reactivate on renewal',
+      autoArchiveExhaustedLabel: 'Auto-archive when quota is exhausted',
+      archiveAutomationTitle: 'Waiting queue & auto-unarchive rules',
+      autoUnarchiveOnResetLabel: 'Auto-unarchive when renewal period arrives',
+      autoUnarchiveHotSwapLabel: 'Hot-swap automatically when active pool is exhausted',
+      autoUnarchiveDelayLabel: 'Scheduled auto-unarchive timer',
+      delayOff: 'Off',
+      scheduledFor: (d, rel) => `${d} (${rel})`,
+      addToWaitingQueue: 'Add directly to waiting / archive queue',
+    },
     routingMode: 'Routing Mode',
     modeLabels: { off: 'Off', fallback: 'Fallback', priority: 'Priority' },
     modeDesc: {
@@ -406,6 +502,43 @@ const GATEWAY_COPY: Record<'az' | 'en' | 'tr' | 'ru', GatewayCopy> = {
     statusDaily: 'Günlük limit',
     statusInvalid: 'Geçersiz anahtar',
     statusPaused: 'Duraklatıldı',
+    statusArchived: 'Beklemede / Arşiv',
+    tabActivePool: 'Aktif Havuz',
+    tabWaitingQueue: 'Bekleme / Arşiv',
+    emptyActivePool: 'Aktif havuzda anahtar yok. Yeni anahtar ekleyin veya bekleme kuyruğundan geri yükleyin.',
+    emptyWaitingQueue: 'Bekleme kuyruğu boş. Yedek anahtarları burada tutarak otomatik aktifleştirme ayarlayabilirsiniz.',
+    archiveTitle: 'Bekleme / arşiv kuyruğuna taşı',
+    unarchiveTitle: 'Arşivden çıkar ve aktifleştir',
+    keyArchived: 'Anahtar bekleme / arşiv kuyruğuna taşındı',
+    keyUnarchived: 'Anahtar arşivden çıkarıldı',
+    autoSwapBadge: 'Oto-Geçiş',
+    customScopesBadge: (n, total) => `${n}/${total} alan`,
+    configureAutomation: 'Yenileme periyodu, alanlar ve arşiv otomasyonu',
+    automation: {
+      scopesTitle: 'Kullanım alanları (bu anahtar için)',
+      scopesSubtitle: 'Bu anahtarın yalnızca hangi işlemlerde kullanılacağını belirleyin.',
+      scopesAll: 'Tümü',
+      renewalTitle: 'Otomatik yenileme ve kota sıfırlama',
+      renewalPeriodLabel: 'Yenileme periyodu',
+      periodLabels: {
+        monthly: 'Aylık',
+        every_n_days: 'Her N gün',
+        weekly: 'Haftalık',
+        daily: 'Günlük',
+        manual: 'Manuel',
+      },
+      billingDayLabel: 'Yenileme günü (1–28)',
+      intervalDaysLabel: 'Aralık (gün)',
+      autoReactivateLabel: 'Yenilemede kotayı sıfırla ve otomatik aktifleştir',
+      autoArchiveExhaustedLabel: 'Kota dolduğunda otomatik arşivle',
+      archiveAutomationTitle: 'Bekleme kuyruğu ve otomatik arşivden çıkarma',
+      autoUnarchiveOnResetLabel: 'Yenileme zamanı gelince otomatik arşivden çıkar',
+      autoUnarchiveHotSwapLabel: 'Aktif havuz tükendiğinde anında devreye al (Auto-Swap)',
+      autoUnarchiveDelayLabel: 'Zamanlanmış otomatik çıkarma',
+      delayOff: 'Kapalı',
+      scheduledFor: (d, rel) => `${d} (${rel})`,
+      addToWaitingQueue: 'Doğrudan bekleme / arşiv kuyruğuna ekle',
+    },
     routingMode: 'Çalışma Modu',
     modeLabels: { off: 'Kapalı', fallback: 'Yedek', priority: 'Öncelikli' },
     modeDesc: {
@@ -505,6 +638,43 @@ const GATEWAY_COPY: Record<'az' | 'en' | 'tr' | 'ru', GatewayCopy> = {
     statusDaily: 'Дневной лимит',
     statusInvalid: 'Неверный ключ',
     statusPaused: 'На паузе',
+    statusArchived: 'В ожидании / Архив',
+    tabActivePool: 'Активный пул',
+    tabWaitingQueue: 'Ожидание / Архив',
+    emptyActivePool: 'В активном пуле нет ключей. Добавьте ключ или восстановите из очереди ожидания.',
+    emptyWaitingQueue: 'Очередь ожидания пуста. Храните здесь резервные ключи с автовосстановлением.',
+    archiveTitle: 'Переместить в ожидание / архив',
+    unarchiveTitle: 'Восстановить из архива в активный пул',
+    keyArchived: 'Ключ перемещён в очередь ожидания / архив',
+    keyUnarchived: 'Ключ восстановлен из архива',
+    autoSwapBadge: 'Авто-Замена',
+    customScopesBadge: (n, total) => `${n}/${total} обл.`,
+    configureAutomation: 'Период сброса, области и авто-архив',
+    automation: {
+      scopesTitle: 'Разрешённые области (для ключа)',
+      scopesSubtitle: 'Выберите, для каких разделов используется именно этот ключ.',
+      scopesAll: 'Все',
+      renewalTitle: 'Автообновление и сброс квоты',
+      renewalPeriodLabel: 'Период сброса',
+      periodLabels: {
+        monthly: 'Ежемесячно',
+        every_n_days: 'Каждые N дн.',
+        weekly: 'Еженедельно',
+        daily: 'Ежедневно',
+        manual: 'Вручную',
+      },
+      billingDayLabel: 'День сброса (1–28)',
+      intervalDaysLabel: 'Интервал (дни)',
+      autoReactivateLabel: 'Сбрасывать квоту и автоактивировать по расписанию',
+      autoArchiveExhaustedLabel: 'Автоархивировать при исчерпании квоты',
+      archiveAutomationTitle: 'Очередь ожидания и автовывод из архива',
+      autoUnarchiveOnResetLabel: 'Автовывод из архива в период сброса',
+      autoUnarchiveHotSwapLabel: 'Авто-замена при исчерпании активного пула',
+      autoUnarchiveDelayLabel: 'Таймер автовывода из архива',
+      delayOff: 'Выкл',
+      scheduledFor: (d, rel) => `${d} (${rel})`,
+      addToWaitingQueue: 'Добавить сразу в очередь ожидания / архив',
+    },
     routingMode: 'Режим маршрутизации',
     modeLabels: { off: 'Выкл', fallback: 'Резерв', priority: 'Приоритет' },
     modeDesc: {
@@ -537,7 +707,9 @@ export const RelayGatewayCard: React.FC = () => {
   const copy = GATEWAY_COPY[langKey];
 
   const [config, setConfig] = useState<RelayGatewayConfig | null>(null);
+  const [poolTab, setPoolTab] = useState<'active' | 'archived'>('active');
   const [addOpen, setAddOpen] = useState(false);
+  const [addAutomationOpen, setAddAutomationOpen] = useState(false);
   const [getKeyModalOpen, setGetKeyModalOpen] = useState(false);
   const [editingKeyId, setEditingKeyId] = useState<string | null>(null);
 
@@ -550,6 +722,18 @@ export const RelayGatewayCard: React.FC = () => {
   const [dailyLimitInput, setDailyLimitInput] = useState('0');
   const [limitTouched, setLimitTouched] = useState(false);
   const [showKey, setShowKey] = useState(false);
+  const [addAutomation, setAddAutomation] = useState<GatewayAutomationState>({
+    enabledCapabilities: null,
+    resetPeriod: 'monthly',
+    resetIntervalDays: 30,
+    resetDayOfMonth: 1,
+    autoReactivateOnReset: true,
+    autoArchiveOnExhausted: false,
+    autoUnarchiveOnReset: true,
+    autoUnarchiveAt: 0,
+    autoUnarchiveWhenPoolExhausted: false,
+    startArchived: false,
+  });
 
   const [endpointDraft, setEndpointDraft] = useState('');
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -603,6 +787,7 @@ export const RelayGatewayCard: React.FC = () => {
 
   const handleProviderSelect = (nextProvider: RelayGatewayProviderId) => {
     setProviderInput(nextProvider);
+    setAddAutomation((cur) => ({ ...cur, enabledCapabilities: null }));
     if (!limitTouched) {
       setLimitInput(String(PROVIDER_DEFAULT_LIMITS[nextProvider] ?? 1_000));
     }
@@ -640,10 +825,23 @@ export const RelayGatewayCard: React.FC = () => {
           priority: Number.isFinite(parsedPriority)
             ? Math.max(0, Math.min(100, parsedPriority))
             : undefined,
+          initial_status: addAutomation.startArchived ? 'archived' : 'active',
+          enabled_capabilities: addAutomation.enabledCapabilities ?? undefined,
+          reset_period: addAutomation.resetPeriod,
+          reset_interval_days: addAutomation.resetIntervalDays,
+          reset_day_of_month: addAutomation.resetDayOfMonth,
+          auto_reactivate_on_reset: addAutomation.autoReactivateOnReset,
+          auto_archive_on_exhausted: addAutomation.autoArchiveOnExhausted,
+          auto_unarchive_on_reset: addAutomation.autoUnarchiveOnReset,
+          auto_unarchive_at: addAutomation.autoUnarchiveAt,
+          auto_unarchive_when_pool_exhausted: addAutomation.autoUnarchiveWhenPoolExhausted,
         },
       },
       copy.keyAdded
     );
+    if (addAutomation.startArchived) {
+      setPoolTab('archived');
+    }
     setKeyInput('');
     setLabelInput('');
     setCustomBaseUrlInput('');
@@ -651,6 +849,19 @@ export const RelayGatewayCard: React.FC = () => {
     setDailyLimitInput('0');
     setLimitTouched(false);
     setLimitInput(String(PROVIDER_DEFAULT_LIMITS[providerInput] ?? 1_000));
+    setAddAutomation({
+      enabledCapabilities: null,
+      resetPeriod: 'monthly',
+      resetIntervalDays: 30,
+      resetDayOfMonth: 1,
+      autoReactivateOnReset: true,
+      autoArchiveOnExhausted: false,
+      autoUnarchiveOnReset: true,
+      autoUnarchiveAt: 0,
+      autoUnarchiveWhenPoolExhausted: false,
+      startArchived: false,
+    });
+    setAddAutomationOpen(false);
     setShowKey(false);
     setAddOpen(false);
     setTestResult(null);
@@ -734,6 +945,9 @@ export const RelayGatewayCard: React.FC = () => {
   };
 
   const keys: RelayGatewayKeySlot[] = config?.keys || [];
+  const activePoolKeys = keys.filter((k) => k.status !== 'archived');
+  const archivedPoolKeys = keys.filter((k) => k.status === 'archived');
+  const visibleKeys = poolTab === 'active' ? activePoolKeys : archivedPoolKeys;
   const maxKeys = config?.max_keys ?? 20;
   const activeCount = config?.active_key_count ?? keys.filter((k) => k.status === 'active' && !k.is_daily_limit_reached).length;
   const dailyLimitedCount = config?.daily_limited_key_count ?? keys.filter((k) => k.is_daily_limit_reached).length;
@@ -766,12 +980,18 @@ export const RelayGatewayCard: React.FC = () => {
       };
     }
     return {
-      label: copy.activeRatio(activeCount, keys.length),
+      label: copy.activeRatio(activeCount, activePoolKeys.length || keys.length),
       cls: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/25',
     };
   })();
 
   const keyStatusMeta = (slot: RelayGatewayKeySlot) => {
+    if (slot.status === 'archived') {
+      return {
+        label: copy.statusArchived,
+        cls: 'bg-violet-500/12 text-violet-700 dark:text-violet-300 border-violet-500/25',
+      };
+    }
     if (slot.status === 'invalid_key') {
       return {
         label: copy.statusInvalid,
@@ -939,9 +1159,50 @@ export const RelayGatewayCard: React.FC = () => {
             </div>
           </div>
 
+          {/* Segmented Pool Tabs: Active Pool vs Waiting / Archive Queue */}
           {keys.length > 0 && (
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)]/70">
+              <button
+                type="button"
+                onClick={() => setPoolTab('active')}
+                className={`flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-medium transition-all duration-150 ${
+                  poolTab === 'active'
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <span>{copy.tabActivePool}</span>
+                <span className="text-[11px] font-mono px-1.5 py-0.2 rounded-full bg-[#0C7FF2]/12 text-[#0C7FF2] dark:text-[#58A6FF]">
+                  {activePoolKeys.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPoolTab('archived')}
+                className={`flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-medium transition-all duration-150 ${
+                  poolTab === 'archived'
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Archive size={12} className="text-violet-500" />
+                <span>{copy.tabWaitingQueue}</span>
+                <span className="text-[11px] font-mono px-1.5 py-0.2 rounded-full bg-violet-500/12 text-violet-700 dark:text-violet-300">
+                  {archivedPoolKeys.length}
+                </span>
+              </button>
+            </div>
+          )}
+
+          {keys.length > 0 && visibleKeys.length === 0 && (
+            <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-subtle)]/25 px-4 py-5 text-center text-xs text-[var(--text-muted)]">
+              {poolTab === 'active' ? copy.emptyActivePool : copy.emptyWaitingQueue}
+            </div>
+          )}
+
+          {visibleKeys.length > 0 && (
             <div className="space-y-2.5">
-              {keys.map((slot) => {
+              {visibleKeys.map((slot) => {
                 const badge = keyStatusMeta(slot);
                 const slotPct =
                   slot.monthly_limit > 0
@@ -958,10 +1219,24 @@ export const RelayGatewayCard: React.FC = () => {
                 const provId = slot.provider || 'scraperapi';
                 const provLabel = PROVIDER_LABELS[provId] || provId;
                 const supportsSync = ZERO_CREDIT_PROVIDERS.has(provId);
+                const isArchived = slot.status === 'archived';
                 const remainingVal =
                   slot.remote_remaining !== undefined && slot.remote_remaining !== null
                     ? slot.remote_remaining
                     : Math.max(0, slot.monthly_limit - slot.monthly_used);
+                const resetCountdown =
+                  slot.reset_period && slot.reset_period !== 'manual'
+                    ? formatRelativeCountdown(slot.next_reset_at)
+                    : null;
+                const unarchiveCountdown =
+                  isArchived && slot.auto_unarchive_at && slot.auto_unarchive_at > Date.now()
+                    ? formatRelativeCountdown(slot.auto_unarchive_at)
+                    : null;
+                const providerCaps = PROVIDER_CAPABILITIES[provId] || PROVIDER_CAPABILITIES.custom;
+                const hasCustomScopes =
+                  Array.isArray(slot.enabled_capabilities) &&
+                  slot.enabled_capabilities.length > 0 &&
+                  slot.enabled_capabilities.length < providerCaps.length;
 
                 return (
                   <div
@@ -969,7 +1244,9 @@ export const RelayGatewayCard: React.FC = () => {
                     className={`rounded-2xl border bg-[var(--bg-subtle)]/35 p-3.5 space-y-2.5 transition-colors ${
                       slot.status === 'invalid_key'
                         ? 'border-red-500/35'
-                        : 'border-[var(--border-subtle)]'
+                        : isArchived
+                          ? 'border-violet-500/30 bg-violet-500/[0.03]'
+                          : 'border-[var(--border-subtle)]'
                     }`}
                   >
                     {/* Top Identity + Calm Status Pill */}
@@ -997,6 +1274,52 @@ export const RelayGatewayCard: React.FC = () => {
                       </span>
                     </div>
 
+                    {/* Renewal, Auto-Swap & Per-Key Scope Badges */}
+                    {(resetCountdown ||
+                      unarchiveCountdown ||
+                      slot.auto_unarchive_when_pool_exhausted ||
+                      hasCustomScopes) && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {resetCountdown && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                            <CalendarClock size={10} className="text-[#0C7FF2]" />
+                            {copy.automation.periodLabels[slot.reset_period || 'monthly']} · {resetCountdown}
+                          </span>
+                        )}
+                        {slot.auto_unarchive_when_pool_exhausted && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] bg-amber-500/12 border border-amber-500/25 text-amber-700 dark:text-amber-300 font-medium">
+                            <Zap size={10} />
+                            {copy.autoSwapBadge}
+                          </span>
+                        )}
+                        {unarchiveCountdown && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] bg-violet-500/12 border border-violet-500/25 text-violet-700 dark:text-violet-300 font-medium">
+                            <Clock size={10} />
+                            {unarchiveCountdown}
+                          </span>
+                        )}
+                        {hasCustomScopes && (
+                          <span
+                            title={(slot.enabled_capabilities || [])
+                              .map((c) => copy.caps[c] || c)
+                              .join(', ')}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] bg-[#0C7FF2]/10 border border-[#0C7FF2]/25 text-[#0C7FF2] dark:text-[#58A6FF] font-medium"
+                          >
+                            {copy.customScopesBadge(
+                              slot.enabled_capabilities!.length,
+                              providerCaps.length
+                            )}
+                            :{' '}
+                            {slot.enabled_capabilities!
+                              .slice(0, 3)
+                              .map((c) => copy.caps[c] || c)
+                              .join(', ')}
+                            {slot.enabled_capabilities!.length > 3 ? '…' : ''}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
                     {/* Monthly Progress + Remaining */}
                     <div className="space-y-1">
                       <div className="flex items-center justify-between text-[11px] font-mono text-[var(--text-muted)]">
@@ -1010,9 +1333,11 @@ export const RelayGatewayCard: React.FC = () => {
                       <div className="h-1.5 w-full rounded-full bg-[var(--border-subtle)] overflow-hidden">
                         <div
                           className={`h-full rounded-full transition-[width] duration-300 ${
-                            slot.status === 'quota_exceeded' || slotPct >= 85
-                              ? 'bg-amber-500'
-                              : 'bg-[#0C7FF2]'
+                            isArchived
+                              ? 'bg-violet-500'
+                              : slot.status === 'quota_exceeded' || slotPct >= 85
+                                ? 'bg-amber-500'
+                                : 'bg-[#0C7FF2]'
                           }`}
                           style={{ width: `${Math.max(slot.monthly_used > 0 ? 4 : 0, slotPct)}%` }}
                         />
@@ -1052,7 +1377,7 @@ export const RelayGatewayCard: React.FC = () => {
                       </div>
                     )}
 
-                    {/* Spacious Icon-Only Action Toolbar (No cramped text beside icons) */}
+                    {/* Spacious Icon-Only Action Toolbar */}
                     <div className="flex items-center justify-end gap-1 pt-1">
                       <button
                         type="button"
@@ -1078,24 +1403,43 @@ export const RelayGatewayCard: React.FC = () => {
                       >
                         <Zap size={14} className={isTestingThis ? 'animate-pulse text-[#0C7FF2]' : ''} />
                       </button>
+                      {!isArchived && (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() =>
+                            applyUpdate(
+                              { toggle_pause_key_id: slot.id },
+                              slot.status === 'paused' ? copy.keyResumed : copy.keyPaused
+                            )
+                          }
+                          title={slot.status === 'paused' ? copy.resumeTitle : copy.pauseTitle}
+                          aria-label={slot.status === 'paused' ? copy.resumeTitle : copy.pauseTitle}
+                          className={`p-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] transition-colors ${
+                            slot.status === 'paused'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {slot.status === 'paused' ? <Play size={14} /> : <Pause size={14} />}
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={saving}
                         onClick={() =>
                           applyUpdate(
-                            { toggle_pause_key_id: slot.id },
-                            slot.status === 'paused' ? copy.keyResumed : copy.keyPaused
+                            isArchived
+                              ? { unarchive_key_id: slot.id }
+                              : { archive_key_id: slot.id },
+                            isArchived ? copy.keyUnarchived : copy.keyArchived
                           )
                         }
-                        title={slot.status === 'paused' ? copy.resumeTitle : copy.pauseTitle}
-                        aria-label={slot.status === 'paused' ? copy.resumeTitle : copy.pauseTitle}
-                        className={`p-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] transition-colors ${
-                          slot.status === 'paused'
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                        }`}
+                        title={isArchived ? copy.unarchiveTitle : copy.archiveTitle}
+                        aria-label={isArchived ? copy.unarchiveTitle : copy.archiveTitle}
+                        className="p-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-violet-600 dark:text-violet-400 hover:bg-violet-500/10 transition-colors"
                       >
-                        {slot.status === 'paused' ? <Play size={14} /> : <Pause size={14} />}
+                        {isArchived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
                       </button>
                       <button
                         type="button"
@@ -1240,6 +1584,33 @@ export const RelayGatewayCard: React.FC = () => {
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#0C7FF2]"
                 />
               )}
+
+              {/* Expandable Scopes, Renewal Schedule & Waiting Queue Automation */}
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => setAddAutomationOpen((v) => !v)}
+                  className="w-full flex items-center justify-between px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <CalendarClock size={13} className="text-[#0C7FF2]" />
+                    {copy.configureAutomation}
+                  </span>
+                  {addAutomationOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                </button>
+                {addAutomationOpen && (
+                  <div className="mt-2.5">
+                    <GatewayAutomationSections
+                      provider={providerInput}
+                      state={addAutomation}
+                      onChange={setAddAutomation}
+                      caps={copy.caps}
+                      labels={copy.automation}
+                      showStartArchivedToggle
+                    />
+                  </div>
+                )}
+              </div>
 
               <div className="flex flex-col sm:flex-row gap-2">
                 <div className="relative flex-1">
@@ -1463,6 +1834,8 @@ export const RelayGatewayCard: React.FC = () => {
           saving={saving}
           syncingThis={syncingKeyId === editingSlot.id}
           syncFeedback={syncFeedbackByKey[editingSlot.id] || null}
+          caps={copy.caps}
+          automationLabels={copy.automation}
           labels={{
             title: copy.editTitle,
             subtitle: copy.editSubtitle,
@@ -1478,6 +1851,8 @@ export const RelayGatewayCard: React.FC = () => {
             quickActions: copy.quickActions,
             syncBalance: copy.syncSingleTitle,
             reset: copy.reset,
+            archive: copy.archiveTitle,
+            unarchive: copy.unarchiveTitle,
             remove: copy.remove,
             cancel: copy.cancel,
             save: copy.save,
@@ -1485,6 +1860,15 @@ export const RelayGatewayCard: React.FC = () => {
           onClose={() => setEditingKeyId(null)}
           onSyncBalance={() => handleSyncSingleKey(editingSlot)}
           onResetUsage={() => applyUpdate({ reset_key_id: editingSlot.id }, copy.keyReset)}
+          onToggleArchive={() => {
+            const id = editingSlot.id;
+            const isArchived = editingSlot.status === 'archived';
+            setEditingKeyId(null);
+            applyUpdate(
+              isArchived ? { unarchive_key_id: id } : { archive_key_id: id },
+              isArchived ? copy.keyUnarchived : copy.keyArchived
+            );
+          }}
           onDelete={() => {
             const id = editingSlot.id;
             setEditingKeyId(null);
@@ -1503,6 +1887,16 @@ export const RelayGatewayCard: React.FC = () => {
                   priority: payload.priority,
                   provider: payload.provider,
                   base_url: payload.base_url,
+                  enabled_capabilities: payload.enabled_capabilities,
+                  clear_capability_filter: payload.clear_capability_filter,
+                  reset_period: payload.reset_period,
+                  reset_interval_days: payload.reset_interval_days,
+                  reset_day_of_month: payload.reset_day_of_month,
+                  auto_reactivate_on_reset: payload.auto_reactivate_on_reset,
+                  auto_archive_on_exhausted: payload.auto_archive_on_exhausted,
+                  auto_unarchive_on_reset: payload.auto_unarchive_on_reset,
+                  auto_unarchive_at: payload.auto_unarchive_at,
+                  auto_unarchive_when_pool_exhausted: payload.auto_unarchive_when_pool_exhausted,
                 },
               },
               copy.keyUpdated

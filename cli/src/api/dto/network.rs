@@ -102,6 +102,28 @@ pub struct GatewayKeyEntry {
     pub priority: i32,
     #[serde(default)]
     pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub enabled_capabilities: Option<Vec<String>>,
+    #[serde(default)]
+    pub effective_capabilities: Vec<String>,
+    #[serde(default)]
+    pub reset_period: String,
+    #[serde(default)]
+    pub reset_interval_days: u32,
+    #[serde(default)]
+    pub reset_day_of_month: u32,
+    #[serde(default)]
+    pub next_reset_at: i64,
+    #[serde(default = "default_true")]
+    pub auto_reactivate_on_reset: bool,
+    #[serde(default)]
+    pub auto_archive_on_exhausted: bool,
+    #[serde(default = "default_true")]
+    pub auto_unarchive_on_reset: bool,
+    #[serde(default)]
+    pub auto_unarchive_at: i64,
+    #[serde(default)]
+    pub auto_unarchive_when_pool_exhausted: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -124,6 +146,10 @@ pub struct GatewaySnapshot {
     pub invalid_key_count: usize,
     #[serde(default)]
     pub paused_key_count: usize,
+    #[serde(default)]
+    pub archived_key_count: usize,
+    #[serde(default)]
+    pub standby_hot_swap_count: usize,
     #[serde(default)]
     pub mode: String,
     #[serde(default)]

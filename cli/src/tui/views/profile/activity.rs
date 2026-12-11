@@ -83,7 +83,7 @@ pub(super) fn render_activity(f: &mut Frame, area: Rect, app: &App, bp: Breakpoi
         return;
     };
 
-    let kpi_h = if bp == Breakpoint::Compact { 6 } else { 5 };
+    let kpi_h = if bp == Breakpoint::Compact { 7 } else { 6 };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(kpi_h), Constraint::Min(9)])
@@ -92,6 +92,20 @@ pub(super) fn render_activity(f: &mut Frame, area: Rect, app: &App, bp: Breakpoi
     let s = &hm.summary;
     let peak_day = t_weekday(l, s.peak_day);
     let day_u = loc(l, "g", "d", "д", "g");
+    let chrono_lbl = match s.chronotype.as_str() {
+        "early_bird" => loc(l, "Səhər Aktiv", "Early Bird", "Жаворонок", "Sabah Aktif"),
+        "daytime" => loc(l, "Gündüz Aktiv", "Daytime", "Дневной", "Gündüz Aktif"),
+        "evening" => loc(l, "Axşam Aktiv", "Evening", "Вечерний", "Akşam Aktif"),
+        "night_owl" => loc(l, "Gecə Quşu", "Night Owl", "Сова", "Gece Kuşu"),
+        _ => loc(l, "Balanslı", "Balanced", "Сбаланс.", "Dengeli"),
+    };
+    let trend_str = match s.trend_delta_pct {
+        Some(d) if d >= 0 => format!("+{}%", d),
+        Some(d) => format!("{}%", d),
+        None => "—".to_string(),
+    };
+    let tod = &s.time_of_day;
+    let tod_total = (tod.morning + tod.afternoon + tod.evening + tod.night).max(1) as f64;
     let kpi_lines = vec![
         Line::from(vec![
             Span::styled(format!("{}: ", tr(l, Key::ActivityPeak)), p.style_muted()),
@@ -114,10 +128,42 @@ pub(super) fn render_activity(f: &mut Frame, area: Rect, app: &App, bp: Breakpoi
                 ),
                 Style::default().fg(p.success).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(format!("{}: ", tr(l, Key::ActivityNight)), p.style_muted()),
+            Span::styled(format!("{}: ", loc(l, "Sabitlik", "Score", "Стаб.", "İstikrar")), p.style_muted()),
             Span::styled(
-                format!("{:.1}%", s.night_activity_pct),
+                format!("{}/100 ({})", s.consistency_score, trend_str),
                 Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                format!("{}: ", loc(l, "Ritm", "Profile", "Профиль", "Ritim")),
+                p.style_muted(),
+            ),
+            Span::styled(
+                format!("{}   ", chrono_lbl),
+                Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(
+                    "{}:{:.0}% · {}:{:.0}% · {}:{:.0}% · {}:{:.0}%   ",
+                    loc(l, "Səh", "AM", "Утр", "Sab"),
+                    (tod.morning as f64 / tod_total) * 100.0,
+                    loc(l, "Gün", "PM", "Дн", "Öğl"),
+                    (tod.afternoon as f64 / tod_total) * 100.0,
+                    loc(l, "Axş", "Eve", "Веч", "Akş"),
+                    (tod.evening as f64 / tod_total) * 100.0,
+                    loc(l, "Gec", "Ngt", "Ноч", "Gec"),
+                    (tod.night as f64 / tod_total) * 100.0,
+                ),
+                p.style_muted(),
+            ),
+            Span::styled(
+                format!(
+                    "{}:{:.0}%",
+                    loc(l, "Həftəsonu", "Wknd", "Вых", "H.sonu"),
+                    s.weekend_activity_pct
+                ),
+                p.style_muted(),
             ),
         ]),
         Line::from(vec![
@@ -131,13 +177,15 @@ pub(super) fn render_activity(f: &mut Frame, area: Rect, app: &App, bp: Breakpoi
             ),
             Span::styled(
                 format!(
-                    "{}:{} · {}:{} · {}:{} · {}:{} · UTC{:+}",
+                    "{}:{} · {}:{} · {}:{} · {}:{} · {}:{} · UTC{:+}",
                     tr(l, Key::LblPosts),
                     s.by_category.posts,
                     loc(l, "Hekayələr", "Stories", "Истории", "Hikayeler"),
                     s.by_category.stories,
                     tr(l, Key::TabReposts),
                     s.by_category.reposts,
+                    loc(l, "Rəylər", "Comments", "Коммент.", "Yorumlar"),
+                    s.by_category.comments,
                     loc(l, "Dəyişikliklər", "Changes", "Изменения", "Değişiklikler"),
                     s.by_category.changes,
                     hm.tz_offset_minutes / 60

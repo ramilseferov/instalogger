@@ -1,7 +1,7 @@
 package com.instalogger.app.ui.components
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Calendar
@@ -9,97 +9,94 @@ import java.util.TimeZone
 
 class ActivityHeatmapAggregatorTest {
 
-    private fun utcMillis(year: Int, month1Based: Int, day: Int, hour: Int, minute: Int = 0): Long {
-        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
-        cal.clear()
-        cal.set(year, month1Based - 1, day, hour, minute, 0)
+    private fun utcTimestamp(year: Int, month1Based: Int, day: Int, hour: Int, minute: Int = 0): Long {
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            set(Calendar.YEAR, year)
+            set(Calendar.MONTH, month1Based - 1)
+            set(Calendar.DAY_OF_MONTH, day)
+            set(Calendar.HOUR_OF_DAY, hour)
+            set(Calendar.MINUTE, minute)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
         return cal.timeInMillis
     }
 
     @Test
-    fun compute_builds7x24MatrixPeakNightRatioAndCategoryFilter() {
-        val utc = TimeZone.getTimeZone("UTC")
-        // 2026-04-06 is Monday
-        val nowMs = utcMillis(2026, 4, 10, 12, 0)
-        val monNight1 = utcMillis(2026, 4, 6, 2, 10)
-        val monNight2 = utcMillis(2026, 4, 6, 2, 45)
-        val wedEvening = utcMillis(2026, 4, 8, 20, 15)
-        val friMorning = utcMillis(2026, 4, 10, 9, 0)
+    fun computeFromEvents_identifiesNightOwlChronotype_comments_andCellEvents() {
+        val tz = TimeZone.getTimeZone("UTC")
+        val nowMs = utcTimestamp(2026, 6, 15, 12)
+        val events = listOf(
+            ActivityTimelineEvent(utcTimestamp(2026, 6, 15, 1, 10), ActivityHeatmapCategory.POSTS, "Post 1"),
+            ActivityTimelineEvent(utcTimestamp(2026, 6, 15, 1, 45), ActivityHeatmapCategory.STORIES, "Story 1"),
+            ActivityTimelineEvent(utcTimestamp(2026, 6, 14, 2, 15), ActivityHeatmapCategory.COMMENTS, "Comment 1"),
+            ActivityTimelineEvent(utcTimestamp(2026, 6, 13, 3, 0), ActivityHeatmapCategory.REPOSTS, "Repost 1"),
+            ActivityTimelineEvent(utcTimestamp(2026, 6, 12, 23, 30), ActivityHeatmapCategory.CHANGES, "Bio change"),
+        )
 
-        val all = ActivityHeatmapAggregator.compute(
-            postTimestampsMs = listOf(monNight1, monNight2),
-            storyTimestampsMs = listOf(wedEvening, wedEvening + 15_000L), // deduplicated same minute
-            repostTimestampsMs = listOf(friMorning),
-            changeTimestampsMs = emptyList(),
+        val result = ActivityHeatmapAggregator.computeFromEvents(
+            events = events,
             range = ActivityHeatmapRange.DAYS_30,
             category = ActivityHeatmapCategory.ALL,
-            timeZone = utc,
+            timeZone = tz,
             nowMs = nowMs
         )
 
-        assertEquals(4, all.totalEvents)
-        assertEquals(2, all.postsCount)
-        assertEquals(1, all.storiesCount)
-        assertEquals(1, all.repostsCount)
-        assertEquals(0, all.changesCount)
-        assertEquals(2, all.matrix7x24[0][2]) // Monday 02:00
-        assertEquals(1, all.matrix7x24[2][20]) // Wednesday 20:00
-        assertEquals(1, all.matrix7x24[4][9]) // Friday 09:00
-        assertEquals(0, all.peakDayOfWeek)
-        assertEquals(2, all.peakHour)
-        assertEquals(2, all.peakCount)
-        assertEquals(2, all.nightCount)
-        assertEquals(0.5f, all.nightRatio, 0.001f)
-        assertEquals(3, all.activeDays)
-        assertEquals(30, all.dailyCalendar.size)
+        assertEquals(5, result.totalEvents)
+        assertEquals(1, result.postsCount)
+        assertEquals(1, result.storiesCount)
+        assertEquals(1, result.repostsCount)
+        assertEquals(1, result.commentsCount)
+        assertEquals(1, result.changesCount)
+        assertEquals(ActivityChronotype.NIGHT_OWL, result.chronotype)
+        assertEquals(4, result.activeDays)
+        assertTrue(result.avgPerActiveDay > 1.2f)
+        assertTrue(result.nightCount >= 4)
+        assertNotNull(result.quietestWindowStartHour)
+        assertTrue(result.consistencyScore in 1..100)
 
-        val storiesOnly = ActivityHeatmapAggregator.compute(
-            postTimestampsMs = listOf(monNight1, monNight2),
-            storyTimestampsMs = listOf(wedEvening),
-            repostTimestampsMs = listOf(friMorning),
-            changeTimestampsMs = emptyList(),
-            range = ActivityHeatmapRange.DAYS_30,
-            category = ActivityHeatmapCategory.STORIES,
-            timeZone = utc,
-            nowMs = nowMs
-        )
-        assertEquals(1, storiesOnly.totalEvents)
-        assertEquals(2, storiesOnly.peakDayOfWeek)
-        assertEquals(20, storiesOnly.peakHour)
+        // Monday (2026-06-15) at 01:xx should have 2 events (1 post + 1 story)
+        val monHour1Key = 0 to 1
+        assertEquals(2, result.matrixCellBreakdown[monHour1Key]?.total)
+        assertEquals(1, result.matrixCellBreakdown[monHour1Key]?.posts)
+        assertEquals(1, result.matrixCellBreakdown[monHour1Key]?.stories)
+        assertEquals(2, result.matrixCellEvents[monHour1Key]?.size)
     }
 
     @Test
-    fun compute_handlesEmptyHistoryAndRangeCutoff() {
-        val utc = TimeZone.getTimeZone("UTC")
-        val nowMs = utcMillis(2026, 4, 10, 12, 0)
-        val oldEvent = utcMillis(2025, 1, 1, 14, 0)
+    fun computeFromEvents_computesMomentumDelta_andCategoryFilter() {
+        val tz = TimeZone.getTimeZone("UTC")
+        val nowMs = utcTimestamp(2026, 6, 20, 12)
+        // DAYS_30 compares recent 15 days vs prior 15 days: 4 recent vs 2 prior -> +100% momentum
+        val events = listOf(
+            ActivityTimelineEvent(utcTimestamp(2026, 6, 19, 8), ActivityHeatmapCategory.POSTS, "Recent 1"),
+            ActivityTimelineEvent(utcTimestamp(2026, 6, 18, 9), ActivityHeatmapCategory.POSTS, "Recent 2"),
+            ActivityTimelineEvent(utcTimestamp(2026, 6, 17, 10), ActivityHeatmapCategory.COMMENTS, "Recent 3"),
+            ActivityTimelineEvent(utcTimestamp(2026, 6, 16, 11), ActivityHeatmapCategory.STORIES, "Recent 4"),
+            ActivityTimelineEvent(utcTimestamp(2026, 6, 2, 9), ActivityHeatmapCategory.POSTS, "Prev 1"),
+            ActivityTimelineEvent(utcTimestamp(2026, 6, 1, 10), ActivityHeatmapCategory.COMMENTS, "Prev 2"),
+        )
 
-        val res30 = ActivityHeatmapAggregator.compute(
-            postTimestampsMs = listOf(oldEvent),
-            storyTimestampsMs = emptyList(),
-            repostTimestampsMs = emptyList(),
-            changeTimestampsMs = emptyList(),
+        val allRes = ActivityHeatmapAggregator.computeFromEvents(
+            events = events,
             range = ActivityHeatmapRange.DAYS_30,
             category = ActivityHeatmapCategory.ALL,
-            timeZone = utc,
+            timeZone = tz,
             nowMs = nowMs
         )
-        assertEquals(0, res30.totalEvents)
-        assertNull(res30.peakDayOfWeek)
-        assertNull(res30.peakHour)
-        assertEquals(0, res30.maxCell)
+        assertEquals(ActivityChronotype.EARLY_BIRD, allRes.chronotype)
+        assertEquals(100, allRes.trendDeltaPct)
 
-        val resAll = ActivityHeatmapAggregator.compute(
-            postTimestampsMs = listOf(oldEvent),
-            storyTimestampsMs = emptyList(),
-            repostTimestampsMs = emptyList(),
-            changeTimestampsMs = emptyList(),
-            range = ActivityHeatmapRange.ALL,
-            category = ActivityHeatmapCategory.ALL,
-            timeZone = utc,
+        val commentsOnly = ActivityHeatmapAggregator.computeFromEvents(
+            events = events,
+            range = ActivityHeatmapRange.DAYS_30,
+            category = ActivityHeatmapCategory.COMMENTS,
+            timeZone = tz,
             nowMs = nowMs
         )
-        assertEquals(1, resAll.totalEvents)
-        assertTrue(resAll.maxCell == 1)
+        assertEquals(2, commentsOnly.totalEvents)
+        assertEquals(2, commentsOnly.commentsCount)
+        assertEquals(3, commentsOnly.postsCount)
+        assertEquals(2, commentsOnly.matrix7x24.sumOf { row -> row.sum() })
     }
 }

@@ -469,13 +469,21 @@ export interface RepostCacheStats {
 }
 
 export type ActivityHeatmapRange = '30d' | '90d' | '1y' | 'all';
-export type ActivityHeatmapCategory = 'all' | 'posts' | 'stories' | 'reposts' | 'changes';
+export type ActivityHeatmapCategory = 'all' | 'posts' | 'stories' | 'reposts' | 'comments' | 'changes';
 
 export interface ActivityCategoryCounts {
   posts: number;
   stories: number;
   reposts: number;
+  comments?: number;
   changes: number;
+}
+
+export interface ActivityTimeOfDayBreakdown {
+  morning: number;
+  afternoon: number;
+  evening: number;
+  night: number;
 }
 
 export interface ActivityDayCell {
@@ -485,6 +493,7 @@ export interface ActivityDayCell {
   posts: number;
   stories: number;
   reposts: number;
+  comments?: number;
   changes: number;
 }
 
@@ -498,6 +507,17 @@ export interface ActivityHeatmapSummary {
   current_streak_days: number;
   longest_streak_days: number;
   by_category: ActivityCategoryCounts;
+  hourly_totals?: number[];
+  weekday_totals?: number[];
+  time_of_day?: ActivityTimeOfDayBreakdown;
+  chronotype?: 'early_bird' | 'daytime' | 'evening' | 'night_owl' | 'balanced' | string;
+  weekday_events?: number;
+  weekend_events?: number;
+  weekend_activity_pct?: number;
+  consistency_score?: number;
+  avg_per_active_day?: number;
+  trend_delta_pct?: number | null;
+  quietest_hour_start?: number | null;
 }
 
 export interface ActivityHeatmapResponse {
@@ -513,7 +533,18 @@ export interface ActivityHeatmapResponse {
 
 export type RelayGatewayMode = 'off' | 'fallback' | 'priority';
 export type RelayGatewayPlan = 'free' | 'pro' | 'ultra' | 'mega' | 'custom';
-export type RelayGatewayKeyStatus = 'active' | 'quota_exceeded' | 'invalid_key' | 'paused';
+export type RelayGatewayKeyStatus =
+  | 'active'
+  | 'quota_exceeded'
+  | 'invalid_key'
+  | 'paused'
+  | 'archived';
+export type RelayGatewayResetPeriod =
+  | 'monthly'
+  | 'every_n_days'
+  | 'weekly'
+  | 'daily'
+  | 'manual';
 export type RelayGatewayProviderId = 'apish' | 'extracto' | 'hasdata' | 'apify' | 'scraperapi' | 'custom';
 
 export interface RelayGatewayProviderCatalogItem {
@@ -562,6 +593,17 @@ export interface RelayGatewayKeySlot {
   remote_synced_at?: string | null;
   priority?: number;
   capabilities?: string[];
+  enabled_capabilities?: string[] | null;
+  effective_capabilities?: string[];
+  reset_period?: RelayGatewayResetPeriod;
+  reset_interval_days?: number;
+  reset_day_of_month?: number;
+  next_reset_at?: number;
+  auto_reactivate_on_reset?: boolean;
+  auto_archive_on_exhausted?: boolean;
+  auto_unarchive_on_reset?: boolean;
+  auto_unarchive_at?: number;
+  auto_unarchive_when_pool_exhausted?: boolean;
 }
 
 export interface RelayGatewayFeatures {
@@ -582,6 +624,8 @@ export interface RelayGatewayConfig {
   exhausted_key_count?: number;
   invalid_key_count?: number;
   paused_key_count?: number;
+  archived_key_count?: number;
+  standby_hot_swap_count?: number;
   mode: RelayGatewayMode;
   plan: RelayGatewayPlan;
   base_url: string;
@@ -643,9 +687,21 @@ export interface RelayGatewayUpdatePayload {
     monthly_limit?: number;
     daily_limit?: number;
     priority?: number;
+    initial_status?: 'active' | 'archived';
+    enabled_capabilities?: string[];
+    reset_period?: RelayGatewayResetPeriod;
+    reset_interval_days?: number;
+    reset_day_of_month?: number;
+    auto_reactivate_on_reset?: boolean;
+    auto_archive_on_exhausted?: boolean;
+    auto_unarchive_on_reset?: boolean;
+    auto_unarchive_at?: number;
+    auto_unarchive_when_pool_exhausted?: boolean;
   };
   remove_key_id?: string;
   toggle_pause_key_id?: string;
+  archive_key_id?: string;
+  unarchive_key_id?: string;
   reset_key_id?: string;
   update_key_plan?: {
     id: string;
@@ -656,6 +712,17 @@ export interface RelayGatewayUpdatePayload {
     priority?: number;
     provider?: RelayGatewayProviderId | string;
     base_url?: string;
+    enabled_capabilities?: string[];
+    clear_capability_filter?: boolean;
+    reset_period?: RelayGatewayResetPeriod;
+    reset_interval_days?: number;
+    reset_day_of_month?: number;
+    next_reset_at?: number;
+    auto_reactivate_on_reset?: boolean;
+    auto_archive_on_exhausted?: boolean;
+    auto_unarchive_on_reset?: boolean;
+    auto_unarchive_at?: number;
+    auto_unarchive_when_pool_exhausted?: boolean;
   };
   update_key_priority?: {
     id: string;

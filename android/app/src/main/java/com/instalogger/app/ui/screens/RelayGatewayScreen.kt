@@ -46,6 +46,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
@@ -53,13 +54,16 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -111,12 +115,14 @@ import com.instalogger.app.R
 import com.instalogger.app.engine.gateway.GatewayKeySlot
 import com.instalogger.app.engine.gateway.GatewayKeyStatus
 import com.instalogger.app.engine.gateway.GatewayProviderId
+import com.instalogger.app.engine.gateway.GatewayResetPeriod
 import com.instalogger.app.engine.gateway.GatewayRoutingMode
 import com.instalogger.app.engine.gateway.GatewayTestReport
 import com.instalogger.app.engine.gateway.RelayGatewayManager
 import com.instalogger.app.engine.gateway.RelayGatewayState
 import com.instalogger.app.service.InstaLoggerForegroundService
 import com.instalogger.app.ui.theme.AccentBlue
+import com.instalogger.app.ui.theme.AccentViolet
 import com.instalogger.app.ui.theme.StatusAmber
 import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.ui.theme.StatusRed
@@ -160,6 +166,7 @@ fun RelayGatewayScreen(
     var advancedExpanded by remember { mutableStateOf(false) }
     var endpointDraft by remember(state.baseUrl) { mutableStateOf(state.baseUrl) }
     var endpointError by remember { mutableStateOf<String?>(null) }
+    var showArchiveTab by remember { mutableStateOf(false) }
 
     val statusInfo = remember(state) { resolveGatewayStatusVisual(state) }
     val animatedAccent by animateColorAsState(
@@ -419,8 +426,157 @@ fun RelayGatewayScreen(
                             GatewayCapabilityCoverageStrip(state = state)
                         }
 
-                        // Existing Key Slots
-                        if (state.keys.isEmpty()) {
+                        // Segmented Pool Tabs: Active Pool vs Waiting / Archive Queue
+                        if (state.keys.isNotEmpty()) {
+                            val activePool = remember(state.keys) { state.activePoolKeys }
+                            val archivedPool = remember(state.keys) { state.archivedPoolKeys }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f))
+                                    .padding(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                listOf(
+                                    Triple(false, stringResource(R.string.gateway_tab_active_pool, activePool.size), "gateway_tab_active"),
+                                    Triple(true, stringResource(R.string.gateway_tab_archived_pool, archivedPool.size), "gateway_tab_archived")
+                                ).forEach { (isArchTab, tabLabel, tag) ->
+                                    val selected = showArchiveTab == isArchTab
+                                    val tabBg by animateColorAsState(
+                                        targetValue = if (selected) {
+                                            if (isArchTab) AccentViolet else AccentBlue
+                                        } else Color.Transparent,
+                                        animationSpec = tween(200),
+                                        label = "pool_tab_bg_$isArchTab"
+                                    )
+                                    val tabFg by animateColorAsState(
+                                        targetValue = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        animationSpec = tween(200),
+                                        label = "pool_tab_fg_$isArchTab"
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(40.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(tabBg)
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                showArchiveTab = isArchTab
+                                            }
+                                            .testTag(tag),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = tabLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = tabFg,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            AnimatedContent(
+                                targetState = showArchiveTab,
+                                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                                label = "gateway_pool_tab_content"
+                            ) { viewingArchived ->
+                                val displayedKeys = if (viewingArchived) archivedPool else activePool
+                                if (displayedKeys.isEmpty()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (viewingArchived) Icons.Default.Inventory2 else Icons.Default.Key,
+                                                contentDescription = null,
+                                                tint = if (viewingArchived) AccentViolet else AccentBlue,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                            Text(
+                                                text = stringResource(
+                                                    if (viewingArchived) R.string.gateway_archive_pool_empty
+                                                    else R.string.gateway_active_pool_empty
+                                                ),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        displayedKeys.forEach { slot ->
+                                            GatewayKeySlotRow(
+                                                slot = slot,
+                                                isTesting = testingKeyId == slot.id,
+                                                isSyncing = syncingKeyId == slot.id,
+                                                syncFeedback = lastSyncFeedbackByKey[slot.id],
+                                                onSyncBalance = { syncSingleKeyBalance(slot) },
+                                                onTest = {
+                                                    if (testingKeyId == null) {
+                                                        testingKeyId = slot.id
+                                                        testReport = null
+                                                        scope.launch {
+                                                            val rep = withContext(Dispatchers.IO) {
+                                                                app.relayGatewayClient.testKey(slot.id)
+                                                            }
+                                                            testReport = rep
+                                                            testingKeyId = null
+                                                        }
+                                                    }
+                                                },
+                                                onTogglePause = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    if (slot.isArchived) {
+                                                        app.relayGatewayManager.unarchiveKey(slot.id)
+                                                        InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
+                                                        scope.launch {
+                                                            snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_unarchived))
+                                                        }
+                                                    } else {
+                                                        val willPause = slot.status != GatewayKeyStatus.PAUSED
+                                                        app.relayGatewayManager.toggleKeyPaused(slot.id, willPause)
+                                                        if (!willPause) {
+                                                            InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
+                                                        }
+                                                    }
+                                                },
+                                                onToggleArchive = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    if (slot.isArchived) {
+                                                        app.relayGatewayManager.unarchiveKey(slot.id)
+                                                        InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
+                                                        scope.launch {
+                                                            snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_unarchived))
+                                                        }
+                                                    } else {
+                                                        app.relayGatewayManager.archiveKey(slot.id)
+                                                        scope.launch {
+                                                            snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_archived))
+                                                        }
+                                                    }
+                                                },
+                                                onEdit = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    editingKeyId = slot.id
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f),
@@ -432,43 +588,6 @@ fun RelayGatewayScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(14.dp)
                                 )
-                            }
-                        } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                state.keys.forEach { slot ->
-                                    GatewayKeySlotRow(
-                                        slot = slot,
-                                        isTesting = testingKeyId == slot.id,
-                                        isSyncing = syncingKeyId == slot.id,
-                                        syncFeedback = lastSyncFeedbackByKey[slot.id],
-                                        onSyncBalance = { syncSingleKeyBalance(slot) },
-                                        onTest = {
-                                            if (testingKeyId == null) {
-                                                testingKeyId = slot.id
-                                                testReport = null
-                                                scope.launch {
-                                                    val rep = withContext(Dispatchers.IO) {
-                                                        app.relayGatewayClient.testKey(slot.id)
-                                                    }
-                                                    testReport = rep
-                                                    testingKeyId = null
-                                                }
-                                            }
-                                        },
-                                        onTogglePause = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            val willPause = slot.status != GatewayKeyStatus.PAUSED
-                                            app.relayGatewayManager.toggleKeyPaused(slot.id, willPause)
-                                            if (!willPause) {
-                                                InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
-                                            }
-                                        },
-                                        onEdit = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            editingKeyId = slot.id
-                                        }
-                                    )
-                                }
                             }
                         }
 
@@ -904,7 +1023,7 @@ fun RelayGatewayScreen(
     if (showAddKeySheet) {
         AddGatewayKeyBottomSheet(
             onDismiss = { showAddKeySheet = false },
-            onAddKey = { rawKey, keyLabel, provider, customBaseUrl, parsedLimit, parsedDaily ->
+            onAddKey = { rawKey, keyLabel, provider, customBaseUrl, parsedLimit, parsedDaily, automation ->
                 val resolvedPlan = resolvePlanForLimit(parsedLimit, provider)
                 val res = app.relayGatewayManager.addApiKey(
                     rawKey = rawKey,
@@ -913,11 +1032,25 @@ fun RelayGatewayScreen(
                     provider = provider,
                     baseUrl = customBaseUrl,
                     monthlyLimitOverride = parsedLimit,
-                    dailyLimit = parsedDaily
+                    dailyLimit = parsedDaily,
+                    enabledCapabilities = automation.enabledCapabilities,
+                    resetPeriod = automation.resetPeriod,
+                    resetIntervalDays = automation.resetIntervalDays,
+                    resetDayOfMonth = automation.resetDayOfMonth,
+                    autoReactivateOnReset = automation.autoReactivateOnReset,
+                    autoArchiveOnExhausted = automation.autoArchiveOnExhausted,
+                    autoUnarchiveOnReset = automation.autoUnarchiveOnReset,
+                    autoUnarchiveAtMs = automation.autoUnarchiveAtMs,
+                    autoUnarchiveWhenPoolExhausted = automation.autoUnarchiveWhenPoolExhausted,
+                    startArchived = automation.startArchived
                 )
                 res.fold(
                     onSuccess = {
-                        InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
+                        if (!automation.startArchived) {
+                            InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
+                        } else {
+                            showArchiveTab = true
+                        }
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         scope.launch {
                             snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_added))
@@ -945,6 +1078,21 @@ fun RelayGatewayScreen(
                     snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_reset))
                 }
             },
+            onToggleArchive = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                if (targetSlot.isArchived) {
+                    app.relayGatewayManager.unarchiveKey(targetSlot.id)
+                    InstaLoggerForegroundService.resetAllBackoffs(fullReset = true)
+                    scope.launch {
+                        snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_unarchived))
+                    }
+                } else {
+                    app.relayGatewayManager.archiveKey(targetSlot.id)
+                    scope.launch {
+                        snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_archived))
+                    }
+                }
+            },
             onDelete = {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 editingKeyId = null
@@ -953,7 +1101,7 @@ fun RelayGatewayScreen(
                     snackbarHostState.showSnackbar(context.getString(R.string.gateway_toast_key_removed))
                 }
             },
-            onSave = { nextLabel, nextProvider, nextBaseUrl, nextMonthly, nextDaily, nextPriority ->
+            onSave = { nextLabel, nextProvider, nextBaseUrl, nextMonthly, nextDaily, nextPriority, automation ->
                 val resolvedPlan = resolvePlanForLimit(nextMonthly, nextProvider)
                 val res = app.relayGatewayManager.updateKeyMeta(
                     keyId = targetSlot.id,
@@ -964,7 +1112,17 @@ fun RelayGatewayScreen(
                     dailyLimit = nextDaily,
                     provider = nextProvider,
                     baseUrl = nextBaseUrl,
-                    clearBaseUrl = nextProvider != GatewayProviderId.CUSTOM
+                    clearBaseUrl = nextProvider != GatewayProviderId.CUSTOM,
+                    enabledCapabilities = automation.enabledCapabilities,
+                    updateEnabledCapabilities = true,
+                    resetPeriod = automation.resetPeriod,
+                    resetIntervalDays = automation.resetIntervalDays,
+                    resetDayOfMonth = automation.resetDayOfMonth,
+                    autoReactivateOnReset = automation.autoReactivateOnReset,
+                    autoArchiveOnExhausted = automation.autoArchiveOnExhausted,
+                    autoUnarchiveOnReset = automation.autoUnarchiveOnReset,
+                    autoUnarchiveAtMs = automation.autoUnarchiveAtMs,
+                    autoUnarchiveWhenPoolExhausted = automation.autoUnarchiveWhenPoolExhausted
                 )
                 res.fold(
                     onSuccess = {
@@ -991,14 +1149,16 @@ private fun GatewayKeySlotRow(
     onSyncBalance: () -> Unit,
     onTest: () -> Unit,
     onTogglePause: () -> Unit,
+    onToggleArchive: () -> Unit,
     onEdit: () -> Unit
 ) {
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale.getDefault()) }
     val inCooldown = slot.isInCooldown()
 
-    // Calm visual hierarchy: ONLY invalid key uses subtle red; quota/daily limit uses soft amber
+    // Calm visual hierarchy: ONLY invalid key uses subtle red; quota/daily limit uses soft amber; archived uses calm violet
     val (statusLabelRes, statusColor) = when {
         slot.status == GatewayKeyStatus.INVALID_KEY -> R.string.gateway_key_status_invalid to StatusRed
+        slot.status == GatewayKeyStatus.ARCHIVED -> R.string.gateway_key_status_archived to AccentViolet
         slot.isQuotaReached -> R.string.gateway_key_status_exhausted_calm to StatusAmber
         slot.isDailyLimitReached -> R.string.gateway_key_status_daily_limit to StatusAmber
         slot.status == GatewayKeyStatus.PAUSED -> R.string.gateway_key_status_paused to MaterialTheme.colorScheme.onSurfaceVariant
@@ -1172,6 +1332,106 @@ private fun GatewayKeySlotRow(
                 }
             }
 
+            // Compact Metadata Strip: Renewal Period, Auto-Unarchive / Hot-Swap & Active Scopes
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Renewal badge
+                val nowMs = System.currentTimeMillis()
+                val renewalText = when {
+                    slot.resetPeriod == GatewayResetPeriod.MANUAL -> stringResource(R.string.gateway_reset_period_manual)
+                    slot.nextResetAtMs > nowMs -> "↻ ${formatRelativeTargetTime(slot.nextResetAtMs, nowMs)}"
+                    else -> "↻ ${stringResource(resetPeriodLabelRes(slot.resetPeriod))}"
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f)
+                ) {
+                    Text(
+                        text = renewalText,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        maxLines = 1
+                    )
+                }
+
+                // Standby Hot-Swap badge
+                if (slot.autoUnarchiveWhenPoolExhausted) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = AccentViolet.copy(alpha = 0.13f)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.gateway_badge_standby_hotswap),
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AccentViolet,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                // Scheduled Unarchive Countdown badge
+                if (slot.isArchived && slot.autoUnarchiveAtMs > nowMs) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = AccentViolet.copy(alpha = 0.13f)
+                    ) {
+                        Text(
+                            text = "⏱ ${formatRelativeTargetTime(slot.autoUnarchiveAtMs, nowMs)}",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AccentViolet,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                // Per-Key Custom Scope Badges
+                if (slot.hasCustomScopeRestriction) {
+                    val caps = slot.effectiveCapabilities.toList()
+                    if (caps.isEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = StatusAmber.copy(alpha = 0.13f)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.gateway_badge_no_scopes),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = StatusAmber,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                maxLines = 1
+                            )
+                        }
+                    } else {
+                        caps.forEach { capKey ->
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = AccentBlue.copy(alpha = 0.11f)
+                            ) {
+                                Text(
+                                    text = stringResource(capabilityLabelRes(capKey)),
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = AccentBlue,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Live Balance Sync Feedback Pill (shown after user taps Refresh Balance)
             AnimatedVisibility(visible = !syncFeedback.isNullOrBlank()) {
                 Text(
@@ -1202,7 +1462,7 @@ private fun GatewayKeySlotRow(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1248,8 +1508,8 @@ private fun GatewayKeySlotRow(
                         }
                     }
 
-                    // 3. Pause / Resume
-                    val isPaused = slot.status == GatewayKeyStatus.PAUSED
+                    // 3. Pause / Resume (or Activate if Archived)
+                    val isPausedOrArchived = slot.status == GatewayKeyStatus.PAUSED || slot.isArchived
                     IconButton(
                         onClick = onTogglePause,
                         modifier = Modifier
@@ -1257,16 +1517,33 @@ private fun GatewayKeySlotRow(
                             .testTag("gateway_key_pause_${slot.id}")
                     ) {
                         Icon(
-                            imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                            imageVector = if (isPausedOrArchived) Icons.Default.PlayArrow else Icons.Default.Pause,
                             contentDescription = stringResource(
-                                if (isPaused) R.string.gateway_key_cd_resume else R.string.gateway_key_cd_pause
+                                if (isPausedOrArchived) R.string.gateway_key_cd_resume else R.string.gateway_key_cd_pause
                             ),
-                            tint = if (isPaused) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (isPausedOrArchived) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(21.dp)
                         )
                     }
 
-                    // 4. Individual Key Settings (Provider, Monthly/Daily Limits, Priority, Reset, Delete)
+                    // 4. Archive / Restore from Waiting Queue
+                    IconButton(
+                        onClick = onToggleArchive,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("gateway_key_archive_${slot.id}")
+                    ) {
+                        Icon(
+                            imageVector = if (slot.isArchived) Icons.Default.Unarchive else Icons.Default.Archive,
+                            contentDescription = stringResource(
+                                if (slot.isArchived) R.string.gateway_key_action_unarchive else R.string.gateway_key_action_archive
+                            ),
+                            tint = if (slot.isArchived) AccentViolet else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    // 5. Individual Key Settings (Scopes, Renewal, Archive Automation, Limits, Priority, Reset, Delete)
                     IconButton(
                         onClick = onEdit,
                         modifier = Modifier
