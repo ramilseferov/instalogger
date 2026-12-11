@@ -529,31 +529,30 @@ class ExtractoProvider : GatewayProviderAdapter {
         fun appendComment(c: com.google.gson.JsonObject, fallbackParentId: String?) {
             val cid = c.jStr("id") ?: c.jStr("commentId") ?: c.jStr("pk") ?: return
             if (!seen.add(cid)) return
-            val gifUrl = ProviderHttpHelper.sanitizeMediaUrl(c.jStr("gifUrl") ?: c.jStr("gif_url")).ifBlank { null }
-            val gifId = c.jStr("gifId") ?: c.jStr("gif_id")
-            val mediaKey = if (gifUrl != null) {
-                if (!gifId.isNullOrBlank()) "gif_$gifId" else "gif_${ProviderHttpHelper.sha256Short(gifUrl)}"
-            } else null
+            val owner = c.jObj("owner") ?: c.jObj("user") ?: c.jObj("author")
+            val media = ProviderHttpHelper.extractCommentMedia(c)
+            val avatarUrl = ProviderHttpHelper.extractCommentAvatarUrl(c, owner)
             out.add(
                 InstagramCommentItem(
                     id = cid,
                     parentCommentId = c.jStr("parentCommentId") ?: c.jStr("parent_comment_id") ?: fallbackParentId,
-                    authorUsername = c.jStr("ownerUsername") ?: c.jStr("username") ?: "instagram_user",
-                    authorId = c.jStr("ownerId") ?: c.jStr("userId"),
-                    authorFullName = (c.jStr("ownerFullName") ?: c.jStr("fullName") ?: "").cleanDisplayText(),
-                    isAuthorVerified = c.jBool("ownerIsVerified") || c.jBool("isVerified"),
+                    authorUsername = c.jStr("ownerUsername") ?: owner?.jStr("username") ?: c.jStr("username") ?: "instagram_user",
+                    authorId = c.jStr("ownerId") ?: owner?.jStr("id") ?: owner?.jStr("pk") ?: c.jStr("userId"),
+                    authorFullName = (c.jStr("ownerFullName") ?: owner?.jStr("full_name") ?: owner?.jStr("fullName") ?: c.jStr("fullName") ?: "").cleanDisplayText(),
+                    authorAvatarUrl = avatarUrl,
+                    isAuthorVerified = c.jBool("ownerIsVerified") || owner?.jBool("is_verified") == true || owner?.jBool("isVerified") == true || c.jBool("isVerified"),
                     text = (c.jStr("text") ?: "").cleanDisplayText(),
                     likeCount = (c.jLong("likesCount") ?: c.jLong("likeCount") ?: 0L).toInt().coerceAtLeast(0),
                     replyCount = (c.jLong("repliesCount") ?: 0L).toInt().coerceAtLeast(0),
                     createdAt = TimestampNormalizer.extractTimestampMillis(c, "timestamp", "createdAt", fallbackMs = System.currentTimeMillis()),
-                    hasGifOrMedia = gifUrl != null,
-                    mediaAttachmentKey = mediaKey,
-                    mediaAttachmentType = if (gifUrl != null) "gif" else null,
-                    mediaAttachmentUrl = gifUrl,
-                    mediaPreviewUrl = gifUrl,
-                    mediaWidth = (c.jLong("gifWidth") ?: 0L).toInt().coerceAtLeast(0),
-                    mediaHeight = (c.jLong("gifHeight") ?: 0L).toInt().coerceAtLeast(0),
-                    mediaTitle = c.jStr("gifTitle")
+                    hasGifOrMedia = media.hasMedia,
+                    mediaAttachmentKey = media.key,
+                    mediaAttachmentType = media.type,
+                    mediaAttachmentUrl = media.url,
+                    mediaPreviewUrl = media.previewUrl,
+                    mediaWidth = media.width,
+                    mediaHeight = media.height,
+                    mediaTitle = media.title
                 )
             )
             c.jArr("replies")?.forEach { replyEl ->

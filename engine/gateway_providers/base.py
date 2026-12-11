@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import re
 import shutil
 import subprocess
 import time
@@ -62,17 +63,27 @@ _SOFT_QUOTA_VERBS = ("exceed", "exhaust", "reach", "limit", "insufficient", "out
 _ALLOWED_MEDIA_HOST_SUFFIXES = (
     ".cdninstagram.com",
     ".fbcdn.net",
+    ".fbsbx.com",
     ".instagram.com",
     ".giphy.com",
+    ".tenor.com",
 )
 _ALLOWED_MEDIA_EXACT_HOSTS = {
     "cdninstagram.com",
     "fbcdn.net",
+    "fbsbx.com",
     "instagram.com",
     "giphy.com",
     "media.giphy.com",
     "i.giphy.com",
+    "tenor.com",
+    "media.tenor.com",
 }
+
+_GIPHY_ID_RE = re.compile(
+    r"(?:giphy\.com/(?:gifs|media|embed|stickers)/.*?([A-Za-z0-9]{8,24})(?:[/?#]|$)|media\d*\.giphy\.com/media/(?:v1\.[^/]+/)?([A-Za-z0-9]{8,24})/)",
+    re.IGNORECASE,
+)
 
 
 def validate_endpoint_url(raw_url: str) -> Tuple[bool, str]:
@@ -136,6 +147,200 @@ def is_allowed_media_url(raw_url: Optional[str]) -> bool:
 
 def sanitize_media_url(raw_url: Optional[str]) -> str:
     return raw_url.strip() if is_allowed_media_url(raw_url) else ""
+
+
+def extract_giphy_id(raw: Optional[str]) -> Optional[str]:
+    candidate = (raw or "").strip() if isinstance(raw, str) else ""
+    if not candidate:
+        return None
+    if re.fullmatch(r"[A-Za-z0-9]{8,24}", candidate):
+        return candidate
+    m = _GIPHY_ID_RE.search(candidate)
+    if not m:
+        return None
+    token = next((g for g in m.groups() if g), "")
+    cleaned = token.rsplit("-", 1)[-1]
+    return cleaned if (8 <= len(cleaned) <= 24 and cleaned.isalnum()) else None
+
+
+def normalize_comment_media_url(raw_url: Optional[str]) -> str:
+    sanitized = sanitize_media_url(raw_url)
+    if not sanitized:
+        return ""
+    lower = sanitized.lower()
+    if ("://giphy.com/" in lower or "://www.giphy.com/" in lower) and not lower.endswith((".gif", ".webp", ".mp4")):
+        gid = extract_giphy_id(sanitized)
+        if gid:
+            return f"https://media.giphy.com/media/{gid}/giphy.gif"
+    return sanitized
+
+
+def extract_comment_avatar_url(comment: Dict[str, Any], author: Optional[Dict[str, Any]] = None) -> str:
+    auth = author if isinstance(author, dict) else {}
+    for raw in (
+        comment.get("ownerProfilePicUrl"),
+        comment.get("ownerProfilePicUrlHD"),
+        comment.get("owner_profile_pic_url"),
+        comment.get("ownerAvatarUrl"),
+        comment.get("owner_avatar_url"),
+        comment.get("authorAvatarUrl"),
+        comment.get("author_avatar_url"),
+        comment.get("profilePicUrl"),
+        comment.get("profilePicUrlHD"),
+        comment.get("profile_pic_url"),
+        comment.get("avatarUrl"),
+        comment.get("avatar_url"),
+        auth.get("profilePicUrlHD"),
+        auth.get("profilePicUrl"),
+        auth.get("profile_pic_url_hd"),
+        auth.get("profile_pic_url"),
+        auth.get("avatarUrl"),
+        auth.get("avatar_url"),
+        auth.get("profile_picture"),
+    ):
+        clean = sanitize_media_url(raw)
+        if clean:
+            return clean
+    return ""
+
+
+def extract_comment_media(comment: Dict[str, Any]) -> Dict[str, Any]:
+    remote_url = ""
+    preview_url = ""
+    media_type: Optional[str] = None
+    width = max(0, int(comment.get("gifWidth") or comment.get("mediaWidth") or 0))
+    height = max(0, int(comment.get("gifHeight") or comment.get("mediaHeight") or 0))
+    title = str(comment.get("gifTitle") or comment.get("mediaTitle") or "").strip() or None
+    giphy_id = next(
+        (
+            str(comment.get(k)).strip()
+            for k in ("gif_media_id", "gifMediaId", "gifId", "gif_id", "giphyId", "giphy_id")
+            if isinstance(comment.get(k), str) and str(comment.get(k)).strip()
+        ),
+        None,
+    )
+
+    def _accept_url(raw: Any, hint: Optional[str] = None) -> None:
+        nonlocal remote_url, media_type, giphy_id
+        if not isinstance(raw, str):
+            return
+        norm = normalize_comment_media_url(raw)
+        if not norm:
+            return
+        if not remote_url:
+            remote_url = norm
+            if media_type is None:
+                low = norm.lower()
+                if hint:
+                    media_type = hint
+                elif "giphy.com" in low or "tenor.com" in low or ".gif" in low:
+                    media_type = "gif"
+                elif "fbsbx.com" in low:
+                    media_type = "sticker"
+                else:
+                    media_type = "image"
+        if not giphy_id and "giphy.com" in norm.lower():
+            giphy_id = extract_giphy_id(norm)
+
+    def _accept_preview(raw: Any) -> None:
+        nonlocal preview_url
+        if not isinstance(raw, str) or preview_url:
+            return
+        norm = normalize_comment_media_url(raw)
+        if norm:
+            preview_url = norm
+
+    for k in ("gifUrl", "gif_url", "giphyUrl", "giphy_url", "stickerUrl", "sticker_url", "mediaUrl", "media_url", "attachmentUrl", "attachment_url"):
+        val = comment.get(k)
+        if isinstance(val, str) and val.strip():
+            hint = "sticker" if "sticker" in k.lower() else ("gif" if "gif" in k.lower() else None)
+            _accept_url(val, hint)
+    for k in ("gifPreviewUrl", "gif_preview_url", "mediaPreviewUrl", "media_preview_url", "thumbnailUrl", "thumbnail_url"):
+        _accept_preview(comment.get(k))
+
+    def _inspect_obj(obj: Any, hint: Optional[str] = None) -> None:
+        nonlocal giphy_id, title, width, height
+        if not isinstance(obj, dict):
+            return
+        if not giphy_id:
+            for gk in ("id", "gif_media_id", "gifId"):
+                if isinstance(obj.get(gk), str) and obj.get(gk).strip():
+                    giphy_id = obj.get(gk).strip()
+                    break
+        if not title:
+            for tk in ("title", "alt_text", "accessibility_caption"):
+                if isinstance(obj.get(tk), str) and obj.get(tk).strip():
+                    title = obj.get(tk).strip()
+                    break
+        images = obj.get("images")
+        if isinstance(images, dict):
+            for variant in ("fixed_height", "fixed_width", "downsized", "original", "downsized_medium"):
+                v_obj = images.get(variant)
+                if isinstance(v_obj, dict):
+                    u = v_obj.get("url") or v_obj.get("webp")
+                    if isinstance(u, str) and u.strip():
+                        _accept_url(u, hint or "gif")
+                        if width <= 0:
+                            width = max(0, int(v_obj.get("width") or 0))
+                        if height <= 0:
+                            height = max(0, int(v_obj.get("height") or 0))
+                        break
+            for still in ("fixed_height_still", "fixed_width_still", "downsized_still", "original_still", "480w_still"):
+                s_obj = images.get(still)
+                if isinstance(s_obj, dict):
+                    _accept_preview(s_obj.get("url"))
+        for k in ("gifUrl", "gif_url", "giphyUrl", "giphy_url", "url", "image_url", "display_url", "sticker_url", "media_url"):
+            _accept_url(obj.get(k), hint)
+        for k in ("preview_url", "previewUrl", "still_url", "thumbnail_url", "thumbnailUrl"):
+            _accept_preview(obj.get(k))
+        iv2 = obj.get("image_versions2")
+        if isinstance(iv2, dict) and isinstance(iv2.get("candidates"), list) and iv2["candidates"]:
+            first = iv2["candidates"][0]
+            if isinstance(first, dict):
+                _accept_url(first.get("url"), hint or "image")
+                if width <= 0:
+                    width = max(0, int(first.get("width") or 0))
+                if height <= 0:
+                    height = max(0, int(first.get("height") or 0))
+        if width <= 0:
+            width = max(0, int(obj.get("width") or 0))
+        if height <= 0:
+            height = max(0, int(obj.get("height") or 0))
+
+    _inspect_obj(comment.get("giphy_media_info") or comment.get("giphyMediaInfo"), "gif")
+    _inspect_obj(comment.get("giphy_media") or comment.get("giphyMedia"), "gif")
+    _inspect_obj(comment.get("gif") or comment.get("gifInfo"), "gif")
+    _inspect_obj(comment.get("sticker") or comment.get("sticker_info"), "sticker")
+    _inspect_obj(comment.get("media") or comment.get("comment_media") or comment.get("media_info") or comment.get("attachment"), None)
+
+    clean_gid = extract_giphy_id(giphy_id)
+    explicit_gid = (
+        giphy_id.strip()
+        if isinstance(giphy_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", giphy_id.strip())
+        else None
+    )
+    effective_gid = clean_gid or explicit_gid
+    if not remote_url and clean_gid:
+        remote_url = f"https://media.giphy.com/media/{clean_gid}/giphy.gif"
+        media_type = "gif"
+    if not preview_url:
+        preview_url = f"https://media.giphy.com/media/{clean_gid}/200_s.gif" if clean_gid else remote_url
+
+    media_key = None
+    if effective_gid:
+        media_key = f"gif_{effective_gid}"
+    elif remote_url:
+        media_key = f"{media_type or 'media'}_{hashlib.sha256(remote_url.encode('utf-8')).hexdigest()[:16]}"
+
+    return {
+        "media_key": media_key,
+        "media_type": (media_type or "gif") if remote_url else None,
+        "media_url": remote_url or None,
+        "media_preview_url": preview_url or None,
+        "media_width": width,
+        "media_height": height,
+        "media_title": title,
+    }
 
 
 def is_quota_error(http_code: int, raw_message: str = "") -> bool:

@@ -79,6 +79,7 @@ import com.instalogger.app.ui.theme.ShapeTokens
 import com.instalogger.app.ui.theme.StatusAmber
 import com.instalogger.app.ui.theme.StatusGreen
 import com.instalogger.app.ui.theme.StatusRed
+import com.instalogger.app.util.CommentMediaCacheManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -120,6 +121,9 @@ class CommentsAnalyzerState {
 
     // Inline comment GIF viewer state
     var activeGifComment by mutableStateOf<PostCommentEntity?>(null)
+
+    // Commenter profile quick-action dialog state
+    var activeAuthorProfile by mutableStateOf<CommentAuthorSelection?>(null)
 }
 
 @Composable
@@ -222,8 +226,8 @@ fun LazyListScope.commentsAnalyzerTabItems(
                         onToggleExpand = {
                             state.expandedThreads = state.expandedThreads + (node.comment.id to !isExpanded)
                         },
-                        onAuthorClick = { author ->
-                            state.authorFilter = if (state.authorFilter.equals(author, ignoreCase = true)) null else author
+                        onAuthorClick = { comment ->
+                            state.activeAuthorProfile = CommentAuthorSelection.fromComment(comment)
                         },
                         onTrackAuthor = { author -> onQuickTrackUser(author) },
                         onPostBadgeClick = { postId ->
@@ -231,7 +235,13 @@ fun LazyListScope.commentsAnalyzerTabItems(
                                 ?: run { state.postIdFilter = postId }
                         },
                         onCopyText = onCopyCommentText,
-                        onOpenGif = { c -> state.activeGifComment = c },
+                        onOpenGif = { c ->
+                            if (CommentMediaCacheManager.buildCandidateUrls(c).isNotEmpty()) {
+                                state.activeGifComment = c
+                            } else {
+                                postsById[c.postId]?.let { onOpenPostComments(it) }
+                            }
+                        },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)
                     )
                 }
@@ -295,6 +305,9 @@ fun LazyListScope.commentsAnalyzerTabItems(
                             state.authorFilter = author.username
                             state.filterMode = CommentFilterMode.ALL
                             state.subTab = 0
+                        },
+                        onOpenAuthorProfile = {
+                            state.activeAuthorProfile = CommentAuthorSelection.fromInsight(author)
                         },
                         onTrackAuthor = { onQuickTrackUser(author.username) },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
@@ -998,7 +1011,7 @@ private fun AnalyzerCommentThreadCard(
     searchQuery: String,
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,
-    onAuthorClick: (String) -> Unit,
+    onAuthorClick: (PostCommentEntity) -> Unit,
     onTrackAuthor: (String) -> Unit,
     onPostBadgeClick: (String) -> Unit,
     onCopyText: (PostCommentEntity) -> Unit,
@@ -1199,7 +1212,7 @@ private fun AnalyzerCommentItemRow(
     meta: CommentChainMeta?,
     searchQuery: String,
     isReply: Boolean,
-    onAuthorClick: (String) -> Unit,
+    onAuthorClick: (PostCommentEntity) -> Unit,
     onTrackAuthor: (String) -> Unit,
     onCopyText: (PostCommentEntity) -> Unit,
     onOpenGif: (PostCommentEntity) -> Unit
@@ -1216,30 +1229,13 @@ private fun AnalyzerCommentItemRow(
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(avatarSize)
-                .clip(CircleShape)
-                .background(AccentBlue.copy(alpha = 0.14f))
-                .clickable { onAuthorClick(comment.authorUsername) },
-            contentAlignment = Alignment.Center
-        ) {
-            if (!comment.authorAvatarUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = comment.authorAvatarUrl,
-                    contentDescription = comment.authorUsername,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Text(
-                    text = comment.authorUsername.take(1).uppercase(Locale.US),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = AccentBlue
-                )
-            }
-        }
+        CommentAuthorAvatar(
+            username = comment.authorUsername,
+            avatarUrl = comment.authorAvatarUrl,
+            size = avatarSize,
+            onClick = { onAuthorClick(comment) },
+            modifier = Modifier.testTag("analyzer_comment_avatar_${comment.id}")
+        )
 
         Column(modifier = Modifier.weight(1f)) {
             Row(
@@ -1253,8 +1249,9 @@ private fun AnalyzerCommentItemRow(
                     modifier = Modifier
                         .weight(1f, fill = false)
                         .clip(RoundedCornerShape(6.dp))
-                        .clickable { onAuthorClick(comment.authorUsername) }
+                        .clickable { onAuthorClick(comment) }
                         .padding(end = 4.dp)
+                        .testTag("analyzer_comment_author_${comment.id}")
                 ) {
                     Text(
                         text = "@${comment.authorUsername}",
@@ -1419,7 +1416,9 @@ private fun AnalyzerCommentItemRow(
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
                             .background(AccentBlue.copy(alpha = 0.14f))
-                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                            .clickable { onOpenGif(comment) }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .testTag("analyzer_comment_legacy_gif_${comment.id}")
                     )
                 }
             }
@@ -1545,6 +1544,7 @@ private fun AuthorInsightRowCard(
     author: CommentAuthorInsight,
     isTracked: Boolean,
     onInspectAuthor: () -> Unit,
+    onOpenAuthorProfile: () -> Unit,
     onTrackAuthor: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1565,29 +1565,13 @@ private fun AuthorInsightRowCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(AccentBlue.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                if (!author.avatarUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = author.avatarUrl,
-                        contentDescription = author.username,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Text(
-                        text = author.username.take(1).uppercase(Locale.US),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = AccentBlue
-                    )
-                }
-            }
+            CommentAuthorAvatar(
+                username = author.username,
+                avatarUrl = author.avatarUrl,
+                size = 38.dp,
+                onClick = onOpenAuthorProfile,
+                modifier = Modifier.testTag("author_insight_avatar_${author.username}")
+            )
 
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
@@ -1641,8 +1625,24 @@ private fun AuthorInsightRowCard(
             }
 
             IconButton(
+                onClick = onOpenAuthorProfile,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("author_insight_profile_btn_${author.username}")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                    contentDescription = stringResource(R.string.comment_author_open_instagram),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+
+            IconButton(
                 onClick = onTrackAuthor,
-                modifier = Modifier.size(38.dp)
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("author_insight_track_btn_${author.username}")
             ) {
                 Icon(
                     imageVector = if (isTracked) Icons.Default.NotificationsActive else Icons.Default.NotificationsNone,

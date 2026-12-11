@@ -1452,10 +1452,39 @@ internal object HeadlessScraperScripts {
                                     bestText = t;
                                 }
                             }
-                            if (!bestText) return;
+                            const allImgs = Array.from(li.querySelectorAll('img[src]'));
+                            let avatarUrl = '';
+                            let mediaUrl = '';
+                            let mediaType = '';
+                            let mediaAlt = '';
+                            for (let m = 0; m < allImgs.length; m++) {
+                                const src = (allImgs[m].getAttribute('src') || '').trim();
+                                if (!src || src.indexOf('http') !== 0) continue;
+                                const lowSrc = src.toLowerCase();
+                                const alt = (allImgs[m].getAttribute('alt') || '').trim();
+                                const isGifHost = lowSrc.indexOf('giphy.com') !== -1 || lowSrc.indexOf('tenor.com') !== -1 || lowSrc.indexOf('fbsbx.com') !== -1 || lowSrc.indexOf('.gif') !== -1;
+                                const isAvatarAlt = alt.toLowerCase().indexOf('profile picture') !== -1 || allImgs[m].closest('a[href="/' + author + '/"]');
+                                if (isGifHost) {
+                                    if (!mediaUrl) {
+                                        mediaUrl = src;
+                                        mediaType = lowSrc.indexOf('fbsbx.com') !== -1 ? 'sticker' : 'gif';
+                                        mediaAlt = alt;
+                                    }
+                                } else if (!avatarUrl && (isAvatarAlt || m === 0)) {
+                                    avatarUrl = src;
+                                } else if (!mediaUrl && m > 0 && !isAvatarAlt) {
+                                    const rect = allImgs[m].getBoundingClientRect ? allImgs[m].getBoundingClientRect() : null;
+                                    if (!rect || rect.width >= 64) {
+                                        mediaUrl = src;
+                                        mediaType = 'image';
+                                        mediaAlt = alt;
+                                    }
+                                }
+                            }
+                            if (!bestText && !mediaUrl) return;
                             const dtStr = timeEl ? (timeEl.getAttribute('datetime') || '') : '';
                             const ts = dtStr ? Math.floor(Date.parse(dtStr) / 1000) || 0 : 0;
-                            const sig = author.toLowerCase() + '|' + bestText.slice(0, 64) + '|' + ts;
+                            const sig = author.toLowerCase() + '|' + (bestText || mediaUrl).slice(0, 64) + '|' + ts;
                             if (domSeen.has(sig)) return;
                             domSeen.add(sig);
                             let h = 2166136261;
@@ -1464,27 +1493,26 @@ internal object HeadlessScraperScripts {
                                 h = Math.imul(h, 16777619);
                             }
                             const synId = 'dom_' + (h >>> 0).toString(16);
-                            const imgEl = li.querySelector('img[src]');
                             domItems.push({
                                 id: synId,
                                 parentCommentId: '',
                                 authorUsername: author,
                                 authorId: '',
                                 authorFullName: '',
-                                authorAvatarUrl: imgEl ? (imgEl.getAttribute('src') || '') : '',
+                                authorAvatarUrl: avatarUrl,
                                 isVerified: false,
                                 text: bestText,
                                 likeCount: 0,
                                 replyCount: 0,
                                 createdAt: ts,
-                                hasGifOrMedia: false,
+                                hasGifOrMedia: !!mediaUrl,
                                 gifId: '',
-                                mediaAttachmentType: '',
-                                mediaAttachmentUrl: '',
-                                mediaPreviewUrl: '',
+                                mediaAttachmentType: mediaType,
+                                mediaAttachmentUrl: mediaUrl,
+                                mediaPreviewUrl: mediaUrl,
                                 mediaWidth: 0,
                                 mediaHeight: 0,
-                                mediaTitle: ''
+                                mediaTitle: mediaAlt
                             });
                         } catch (_) {}
                     });

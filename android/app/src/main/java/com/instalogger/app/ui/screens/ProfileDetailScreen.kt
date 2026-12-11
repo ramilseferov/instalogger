@@ -2151,7 +2151,58 @@ fun ProfileDetailScreen(
     commentsState.activeGifComment?.let { gifComment ->
         CommentGifViewerDialog(
             comment = gifComment,
+            onOpenAuthorProfile = { c ->
+                commentsState.activeGifComment = null
+                commentsState.activeAuthorProfile = CommentAuthorSelection.fromComment(c)
+            },
             onDismiss = { commentsState.activeGifComment = null }
+        )
+    }
+
+    commentsState.activeAuthorProfile?.let { authorSel ->
+        CommentAuthorProfileDialog(
+            author = authorSel,
+            isFilteredByAuthor = commentsState.authorFilter.equals(authorSel.username, ignoreCase = true),
+            onToggleFilterAuthor = { uname ->
+                commentsState.authorFilter = if (commentsState.authorFilter.equals(uname, ignoreCase = true)) null else uname
+                commentsState.subTab = 0
+            },
+            onTrackAuthor = { uname ->
+                scope.launch(Dispatchers.IO) {
+                    val cleanAuthor = uname.trim().trimStart('@').lowercase(Locale.ROOT)
+                    val exists = commentTrackers.any {
+                        it.ruleType == CommentTrackerEntity.TYPE_USER &&
+                            it.watchedUsername.equals(cleanAuthor, ignoreCase = true)
+                    }
+                    if (exists) {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.comments_tracker_already_exists, "@$cleanAuthor"),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    } else {
+                        app.database.commentTrackerDao().upsertTracker(
+                            CommentTrackerEntity(
+                                targetUsername = cleanUserLower,
+                                ruleType = CommentTrackerEntity.TYPE_USER,
+                                watchedUsername = cleanAuthor,
+                                notifyOnNew = true,
+                                notifyOnDelete = true
+                            )
+                        )
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.comments_tracker_added_toast, "@$cleanAuthor"),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+            },
+            onDismiss = { commentsState.activeAuthorProfile = null }
         )
     }
 

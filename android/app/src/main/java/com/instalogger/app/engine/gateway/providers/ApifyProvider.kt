@@ -26,10 +26,11 @@ class ApifyProvider : GatewayProviderAdapter {
         apiKey: String,
         actorInput: Map<String, Any>,
         globalBaseUrl: String,
-        timeoutSec: Int = 60
+        timeoutSec: Int = 60,
+        actorId: String = "apify~instagram-scraper"
     ): ProviderCallOutcome<JsonArray> {
         val base = resolveBaseUrl(slot, globalBaseUrl)
-        val url = "$base/acts/apify~instagram-scraper/run-sync-get-dataset-items"
+        val url = "$base/acts/$actorId/run-sync-get-dataset-items"
         val raw = ProviderHttpHelper.execute(
             client = client,
             method = "POST",
@@ -295,16 +296,38 @@ class ApifyProvider : GatewayProviderAdapter {
         val clean = shortcode.trim().substringBefore('/').substringBefore('?')
         val safeLimit = if (limit <= 0) 2_000 else limit.coerceIn(1, 5_000)
         val timeoutSec = if (safeLimit >= 200) 150 else 90
-        val run = runActor(
-            client, slot, apiKey,
-            mapOf(
-                "directUrls" to listOf("https://www.instagram.com/p/$clean/"),
-                "resultsType" to "comments",
-                "resultsLimit" to safeLimit
+        val postUrl = "https://www.instagram.com/p/$clean/"
+
+        // Prefer dedicated comment scraper with nested replies enabled; fall back to general instagram-scraper
+        // only if the dedicated actor returns NOT_FOUND / API_ERROR (e.g. actor unavailable on custom endpoint).
+        var run = runActor(
+            client = client,
+            slot = slot,
+            apiKey = apiKey,
+            actorInput = mapOf(
+                "directUrls" to listOf(postUrl),
+                "resultsLimit" to safeLimit,
+                "includeNestedComments" to true
             ),
-            globalBaseUrl,
-            timeoutSec = timeoutSec
+            globalBaseUrl = globalBaseUrl,
+            timeoutSec = timeoutSec,
+            actorId = "apify~instagram-comment-scraper"
         )
+        if (run.status == GatewayCallStatus.NOT_FOUND || run.status == GatewayCallStatus.API_ERROR) {
+            run = runActor(
+                client = client,
+                slot = slot,
+                apiKey = apiKey,
+                actorInput = mapOf(
+                    "directUrls" to listOf(postUrl),
+                    "resultsType" to "comments",
+                    "resultsLimit" to safeLimit
+                ),
+                globalBaseUrl = globalBaseUrl,
+                timeoutSec = timeoutSec,
+                actorId = "apify~instagram-scraper"
+            )
+        }
         if (run.status != GatewayCallStatus.SUCCESS) {
             return ProviderCallOutcome(
                 status = run.status,
@@ -319,28 +342,53 @@ class ApifyProvider : GatewayProviderAdapter {
         }
         val out = mutableListOf<InstagramCommentItem>()
         val seen = HashSet<String>()
-        for (el in run.data) {
-            if (!el.isJsonObject) continue
-            val c = el.asJsonObject
-            val cid = c.jStr("id") ?: continue
-            if (!seen.add(cid)) continue
-            val owner = c.jObj("owner")
+        var topLevelCount = 0
+
+        fun appendComment(c: com.google.gson.JsonObject, fallbackParentId: String?) {
+            val cid = c.jStr("id") ?: c.jStr("pk") ?: c.jStr("commentId") ?: return
+            if (!seen.add(cid)) return
+            val owner = c.jObj("owner") ?: c.jObj("user") ?: c.jObj("author")
+            val parentId = c.jStr("parentCommentId") ?: c.jStr("parent_comment_id") ?: fallbackParentId
+            if (parentId.isNullOrBlank()) topLevelCount++
+            val media = ProviderHttpHelper.extractCommentMedia(c)
+            val avatarUrl = ProviderHttpHelper.extractCommentAvatarUrl(c, owner)
+            val repliesArr = c.jArr("replies") ?: c.jArr("childComments")
+            val parsedReplyCount = (c.jLong("repliesCount") ?: c.jLong("replyCount") ?: 0L).coerceAtLeast(0L).toInt()
+            val effectiveReplyCount = maxOf(parsedReplyCount, repliesArr?.size() ?: 0)
             out.add(
                 InstagramCommentItem(
                     id = cid,
-                    parentCommentId = null,
-                    authorUsername = c.jStr("ownerUsername") ?: owner?.jStr("username") ?: "instagram_user",
-                    authorId = owner?.jStr("id"),
-                    authorFullName = (owner?.jStr("full_name") ?: "").cleanDisplayText(),
-                    isAuthorVerified = owner?.jBool("is_verified") == true,
+                    parentCommentId = parentId,
+                    authorUsername = c.jStr("ownerUsername") ?: owner?.jStr("username") ?: c.jStr("username") ?: "instagram_user",
+                    authorId = c.jStr("ownerId") ?: owner?.jStr("id") ?: owner?.jStr("pk"),
+                    authorFullName = (c.jStr("ownerFullName") ?: owner?.jStr("full_name") ?: owner?.jStr("fullName") ?: "").cleanDisplayText(),
+                    authorAvatarUrl = avatarUrl,
+                    isAuthorVerified = c.jBool("ownerIsVerified") || owner?.jBool("is_verified") == true || owner?.jBool("isVerified") == true,
                     text = (c.jStr("text") ?: "").cleanDisplayText(),
-                    likeCount = (c.jLong("likesCount") ?: 0L).coerceAtLeast(0L).toInt(),
-                    replyCount = (c.jLong("repliesCount") ?: 0L).coerceAtLeast(0L).toInt(),
-                    createdAt = TimestampNormalizer.extractTimestampMillis(c, "timestamp", fallbackMs = System.currentTimeMillis())
+                    likeCount = (c.jLong("likesCount") ?: c.jLong("likeCount") ?: 0L).coerceAtLeast(0L).toInt(),
+                    replyCount = effectiveReplyCount,
+                    createdAt = TimestampNormalizer.extractTimestampMillis(c, "timestamp", "createdAt", fallbackMs = System.currentTimeMillis()),
+                    hasGifOrMedia = media.hasMedia,
+                    mediaAttachmentKey = media.key,
+                    mediaAttachmentType = media.type,
+                    mediaAttachmentUrl = media.url,
+                    mediaPreviewUrl = media.previewUrl,
+                    mediaWidth = media.width,
+                    mediaHeight = media.height,
+                    mediaTitle = media.title
                 )
             )
+            repliesArr?.forEach { repEl ->
+                if (repEl.isJsonObject) appendComment(repEl.asJsonObject, cid)
+            }
         }
-        val likelyTruncated = out.size == 15 && safeLimit > 15
+
+        for (el in run.data) {
+            if (el.isJsonObject) appendComment(el.asJsonObject, null)
+        }
+        // Apify free tier often caps top-level comments at 15 per post -> mark PARTIAL so secondary providers
+        // or fallback tiers (GraphQL / WebView) can complete the archive.
+        val likelyTruncated = (topLevelCount == 15 || out.size == 15) && safeLimit > 15
         val status = when {
             out.isEmpty() -> GatewayCallStatus.EMPTY
             likelyTruncated -> GatewayCallStatus.PARTIAL

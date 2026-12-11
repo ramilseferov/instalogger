@@ -9,6 +9,8 @@ from .base import (
     AdapterResponse,
     BaseProviderAdapter,
     classify_http_failure,
+    extract_comment_avatar_url,
+    extract_comment_media,
     host_pinned_http_request,
     parse_timestamp_sec,
     sanitize_media_url,
@@ -29,9 +31,10 @@ class ApifyAdapter(BaseProviderAdapter):
         actor_input: Dict[str, Any],
         global_base_url: str = "",
         timeout_sec: int = 70,
+        actor_id: str = "apify~instagram-scraper",
     ) -> AdapterResponse:
         base = self.resolve_base_url(slot, global_base_url)
-        url = f"{base}/acts/apify~instagram-scraper/run-sync-get-dataset-items"
+        url = f"{base}/acts/{actor_id}/run-sync-get-dataset-items"
         actor_timeout = max(30, min(int(timeout_sec) - 10, 150))
         code, raw_body, _headers, latency_ms, net_err = host_pinned_http_request(
             "POST",
@@ -260,42 +263,81 @@ class ApifyAdapter(BaseProviderAdapter):
         clean = shortcode.strip().split("/")[0].split("?")[0]
         safe_limit = 2000 if (not limit or int(limit) <= 0) else max(1, min(int(limit), 5000))
         timeout_sec = 160 if safe_limit >= 200 else 100
+        post_url = f"https://www.instagram.com/p/{clean}/"
         res = self._run_actor(
             slot,
             {
-                "directUrls": [f"https://www.instagram.com/p/{clean}/"],
-                "resultsType": "comments",
+                "directUrls": [post_url],
                 "resultsLimit": safe_limit,
+                "includeNestedComments": True,
             },
             global_base_url=global_base_url,
             timeout_sec=timeout_sec,
+            actor_id="apify~instagram-comment-scraper",
         )
+        if res.status in ("NOT_FOUND", "API_ERROR"):
+            res = self._run_actor(
+                slot,
+                {
+                    "directUrls": [post_url],
+                    "resultsType": "comments",
+                    "resultsLimit": safe_limit,
+                },
+                global_base_url=global_base_url,
+                timeout_sec=timeout_sec,
+                actor_id="apify~instagram-scraper",
+            )
         if res.status != "SUCCESS":
             return res
 
         items: List[Dict[str, Any]] = []
         seen = set()
-        for c in (res.data if isinstance(res.data, list) else []):
-            if not isinstance(c, dict):
-                continue
-            cid = str(c.get("id") or "").strip()
+        top_level_count = 0
+
+        def _append_comment(c: Dict[str, Any], fallback_parent: Optional[str]) -> None:
+            nonlocal top_level_count
+            cid = str(c.get("id") or c.get("pk") or c.get("commentId") or "").strip()
             if not cid or cid in seen:
-                continue
+                return
             seen.add(cid)
+            owner = c.get("owner") if isinstance(c.get("owner"), dict) else (
+                c.get("user") if isinstance(c.get("user"), dict) else {}
+            )
+            parent_id = str(c.get("parentCommentId") or c.get("parent_comment_id") or "").strip() or fallback_parent
+            if not parent_id:
+                top_level_count += 1
+            media = extract_comment_media(c)
+            avatar = extract_comment_avatar_url(c, owner)
+            replies_raw = c.get("replies") or c.get("childComments") or []
+            reply_cnt = max(
+                int(c.get("repliesCount") or c.get("replyCount") or 0),
+                len(replies_raw) if isinstance(replies_raw, list) else 0,
+            )
             items.append({
                 "comment_id": cid,
-                "parent_comment_id": None,
-                "author_username": str(c.get("ownerUsername") or "instagram_user"),
-                "author_id": str((c.get("owner") or {}).get("id") or ""),
-                "author_full_name": str((c.get("owner") or {}).get("full_name") or ""),
-                "is_verified": bool((c.get("owner") or {}).get("is_verified", False)),
+                "parent_comment_id": parent_id,
+                "author_username": str(c.get("ownerUsername") or owner.get("username") or c.get("username") or "instagram_user"),
+                "author_id": str(c.get("ownerId") or owner.get("id") or owner.get("pk") or ""),
+                "author_full_name": str(c.get("ownerFullName") or owner.get("full_name") or owner.get("fullName") or ""),
+                "author_avatar_url": avatar or None,
+                "is_verified": bool(c.get("ownerIsVerified") or owner.get("is_verified") or owner.get("isVerified", False)),
                 "text": str(c.get("text") or ""),
-                "created_at_sec": parse_timestamp_sec(c.get("timestamp") or 0),
-                "like_count": int(c.get("likesCount") or 0),
-                "reply_count": int(c.get("repliesCount") or 0),
+                "created_at_sec": parse_timestamp_sec(c.get("timestamp") or c.get("createdAt") or 0),
+                "like_count": max(0, int(c.get("likesCount") or c.get("likeCount") or 0)),
+                "reply_count": max(0, reply_cnt),
+                **media,
             })
-        # Apify free tier caps comments at ~15 per post; mark PARTIAL if likely truncated
-        likely_truncated = len(items) == 15 and safe_limit > 15
+            if isinstance(replies_raw, list):
+                for rep in replies_raw:
+                    if isinstance(rep, dict):
+                        _append_comment(rep, cid)
+
+        for c in (res.data if isinstance(res.data, list) else []):
+            if isinstance(c, dict):
+                _append_comment(c, None)
+
+        # Apify free tier caps top-level comments at ~15 per post; mark PARTIAL if likely truncated
+        likely_truncated = (top_level_count == 15 or len(items) == 15) and safe_limit > 15
         res.data = items
         res.has_next_page = likely_truncated
         res.status = "EMPTY" if not items else ("PARTIAL" if likely_truncated else "SUCCESS")

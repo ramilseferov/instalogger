@@ -9,6 +9,8 @@ from .base import (
     AdapterResponse,
     BaseProviderAdapter,
     classify_http_failure,
+    extract_comment_avatar_url,
+    extract_comment_media,
     host_pinned_http_request,
     parse_timestamp_sec,
     sanitize_media_url,
@@ -509,29 +511,40 @@ class ApiShAdapter(BaseProviderAdapter):
         has_more = bool(isinstance(container, dict) and (container.get("has_more") or container.get("has_next_page") or next_cursor) and next_cursor)
         items: List[Dict[str, Any]] = []
         seen = set()
-        for c in arr:
-            if not isinstance(c, dict):
-                continue
+
+        def _append_comment(c: Dict[str, Any], fallback_parent: Optional[str]) -> None:
             cid = str(c.get("id") or c.get("pk") or "").strip()
             if not cid or cid in seen:
-                continue
+                return
             seen.add(cid)
             author = c.get("user") or c.get("owner") or c.get("author") or {}
             if not isinstance(author, dict):
                 author = {}
-            uname = str(author.get("username") or c.get("username") or "instagram_user")
+            uname = str(author.get("username") or c.get("ownerUsername") or c.get("username") or "instagram_user")
+            media = extract_comment_media(c)
+            avatar = extract_comment_avatar_url(c, author)
+            parent_id = str(c.get("parent_comment_id") or c.get("parentCommentId") or "").strip() or fallback_parent
             items.append({
                 "comment_id": cid,
-                "parent_comment_id": str(c.get("parent_comment_id") or "") or None,
+                "parent_comment_id": parent_id,
                 "author_username": uname,
-                "author_id": str(author.get("id") or author.get("pk") or ""),
-                "author_full_name": str(author.get("full_name") or author.get("fullName") or ""),
-                "is_verified": bool(author.get("is_verified") or author.get("isVerified", False)),
+                "author_id": str(author.get("id") or author.get("pk") or c.get("ownerId") or ""),
+                "author_full_name": str(author.get("full_name") or author.get("fullName") or c.get("ownerFullName") or ""),
+                "author_avatar_url": avatar or None,
+                "is_verified": bool(author.get("is_verified") or author.get("isVerified") or c.get("ownerIsVerified", False)),
                 "text": str(c.get("text") or ""),
                 "created_at_sec": parse_timestamp_sec(c.get("created_at") or c.get("timestamp") or 0),
-                "like_count": int(c.get("like_count") or c.get("likes") or 0),
-                "reply_count": int(c.get("reply_count") or c.get("replies_count") or 0),
+                "like_count": max(0, int(c.get("like_count") or c.get("likes") or c.get("likesCount") or 0)),
+                "reply_count": max(0, int(c.get("reply_count") or c.get("replies_count") or c.get("repliesCount") or 0)),
+                **media,
             })
+            for rep in (c.get("replies") or c.get("preview_child_comments") or []):
+                if isinstance(rep, dict):
+                    _append_comment(rep, cid)
+
+        for c in arr:
+            if isinstance(c, dict):
+                _append_comment(c, None)
         tr.resp.data = items[:limit] if limit > 0 else items
         tr.resp.has_next_page = has_more
         tr.resp.next_cursor = str(next_cursor) if next_cursor else None

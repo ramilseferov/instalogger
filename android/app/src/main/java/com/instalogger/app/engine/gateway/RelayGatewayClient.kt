@@ -554,6 +554,7 @@ class RelayGatewayClient(
         var hasMore = false
         var interrupted = false
 
+        val excludedProviders = HashSet<GatewayProviderId>()
         for (page in 0 until maxPages) {
             val remaining = (maxItems - collected.size).coerceAtLeast(1)
             val pageRes = executeRouted(
@@ -563,7 +564,8 @@ class RelayGatewayClient(
                 cacheKey = null,
                 ttlMs = 0L,
                 emptyValue = emptyList(),
-                requiredProvider = pinnedProvider
+                requiredProvider = pinnedProvider,
+                excludedProviders = excludedProviders
             ) { adapter, slot, apiKey, globalBase ->
                 invokePage(adapter, slot, apiKey, globalBase, cursor, remaining)
             }
@@ -598,7 +600,24 @@ class RelayGatewayClient(
             hasMore = pageRes.hasNextPage
             if (collected.size >= maxItems) break
             if (!pageRes.hasNextPage || nextCur == null) {
-                if (pageRes.status == GatewayCallStatus.PARTIAL) interrupted = true
+                if (pageRes.status == GatewayCallStatus.PARTIAL) {
+                    interrupted = true
+                    // If a cursor-less provider (e.g., Apify free tier capped at 15) returned PARTIAL on page 0,
+                    // attempt a different capable provider in the pool to retrieve the full list.
+                    val cappedProvider = pageRes.provider
+                    if (page == 0 && cappedProvider != null && excludedProviders.add(cappedProvider)) {
+                        val hasAltProvider = manager.selectCandidateKeys(
+                            preferredKeyId = null,
+                            includeInactiveFallback = false,
+                            capability = capability
+                        ).any { it.first.provider !in excludedProviders }
+                        if (hasAltProvider) {
+                            pinnedProvider = null
+                            cursor = null
+                            continue
+                        }
+                    }
+                }
                 break
             }
             if (added.isEmpty() || !seenCursors.add(nextCur)) {
@@ -638,6 +657,7 @@ class RelayGatewayClient(
         emptyValue: T,
         preferredKeyId: String? = null,
         requiredProvider: GatewayProviderId? = null,
+        excludedProviders: Set<GatewayProviderId> = emptySet(),
         invoke: (GatewayProviderAdapter, GatewayKeySlot, String, String) -> ProviderCallOutcome<T>
     ): GatewayCallResult<T> {
         if (cacheKey != null && ttlMs > 0L && preferredKeyId == null) {
@@ -656,10 +676,9 @@ class RelayGatewayClient(
             includeInactiveFallback = false,
             capability = capability
         )
-        val candidates = if (requiredProvider != null) {
-            rawCandidates.filter { it.first.provider == requiredProvider }
-        } else {
-            rawCandidates
+        val candidates = rawCandidates.filter { (slot, _) ->
+            (requiredProvider == null || slot.provider == requiredProvider) &&
+                slot.provider !in excludedProviders
         }
         if (candidates.isEmpty()) {
             if (preferredKeyId == null && state.mode == GatewayRoutingMode.OFF) {
@@ -1355,13 +1374,11 @@ class RelayGatewayClient(
 
             val parsed = mutableListOf<InstagramCommentItem>()
             val seen = HashSet<String>()
-            for (el in arr) {
-                if (!el.isJsonObject) continue
-                val c = el.asJsonObject
-                val id = c.str("id") ?: c.str("pk") ?: continue
-                if (!seen.add(id)) continue
+            fun appendComment(c: JsonObject, fallbackParentId: String?) {
+                val id = c.str("id") ?: c.str("pk") ?: return
+                if (!seen.add(id)) return
                 val author = c.obj("owner") ?: c.obj("user") ?: c.obj("author")
-                val username = author?.str("username") ?: c.str("username") ?: c.str("authorUsername") ?: "unknown"
+                val username = author?.str("username") ?: c.str("ownerUsername") ?: c.str("username") ?: c.str("authorUsername") ?: "unknown"
                 val text = (c.str("text") ?: c.str("comment") ?: "").cleanDisplayText()
                 val createdAtMs = TimestampNormalizer.extractTimestampMillis(
                     c,
@@ -1373,22 +1390,38 @@ class RelayGatewayClient(
                     "date",
                     fallbackMs = System.currentTimeMillis()
                 )
+                val avatarUrl = com.instalogger.app.engine.gateway.providers.ProviderHttpHelper.extractCommentAvatarUrl(c, author)
+                val media = com.instalogger.app.engine.gateway.providers.ProviderHttpHelper.extractCommentMedia(c)
                 parsed.add(
                     InstagramCommentItem(
                         id = id,
-                        parentCommentId = c.str("parentCommentId") ?: c.str("parent_comment_id"),
+                        parentCommentId = c.str("parentCommentId") ?: c.str("parent_comment_id") ?: fallbackParentId,
                         authorUsername = username,
-                        authorId = author?.str("userId") ?: author?.str("id") ?: author?.str("pk"),
-                        authorFullName = (author?.str("fullName") ?: author?.str("full_name") ?: "").cleanDisplayText(),
-                        authorAvatarUrl = author?.str("avatarUrl") ?: author?.str("profilePicUrl") ?: author?.str("profile_pic_url"),
-                        isAuthorVerified = author?.bool("isVerified") == true || author?.bool("is_verified") == true,
+                        authorId = author?.str("userId") ?: author?.str("id") ?: author?.str("pk") ?: c.str("ownerId"),
+                        authorFullName = (author?.str("fullName") ?: author?.str("full_name") ?: c.str("ownerFullName") ?: "").cleanDisplayText(),
+                        authorAvatarUrl = avatarUrl,
+                        isAuthorVerified = author?.bool("isVerified") == true || author?.bool("is_verified") == true || c.bool("ownerIsVerified"),
                         text = text,
-                        likeCount = (c.longVal("likesCount") ?: c.longVal("likeCount") ?: c.longVal("comment_like_count") ?: 0L).toInt(),
-                        replyCount = (c.longVal("repliesCount") ?: c.longVal("replyCount") ?: c.longVal("child_comment_count") ?: 0L).toInt(),
+                        likeCount = (c.longVal("likesCount") ?: c.longVal("likeCount") ?: c.longVal("comment_like_count") ?: 0L).toInt().coerceAtLeast(0),
+                        replyCount = (c.longVal("repliesCount") ?: c.longVal("replyCount") ?: c.longVal("child_comment_count") ?: 0L).toInt().coerceAtLeast(0),
                         createdAt = createdAtMs,
-                        isPinned = c.bool("isPinned") || c.bool("is_pinned")
+                        isPinned = c.bool("isPinned") || c.bool("is_pinned"),
+                        hasGifOrMedia = media.hasMedia,
+                        mediaAttachmentKey = media.key,
+                        mediaAttachmentType = media.type,
+                        mediaAttachmentUrl = media.url,
+                        mediaPreviewUrl = media.previewUrl,
+                        mediaWidth = media.width,
+                        mediaHeight = media.height,
+                        mediaTitle = media.title
                     )
                 )
+                (c.arr("replies") ?: c.arr("preview_child_comments"))?.forEach { repEl ->
+                    if (repEl.isJsonObject) appendComment(repEl.asJsonObject, id)
+                }
+            }
+            for (el in arr) {
+                if (el.isJsonObject) appendComment(el.asJsonObject, null)
             }
             val nextCur = extractNextCursor(container)
             val more = hasNextPage(container) || !nextCur.isNullOrBlank()

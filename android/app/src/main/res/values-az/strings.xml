@@ -1172,6 +1172,16 @@
     <string name="comment_gif_save_failed">GIF yüklənmədi və ya saxlanmadı</string>
     <string name="comment_gif_share">Paylaş</string>
     <string name="comment_gif_cloud_hint">Buluddan birbaşa göstərilir. Yalnız endirdikdə cihaza saxlanılır.</string>
+    <string name="comment_gif_retry">Yenidən cəhd et</string>
+    <string name="comment_gif_open_external">Brauzerdə aç</string>
+    <string name="comment_gif_resync_hint">Bu GIF-i yükləmək üçün şərhlər yenilənir…</string>
+    <string name="comment_author_open_instagram">Instagram-da aç</string>
+    <string name="comment_author_view_avatar_hd">Profil şəklinə bax (HD)</string>
+    <string name="comment_author_filter_comments">Şərhlərini filtrlə</string>
+    <string name="comment_author_clear_filter">Müəllif filtrini sil</string>
+    <string name="comment_author_track_short">İzlə</string>
+    <string name="comment_author_copy_handle">Adı kopyala</string>
+    <string name="comment_author_copied_toast">%1$s kopyalandı</string>
 
     <!-- Configurable Developer Logging Controls -->
     <string name="dev_logs_config_title">Log Limiti və Diaqnostika</string>

@@ -10,6 +10,8 @@ from .base import (
     AdapterResponse,
     BaseProviderAdapter,
     classify_http_failure,
+    extract_comment_avatar_url,
+    extract_comment_media,
     host_pinned_http_request,
     parse_retry_after_sec,
     parse_timestamp_sec,
@@ -251,36 +253,39 @@ class HasDataAdapter(BaseProviderAdapter):
 
         items: List[Dict[str, Any]] = []
         seen = set()
-        for c in (arr if isinstance(arr, list) else []):
-            if not isinstance(c, dict):
-                continue
+
+        def _append_comment(c: Dict[str, Any], fallback_parent: Optional[str]) -> None:
             cid = str(c.get("id") or c.get("pk") or "").strip()
             if not cid or cid in seen:
-                continue
+                return
             seen.add(cid)
-            gif_url = sanitize_media_url(c.get("giphyUrl") or c.get("gifUrl") or "")
-            media_key = (
-                f"gif_{hashlib.sha256(gif_url.encode('utf-8')).hexdigest()[:16]}" if gif_url else None
+            owner = c.get("owner") if isinstance(c.get("owner"), dict) else (
+                c.get("user") if isinstance(c.get("user"), dict) else {}
             )
+            media = extract_comment_media(c)
+            avatar = extract_comment_avatar_url(c, owner)
+            parent_id = str(c.get("parentCommentId") or c.get("parent_comment_id") or "").strip() or fallback_parent
             items.append({
                 "comment_id": cid,
-                "parent_comment_id": str(c.get("parentCommentId") or "") or None,
-                "author_username": str(c.get("ownerUsername") or c.get("username") or "instagram_user"),
-                "author_id": str(c.get("ownerId") or ""),
-                "author_full_name": str(c.get("ownerFullName") or ""),
-                "is_verified": bool(c.get("ownerIsVerified") or False),
+                "parent_comment_id": parent_id,
+                "author_username": str(c.get("ownerUsername") or owner.get("username") or c.get("username") or "instagram_user"),
+                "author_id": str(c.get("ownerId") or owner.get("id") or owner.get("pk") or ""),
+                "author_full_name": str(c.get("ownerFullName") or owner.get("full_name") or owner.get("fullName") or ""),
+                "author_avatar_url": avatar or None,
+                "is_verified": bool(c.get("ownerIsVerified") or owner.get("is_verified") or owner.get("isVerified") or False),
                 "text": str(c.get("text") or ""),
                 "created_at_sec": parse_timestamp_sec(c.get("timestamp") or c.get("createdAt") or 0),
-                "like_count": int(c.get("likesCount") or 0),
-                "reply_count": int(c.get("repliesCount") or 0),
-                "media_key": media_key,
-                "media_type": "gif" if gif_url else None,
-                "media_url": gif_url or None,
-                "media_preview_url": gif_url or None,
-                "media_width": 0,
-                "media_height": 0,
-                "media_title": None,
+                "like_count": max(0, int(c.get("likesCount") or c.get("likeCount") or 0)),
+                "reply_count": max(0, int(c.get("repliesCount") or c.get("replyCount") or 0)),
+                **media,
             })
+            for rep in (c.get("replies") or []):
+                if isinstance(rep, dict):
+                    _append_comment(rep, cid)
+
+        for c in (arr if isinstance(arr, list) else []):
+            if isinstance(c, dict):
+                _append_comment(c, None)
 
         resp.data = items[:limit] if limit > 0 else items
         resp.has_next_page = bool(next_tok)

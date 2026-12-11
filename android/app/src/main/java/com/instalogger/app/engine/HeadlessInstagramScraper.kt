@@ -1492,13 +1492,19 @@ class HeadlessInstagramScraper(context: Context) {
                                         item.likeCount > prev.likeCount ||
                                         item.replyCount > prev.replyCount ||
                                         (prev.parentCommentId == null && item.parentCommentId != null) ||
-                                        (prev.mediaAttachmentUrl.isNullOrBlank() && !item.mediaAttachmentUrl.isNullOrBlank())
+                                        (prev.authorAvatarUrl.isNullOrBlank() && !item.authorAvatarUrl.isNullOrBlank()) ||
+                                        (prev.authorFullName.isBlank() && item.authorFullName.isNotBlank()) ||
+                                        (prev.authorId.isNullOrBlank() && !item.authorId.isNullOrBlank()) ||
+                                        (prev.mediaAttachmentUrl.isNullOrBlank() && !item.mediaAttachmentUrl.isNullOrBlank()) ||
+                                        (prev.mediaPreviewUrl.isNullOrBlank() && !item.mediaPreviewUrl.isNullOrBlank())
                                     ) {
                                         val merged = prev.copy(
                                             parentCommentId = prev.parentCommentId ?: item.parentCommentId,
                                             likeCount = maxOf(prev.likeCount, item.likeCount),
                                             replyCount = maxOf(prev.replyCount, item.replyCount),
-                                            authorAvatarUrl = prev.authorAvatarUrl ?: item.authorAvatarUrl,
+                                            authorId = prev.authorId?.ifBlank { null } ?: item.authorId,
+                                            authorFullName = prev.authorFullName.ifBlank { item.authorFullName },
+                                            authorAvatarUrl = prev.authorAvatarUrl?.ifBlank { null } ?: item.authorAvatarUrl,
                                             isAuthorVerified = prev.isAuthorVerified || item.isAuthorVerified,
                                             hasGifOrMedia = prev.hasGifOrMedia || item.hasGifOrMedia,
                                             mediaAttachmentKey = prev.mediaAttachmentKey ?: item.mediaAttachmentKey,

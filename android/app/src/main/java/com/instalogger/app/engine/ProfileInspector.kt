@@ -3860,7 +3860,7 @@ class ProfileInspector(
                             authorUsername = item.authorUsername,
                             authorId = item.authorId ?: prev?.authorId,
                             authorFullName = item.authorFullName.ifBlank { prev?.authorFullName.orEmpty() },
-                            authorAvatarUrl = item.authorAvatarUrl ?: prev?.authorAvatarUrl,
+                            authorAvatarUrl = item.authorAvatarUrl?.takeIf { it.isNotBlank() } ?: prev?.authorAvatarUrl,
                             isAuthorVerified = item.isAuthorVerified || (prev?.isAuthorVerified == true),
                             text = item.text,
                             likeCount = item.likeCount,
@@ -3868,7 +3868,7 @@ class ProfileInspector(
                             createdAt = item.createdAt,
                             archivedAt = now,
                             collectionStatus = "partial",
-                            hasGifOrMedia = item.hasGifOrMedia || !item.mediaAttachmentUrl.isNullOrBlank(),
+                            hasGifOrMedia = item.hasGifOrMedia || !item.mediaAttachmentUrl.isNullOrBlank() || !prev?.mediaAttachmentUrl.isNullOrBlank() || (prev?.hasGifOrMedia == true),
                             isDeleted = false,
                             deletedAt = null,
                             firstSeenAt = prev?.firstSeenAt?.takeIf { it > 0L } ?: now,
@@ -3877,13 +3877,13 @@ class ProfileInspector(
                             replyToUsername = item.replyToUsername ?: prev?.replyToUsername,
                             threadDepth = if (!item.parentCommentId.isNullOrBlank()) 1 else 0,
                             rawMetadataJson = item.rawMetadataJson ?: prev?.rawMetadataJson,
-                            mediaAttachmentKey = item.mediaAttachmentKey ?: prev?.mediaAttachmentKey,
-                            mediaAttachmentType = item.mediaAttachmentType ?: prev?.mediaAttachmentType,
-                            mediaAttachmentUrl = item.mediaAttachmentUrl ?: prev?.mediaAttachmentUrl,
-                            mediaPreviewUrl = item.mediaPreviewUrl ?: prev?.mediaPreviewUrl,
+                            mediaAttachmentKey = item.mediaAttachmentKey?.takeIf { it.isNotBlank() } ?: prev?.mediaAttachmentKey,
+                            mediaAttachmentType = item.mediaAttachmentType?.takeIf { it.isNotBlank() } ?: prev?.mediaAttachmentType,
+                            mediaAttachmentUrl = item.mediaAttachmentUrl?.takeIf { it.isNotBlank() } ?: prev?.mediaAttachmentUrl,
+                            mediaPreviewUrl = item.mediaPreviewUrl?.takeIf { it.isNotBlank() } ?: prev?.mediaPreviewUrl,
                             mediaWidth = if (item.mediaWidth > 0) item.mediaWidth else (prev?.mediaWidth ?: 0),
                             mediaHeight = if (item.mediaHeight > 0) item.mediaHeight else (prev?.mediaHeight ?: 0),
-                            mediaTitle = item.mediaTitle ?: prev?.mediaTitle
+                            mediaTitle = item.mediaTitle?.takeIf { it.isNotBlank() } ?: prev?.mediaTitle
                         )
                     }
                     if (entities.isNotEmpty()) {
@@ -3908,7 +3908,7 @@ class ProfileInspector(
                             authorUsername = item.authorUsername,
                             authorId = item.authorId ?: prev?.authorId,
                             authorFullName = item.authorFullName.ifBlank { prev?.authorFullName.orEmpty() },
-                            authorAvatarUrl = item.authorAvatarUrl ?: prev?.authorAvatarUrl,
+                            authorAvatarUrl = item.authorAvatarUrl?.takeIf { it.isNotBlank() } ?: prev?.authorAvatarUrl,
                             isAuthorVerified = item.isAuthorVerified || (prev?.isAuthorVerified == true),
                             text = item.text,
                             likeCount = item.likeCount,
@@ -3916,7 +3916,7 @@ class ProfileInspector(
                             createdAt = item.createdAt,
                             archivedAt = now,
                             collectionStatus = result.collectionStatus,
-                            hasGifOrMedia = item.hasGifOrMedia || !item.mediaAttachmentUrl.isNullOrBlank(),
+                            hasGifOrMedia = item.hasGifOrMedia || !item.mediaAttachmentUrl.isNullOrBlank() || !prev?.mediaAttachmentUrl.isNullOrBlank() || (prev?.hasGifOrMedia == true),
                             isDeleted = false,
                             deletedAt = null,
                             firstSeenAt = prev?.firstSeenAt?.takeIf { it > 0L } ?: now,
@@ -3925,13 +3925,13 @@ class ProfileInspector(
                             replyToUsername = item.replyToUsername ?: prev?.replyToUsername,
                             threadDepth = if (!item.parentCommentId.isNullOrBlank()) 1 else 0,
                             rawMetadataJson = item.rawMetadataJson ?: prev?.rawMetadataJson,
-                            mediaAttachmentKey = item.mediaAttachmentKey ?: prev?.mediaAttachmentKey,
-                            mediaAttachmentType = item.mediaAttachmentType ?: prev?.mediaAttachmentType,
-                            mediaAttachmentUrl = item.mediaAttachmentUrl ?: prev?.mediaAttachmentUrl,
-                            mediaPreviewUrl = item.mediaPreviewUrl ?: prev?.mediaPreviewUrl,
+                            mediaAttachmentKey = item.mediaAttachmentKey?.takeIf { it.isNotBlank() } ?: prev?.mediaAttachmentKey,
+                            mediaAttachmentType = item.mediaAttachmentType?.takeIf { it.isNotBlank() } ?: prev?.mediaAttachmentType,
+                            mediaAttachmentUrl = item.mediaAttachmentUrl?.takeIf { it.isNotBlank() } ?: prev?.mediaAttachmentUrl,
+                            mediaPreviewUrl = item.mediaPreviewUrl?.takeIf { it.isNotBlank() } ?: prev?.mediaPreviewUrl,
                             mediaWidth = if (item.mediaWidth > 0) item.mediaWidth else (prev?.mediaWidth ?: 0),
                             mediaHeight = if (item.mediaHeight > 0) item.mediaHeight else (prev?.mediaHeight ?: 0),
-                            mediaTitle = item.mediaTitle ?: prev?.mediaTitle
+                            mediaTitle = item.mediaTitle?.takeIf { it.isNotBlank() } ?: prev?.mediaTitle
                         )
                     }
                     val chainMap = com.instalogger.app.engine.comments.CommentTreeEngine.resolveChainMeta(tempEntities)

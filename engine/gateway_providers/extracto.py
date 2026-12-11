@@ -12,6 +12,8 @@ from .base import (
     BaseProviderAdapter,
     classify_http_failure,
     deterministic_idempotency_key,
+    extract_comment_avatar_url,
+    extract_comment_media,
     host_pinned_http_request,
     parse_retry_after_sec,
     parse_timestamp_sec,
@@ -479,30 +481,25 @@ class ExtractoAdapter(BaseProviderAdapter):
             if not cid or cid in seen:
                 return
             seen.add(cid)
-            gif_url = sanitize_media_url(c.get("gifUrl") or c.get("gif_url") or "")
-            gif_id = str(c.get("gifId") or c.get("gif_id") or "").strip()
-            media_key = None
-            if gif_url:
-                media_key = f"gif_{gif_id}" if gif_id else f"gif_{hashlib.sha256(gif_url.encode('utf-8')).hexdigest()[:16]}"
+            owner = c.get("owner") if isinstance(c.get("owner"), dict) else (
+                c.get("user") if isinstance(c.get("user"), dict) else {}
+            )
+            media = extract_comment_media(c)
+            avatar = extract_comment_avatar_url(c, owner)
             parent_id = str(c.get("parentCommentId") or c.get("parent_comment_id") or "").strip() or fallback_parent
             items.append({
                 "comment_id": cid,
                 "parent_comment_id": parent_id,
-                "author_username": str(c.get("ownerUsername") or c.get("username") or "instagram_user"),
-                "author_id": str(c.get("ownerId") or c.get("userId") or ""),
-                "author_full_name": str(c.get("ownerFullName") or c.get("fullName") or ""),
-                "is_verified": bool(c.get("ownerIsVerified") or c.get("isVerified", False)),
+                "author_username": str(c.get("ownerUsername") or owner.get("username") or c.get("username") or "instagram_user"),
+                "author_id": str(c.get("ownerId") or owner.get("id") or owner.get("pk") or c.get("userId") or ""),
+                "author_full_name": str(c.get("ownerFullName") or owner.get("full_name") or owner.get("fullName") or c.get("fullName") or ""),
+                "author_avatar_url": avatar or None,
+                "is_verified": bool(c.get("ownerIsVerified") or owner.get("is_verified") or owner.get("isVerified") or c.get("isVerified", False)),
                 "text": str(c.get("text") or ""),
                 "created_at_sec": parse_timestamp_sec(c.get("timestamp") or c.get("createdAt") or 0),
-                "like_count": int(c.get("likesCount") or c.get("likeCount") or 0),
-                "reply_count": int(c.get("repliesCount") or 0),
-                "media_key": media_key,
-                "media_type": "gif" if gif_url else None,
-                "media_url": gif_url or None,
-                "media_preview_url": gif_url or None,
-                "media_width": int(c.get("gifWidth") or 0),
-                "media_height": int(c.get("gifHeight") or 0),
-                "media_title": str(c.get("gifTitle") or "") or None,
+                "like_count": max(0, int(c.get("likesCount") or c.get("likeCount") or 0)),
+                "reply_count": max(0, int(c.get("repliesCount") or 0)),
+                **media,
             })
             for rep in (c.get("replies") or []):
                 if isinstance(rep, dict):

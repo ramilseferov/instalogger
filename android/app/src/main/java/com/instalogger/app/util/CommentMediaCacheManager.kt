@@ -80,20 +80,61 @@ class CommentMediaCacheManager(
             return InstagramEngine.computeCommentMediaDedupKey(null, url)
         }
 
-        fun diskCacheKeyFor(dedupKey: String): String = "$CACHE_KEY_PREFIX$dedupKey"
+        fun diskCacheKeyFor(dedupKey: String, variantIndex: Int = 0): String =
+            if (variantIndex <= 0) "$CACHE_KEY_PREFIX$dedupKey" else "${CACHE_KEY_PREFIX}${dedupKey}_v$variantIndex"
+
+        /**
+         * Builds an ordered, deduplicated list of direct loadable media URLs for a comment GIF/sticker.
+         * Automatically converts Giphy HTML page URLs into direct `media.giphy.com` GIFs and appends
+         * reliable Giphy CDN fallback variants when a Giphy ID is known.
+         */
+        fun buildCandidateUrls(comment: PostCommentEntity): List<String> {
+            val out = LinkedHashSet<String>()
+            fun addNormalized(raw: String?) {
+                val trimmed = raw?.trim().orEmpty()
+                if (trimmed.isBlank()) return
+                val normalized = com.instalogger.app.engine.gateway.providers.ProviderHttpHelper
+                    .normalizeCommentMediaUrl(trimmed)
+                    .ifBlank { if (trimmed.startsWith("https://", ignoreCase = true)) trimmed else "" }
+                if (normalized.isNotBlank()) out.add(normalized)
+            }
+
+            addNormalized(comment.mediaAttachmentUrl)
+            addNormalized(comment.mediaPreviewUrl)
+
+            val giphyId = sequenceOf(
+                comment.mediaAttachmentKey?.removePrefix("giphy_")?.removePrefix("gif_"),
+                comment.mediaAttachmentUrl,
+                comment.mediaPreviewUrl
+            ).mapNotNull {
+                com.instalogger.app.engine.gateway.providers.ProviderHttpHelper.extractGiphyId(it)
+            }.firstOrNull()
+
+            if (!giphyId.isNullOrBlank()) {
+                out.add("https://media.giphy.com/media/$giphyId/giphy.gif")
+                out.add("https://media.giphy.com/media/$giphyId/200.gif")
+                out.add("https://i.giphy.com/media/$giphyId/giphy.gif")
+            }
+            return out.toList()
+        }
 
         fun buildAnimatedImageRequest(
             context: Context,
             dedupKey: String,
-            remoteUrl: String
+            remoteUrl: String,
+            variantIndex: Int = 0
         ): ImageRequest {
-            val sharedKey = diskCacheKeyFor(dedupKey)
+            val normalizedUrl = com.instalogger.app.engine.gateway.providers.ProviderHttpHelper
+                .normalizeCommentMediaUrl(remoteUrl)
+                .ifBlank { remoteUrl }
+            val sharedKey = diskCacheKeyFor(dedupKey, variantIndex)
             return ImageRequest.Builder(context)
-                .data(remoteUrl)
+                .data(normalizedUrl)
                 .diskCacheKey(sharedKey)
                 .memoryCacheKey(sharedKey)
                 .diskCachePolicy(CachePolicy.ENABLED)
                 .memoryCachePolicy(CachePolicy.ENABLED)
+                .allowHardware(false)
                 .crossfade(120)
                 .build()
         }
@@ -102,18 +143,23 @@ class CommentMediaCacheManager(
             context: Context,
             dedupKey: String,
             remoteUrl: String,
-            previewUrl: String? = null
+            previewUrl: String? = null,
+            variantIndex: Int = 0
         ): ImageRequest {
-            val effectiveUrl = remoteUrl.takeIf { it.isNotBlank() }
+            val rawEffective = remoteUrl.takeIf { it.isNotBlank() }
                 ?: previewUrl?.takeIf { it.isNotBlank() }
                 ?: ""
-            val sharedKey = diskCacheKeyFor(dedupKey)
+            val effectiveUrl = com.instalogger.app.engine.gateway.providers.ProviderHttpHelper
+                .normalizeCommentMediaUrl(rawEffective)
+                .ifBlank { rawEffective }
+            val sharedKey = diskCacheKeyFor(dedupKey, variantIndex)
             return ImageRequest.Builder(context)
                 .data(effectiveUrl)
                 .diskCacheKey(sharedKey)
                 .memoryCacheKey(sharedKey)
                 .diskCachePolicy(CachePolicy.ENABLED)
                 .memoryCachePolicy(CachePolicy.ENABLED)
+                .allowHardware(false)
                 .crossfade(100)
                 .build()
         }
@@ -269,14 +315,22 @@ class CommentMediaCacheManager(
         }
 
         // 2. Fallback: fetch once from cloud (strict HTTPS + allowed media host validation + 20 MB cap)
-        if (!isAllowedCommentMediaUrl(remoteUrl)) return@withContext null
+        val normalizedUrl = com.instalogger.app.engine.gateway.providers.ProviderHttpHelper
+            .normalizeCommentMediaUrl(remoteUrl)
+            .ifBlank { remoteUrl }
+        if (!isAllowedCommentMediaUrl(normalizedUrl)) return@withContext null
         runCatching {
-            val req = Request.Builder()
-                .url(remoteUrl)
+            val host = runCatching { java.net.URI(normalizedUrl).host?.lowercase(Locale.ROOT).orEmpty() }.getOrDefault("")
+            val reqBuilder = Request.Builder()
+                .url(normalizedUrl)
                 .header("User-Agent", DESKTOP_UA)
                 .header("Accept", "image/gif,image/webp,image/apng,image/*,*/*;q=0.8")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
+            if (host.contains("instagram.com") || host.contains("cdninstagram.com") ||
+                host.contains("fbcdn.net") || host.contains("fbsbx.com")
+            ) {
+                reqBuilder.header("Referer", "https://www.instagram.com/")
+            }
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val contentLength = resp.body?.contentLength() ?: -1L
                 if (contentLength > MAX_COMMENT_MEDIA_BYTES) return@use null

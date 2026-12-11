@@ -193,17 +193,39 @@ internal object ProviderHttpHelper {
     private val ALLOWED_MEDIA_SUFFIXES = listOf(
         ".cdninstagram.com",
         ".fbcdn.net",
+        ".fbsbx.com",
         ".instagram.com",
-        ".giphy.com"
+        ".giphy.com",
+        ".tenor.com"
     )
     private val ALLOWED_MEDIA_EXACT = setOf(
         "cdninstagram.com",
         "fbcdn.net",
+        "fbsbx.com",
         "instagram.com",
         "giphy.com",
         "media.giphy.com",
-        "i.giphy.com"
+        "i.giphy.com",
+        "tenor.com",
+        "media.tenor.com"
     )
+
+    private val GIPHY_ID_REGEX = Regex(
+        """(?:giphy\.com/(?:gifs|media|embed|stickers)/.*?([A-Za-z0-9]{8,24})(?:[/?#]|$)|media\d*\.giphy\.com/media/(?:v1\.[^/]+/)?([A-Za-z0-9]{8,24})/)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    data class ExtractedGatewayMedia(
+        val key: String?,
+        val type: String?,
+        val url: String?,
+        val previewUrl: String?,
+        val width: Int = 0,
+        val height: Int = 0,
+        val title: String? = null
+    ) {
+        val hasMedia: Boolean get() = !url.isNullOrBlank() || !previewUrl.isNullOrBlank()
+    }
 
     fun isAllowedMediaUrl(raw: String?): Boolean {
         val candidate = raw?.trim().orEmpty()
@@ -217,6 +239,203 @@ internal object ProviderHttpHelper {
 
     fun sanitizeMediaUrl(raw: String?): String =
         if (isAllowedMediaUrl(raw)) raw!!.trim() else ""
+
+    fun extractGiphyId(raw: String?): String? {
+        val candidate = raw?.trim().orEmpty()
+        if (candidate.isBlank()) return null
+        // Pure alphanumeric Giphy ID
+        if (candidate.matches(Regex("^[A-Za-z0-9]{8,24}$"))) return candidate
+        val match = GIPHY_ID_REGEX.find(candidate) ?: return null
+        val extracted = match.groupValues.drop(1).firstOrNull { it.isNotBlank() } ?: return null
+        return extracted.substringAfterLast('-').takeIf { it.length in 8..24 && it.all(Char::isLetterOrDigit) }
+    }
+
+    /**
+     * Normalizes Giphy HTML page URLs (`https://giphy.com/gifs/slug-AbCd1234`) into direct
+     * loadable image URLs (`https://media.giphy.com/media/AbCd1234/giphy.gif`) while preserving
+     * direct CDN URLs (media.giphy.com, cdninstagram.com, fbcdn.net, fbsbx.com, tenor.com).
+     */
+    fun normalizeCommentMediaUrl(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isBlank()) return ""
+        val sanitized = sanitizeMediaUrl(trimmed)
+        if (sanitized.isBlank()) return ""
+        val lower = sanitized.lowercase(Locale.ROOT)
+        val isGiphyHtmlPage = (lower.contains("://giphy.com/") || lower.contains("://www.giphy.com/")) &&
+            !lower.endsWith(".gif") && !lower.endsWith(".webp") && !lower.endsWith(".mp4")
+        if (isGiphyHtmlPage) {
+            val giphyId = extractGiphyId(sanitized)
+            if (!giphyId.isNullOrBlank()) {
+                return "https://media.giphy.com/media/$giphyId/giphy.gif"
+            }
+        }
+        return sanitized
+    }
+
+    fun extractCommentAvatarUrl(comment: JsonObject, author: JsonObject? = null): String? {
+        val candidates = listOf(
+            comment.jStr("ownerProfilePicUrl"),
+            comment.jStr("ownerProfilePicUrlHD"),
+            comment.jStr("owner_profile_pic_url"),
+            comment.jStr("ownerAvatarUrl"),
+            comment.jStr("owner_avatar_url"),
+            comment.jStr("authorAvatarUrl"),
+            comment.jStr("author_avatar_url"),
+            comment.jStr("profilePicUrl"),
+            comment.jStr("profilePicUrlHD"),
+            comment.jStr("profile_pic_url"),
+            comment.jStr("avatarUrl"),
+            comment.jStr("avatar_url"),
+            author?.jStr("profilePicUrlHD"),
+            author?.jStr("profilePicUrl"),
+            author?.jStr("profile_pic_url_hd"),
+            author?.jStr("profile_pic_url"),
+            author?.jStr("avatarUrl"),
+            author?.jStr("avatar_url"),
+            author?.jStr("profile_picture")
+        )
+        for (raw in candidates) {
+            val clean = sanitizeMediaUrl(raw)
+            if (clean.isNotBlank()) return clean
+        }
+        return null
+    }
+
+    fun extractCommentMedia(comment: JsonObject): ExtractedGatewayMedia {
+        var remoteUrl: String? = null
+        var previewUrl: String? = null
+        var mediaType: String? = null
+        var width = (comment.jLong("gifWidth") ?: comment.jLong("mediaWidth") ?: 0L).toInt().coerceAtLeast(0)
+        var height = (comment.jLong("gifHeight") ?: comment.jLong("mediaHeight") ?: 0L).toInt().coerceAtLeast(0)
+        var title = comment.jStr("gifTitle") ?: comment.jStr("mediaTitle")
+        var giphyId = comment.jStr("gif_media_id")
+            ?: comment.jStr("gifMediaId")
+            ?: comment.jStr("gifId")
+            ?: comment.jStr("gif_id")
+            ?: comment.jStr("giphyId")
+            ?: comment.jStr("giphy_id")
+
+        fun acceptUrl(raw: String?, typeHint: String? = null) {
+            val norm = normalizeCommentMediaUrl(raw)
+            if (norm.isBlank()) return
+            if (remoteUrl.isNullOrBlank()) {
+                remoteUrl = norm
+                if (mediaType == null) {
+                    mediaType = typeHint ?: when {
+                        norm.contains("giphy.com", ignoreCase = true) || norm.contains("tenor.com", ignoreCase = true) ||
+                            norm.contains(".gif", ignoreCase = true) -> "gif"
+                        norm.contains("fbsbx.com", ignoreCase = true) -> "sticker"
+                        else -> "image"
+                    }
+                }
+            }
+            if (giphyId.isNullOrBlank() && norm.contains("giphy.com", ignoreCase = true)) {
+                giphyId = extractGiphyId(norm)
+            }
+        }
+
+        fun acceptPreview(raw: String?) {
+            val norm = normalizeCommentMediaUrl(raw)
+            if (norm.isNotBlank() && previewUrl.isNullOrBlank()) {
+                previewUrl = norm
+            }
+        }
+
+        // 1) Top-level string fields across Apify / Extracto / HasData / ApiSh / ScraperAPI
+        for (k in listOf("gifUrl", "gif_url", "giphyUrl", "giphy_url", "stickerUrl", "sticker_url", "mediaUrl", "media_url", "attachmentUrl", "attachment_url")) {
+            val v = comment.jStr(k)
+            if (!v.isNullOrBlank()) {
+                val hint = if (k.contains("sticker", ignoreCase = true)) "sticker" else if (k.contains("gif", ignoreCase = true)) "gif" else null
+                acceptUrl(v, hint)
+            }
+        }
+        for (k in listOf("gifPreviewUrl", "gif_preview_url", "mediaPreviewUrl", "media_preview_url", "thumbnailUrl", "thumbnail_url")) {
+            acceptPreview(comment.jStr(k))
+        }
+
+        // 2) Nested media / giphy / sticker objects
+        fun inspectMediaObj(obj: JsonObject?, typeHint: String? = null) {
+            if (obj == null) return
+            if (giphyId.isNullOrBlank()) {
+                giphyId = obj.jStr("id") ?: obj.jStr("gif_media_id") ?: obj.jStr("gifId")
+            }
+            if (title.isNullOrBlank()) {
+                title = obj.jStr("title") ?: obj.jStr("alt_text") ?: obj.jStr("accessibility_caption")
+            }
+            val images = obj.jObj("images")
+            if (images != null) {
+                for (variant in listOf("fixed_height", "fixed_width", "downsized", "original", "downsized_medium")) {
+                    val vObj = images.jObj(variant) ?: continue
+                    val u = vObj.jStr("url") ?: vObj.jStr("webp")
+                    if (!u.isNullOrBlank()) {
+                        acceptUrl(u, typeHint ?: "gif")
+                        if (width <= 0) width = (vObj.jLong("width") ?: 0L).toInt().coerceAtLeast(0)
+                        if (height <= 0) height = (vObj.jLong("height") ?: 0L).toInt().coerceAtLeast(0)
+                        break
+                    }
+                }
+                for (still in listOf("fixed_height_still", "fixed_width_still", "downsized_still", "original_still", "480w_still")) {
+                    val sObj = images.jObj(still) ?: continue
+                    acceptPreview(sObj.jStr("url"))
+                }
+            }
+            for (k in listOf("gifUrl", "gif_url", "giphyUrl", "giphy_url", "url", "image_url", "display_url", "sticker_url", "media_url")) {
+                acceptUrl(obj.jStr(k), typeHint)
+            }
+            for (k in listOf("preview_url", "previewUrl", "still_url", "thumbnail_url", "thumbnailUrl")) {
+                acceptPreview(obj.jStr(k))
+            }
+            val candidates = obj.jObj("image_versions2")?.jArr("candidates")
+            if (candidates != null && candidates.size() > 0) {
+                val first = candidates[0]?.takeIf { it.isJsonObject }?.asJsonObject
+                if (first != null) {
+                    acceptUrl(first.jStr("url"), typeHint ?: "image")
+                    if (width <= 0) width = (first.jLong("width") ?: 0L).toInt().coerceAtLeast(0)
+                    if (height <= 0) height = (first.jLong("height") ?: 0L).toInt().coerceAtLeast(0)
+                }
+            }
+            if (width <= 0) width = (obj.jLong("width") ?: 0L).toInt().coerceAtLeast(0)
+            if (height <= 0) height = (obj.jLong("height") ?: 0L).toInt().coerceAtLeast(0)
+        }
+
+        inspectMediaObj(comment.jObj("giphy_media_info") ?: comment.jObj("giphyMediaInfo"), "gif")
+        inspectMediaObj(comment.jObj("giphy_media") ?: comment.jObj("giphyMedia"), "gif")
+        inspectMediaObj(comment.jObj("gif") ?: comment.jObj("gifInfo"), "gif")
+        inspectMediaObj(comment.jObj("sticker") ?: comment.jObj("sticker_info"), "sticker")
+        inspectMediaObj(comment.jObj("media") ?: comment.jObj("comment_media") ?: comment.jObj("media_info") ?: comment.jObj("attachment"), null)
+
+        // 3) Synthesize canonical Giphy CDN URL if we only received a gif_media_id
+        val cleanGiphyId = extractGiphyId(giphyId)
+        val explicitGiphyId = giphyId?.trim()?.takeIf { it.matches(Regex("^[A-Za-z0-9_-]{1,32}$")) }
+        val effectiveGiphyId = cleanGiphyId ?: explicitGiphyId
+        if (remoteUrl.isNullOrBlank() && !cleanGiphyId.isNullOrBlank()) {
+            remoteUrl = "https://media.giphy.com/media/$cleanGiphyId/giphy.gif"
+            mediaType = "gif"
+        }
+        if (previewUrl.isNullOrBlank()) {
+            previewUrl = if (!cleanGiphyId.isNullOrBlank()) {
+                "https://media.giphy.com/media/$cleanGiphyId/200_s.gif"
+            } else {
+                remoteUrl
+            }
+        }
+
+        val finalUrl = remoteUrl
+        val key = when {
+            !effectiveGiphyId.isNullOrBlank() -> "gif_$effectiveGiphyId"
+            !finalUrl.isNullOrBlank() -> "${mediaType ?: "media"}_${sha256Short(finalUrl)}"
+            else -> null
+        }
+        return ExtractedGatewayMedia(
+            key = key,
+            type = if (finalUrl != null) (mediaType ?: "gif") else null,
+            url = finalUrl,
+            previewUrl = previewUrl,
+            width = width,
+            height = height,
+            title = title
+        )
+    }
 
     fun expectedHost(baseUrl: String): String =
         runCatching { URI(baseUrl).host?.lowercase(Locale.ROOT).orEmpty() }.getOrDefault("")

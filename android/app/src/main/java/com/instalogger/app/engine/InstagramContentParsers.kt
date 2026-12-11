@@ -576,7 +576,22 @@ internal object InstagramContentParsers {
                 if (!direct.isNullOrBlank() && direct.startsWith("http") &&
                     (direct.contains("giphy", ignoreCase = true) || direct.endsWith(".gif", true) || direct.endsWith(".webp", true))
                 ) {
-                    mediaUrl = direct
+                    mediaUrl = com.instalogger.app.engine.gateway.providers.ProviderHttpHelper.normalizeCommentMediaUrl(direct).ifBlank { direct }
+                }
+            }
+        }
+
+        if (mediaUrl.isNullOrBlank()) {
+            for (topKey in listOf("gifUrl", "gif_url", "giphyUrl", "giphy_url", "stickerUrl", "sticker_url")) {
+                val direct = obj.safeStr(topKey)?.trim()
+                if (!direct.isNullOrBlank() && direct.startsWith("http")) {
+                    val norm = com.instalogger.app.engine.gateway.providers.ProviderHttpHelper.normalizeCommentMediaUrl(direct).ifBlank { direct }
+                    mediaUrl = norm
+                    mediaType = if (topKey.contains("sticker", ignoreCase = true)) "sticker" else "gif"
+                    if (gifId.isBlank()) {
+                        gifId = com.instalogger.app.engine.gateway.providers.ProviderHttpHelper.extractGiphyId(norm).orEmpty()
+                    }
+                    break
                 }
             }
         }

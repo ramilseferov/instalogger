@@ -614,6 +614,61 @@ class RelayGatewayClientTest {
         assertTrue(hasNext)
         assertEquals("polaris_cur_2", endCursor)
     }
+
+    @Test
+    fun commentMediaNormalization_avatarsAndNestedReplies_workCleanly() {
+        val helper = com.instalogger.app.engine.gateway.providers.ProviderHttpHelper
+        assertTrue(helper.isAllowedMediaUrl("https://lookaside.fbsbx.com/sticker/123.webp"))
+        assertTrue(helper.isAllowedMediaUrl("https://media.tenor.com/abc123/tenor.gif"))
+        assertEquals(
+            "https://media.giphy.com/media/3o7abKhOpu0NwenH3O/giphy.gif",
+            helper.normalizeCommentMediaUrl("https://giphy.com/gifs/happy-dance-3o7abKhOpu0NwenH3O")
+        )
+
+        val envelope = JsonParser.parseString(
+            """
+            {
+              "result": {
+                "items": [
+                  {
+                    "id": "cm_1",
+                    "text": "awesome",
+                    "ownerUsername": "alice",
+                    "ownerProfilePicUrl": "https://scontent.cdninstagram.com/alice_hd.jpg",
+                    "gifUrl": "https://giphy.com/gifs/yay-3o7abKhOpu0NwenH3O",
+                    "replies": [
+                      {
+                        "id": "cm_1_r1",
+                        "text": "",
+                        "ownerUsername": "bob",
+                        "ownerProfilePicUrl": "https://scontent.cdninstagram.com/bob_hd.jpg",
+                        "stickerUrl": "https://lookaside.fbsbx.com/sticker/555.webp"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+            """.trimIndent()
+        ).asJsonObject
+
+        val parsed = RelayGatewayClient.parseCommentsEnvelope(envelope)
+        assertEquals(GatewayCallStatus.SUCCESS, parsed.status)
+        assertEquals(2, parsed.data.size)
+
+        val root = parsed.data.first { it.id == "cm_1" }
+        assertEquals("https://scontent.cdninstagram.com/alice_hd.jpg", root.authorAvatarUrl)
+        assertEquals("https://media.giphy.com/media/3o7abKhOpu0NwenH3O/giphy.gif", root.mediaAttachmentUrl)
+        assertEquals("gif", root.mediaAttachmentType)
+        assertTrue(root.hasGifOrMedia)
+
+        val reply = parsed.data.first { it.id == "cm_1_r1" }
+        assertEquals("cm_1", reply.parentCommentId)
+        assertEquals("https://scontent.cdninstagram.com/bob_hd.jpg", reply.authorAvatarUrl)
+        assertEquals("https://lookaside.fbsbx.com/sticker/555.webp", reply.mediaAttachmentUrl)
+        assertEquals("sticker", reply.mediaAttachmentType)
+    }
 }
+
 
 

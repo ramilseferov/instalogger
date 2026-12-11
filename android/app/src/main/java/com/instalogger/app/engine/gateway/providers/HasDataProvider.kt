@@ -204,32 +204,41 @@ class HasDataProvider : GatewayProviderAdapter {
             ?.takeIf { it.isNotBlank() && it != cursor }
         val out = mutableListOf<InstagramCommentItem>()
         val seen = HashSet<String>()
-        arr?.forEach { el ->
-            if (!el.isJsonObject) return@forEach
-            val c = el.asJsonObject
-            val cid = c.jStr("id") ?: c.jStr("pk") ?: return@forEach
-            if (!seen.add(cid)) return@forEach
-            val gifUrl = ProviderHttpHelper.sanitizeMediaUrl(c.jStr("giphyUrl") ?: c.jStr("gifUrl")).ifBlank { null }
-            val mediaKey = gifUrl?.let { "gif_${ProviderHttpHelper.sha256Short(it)}" }
+        fun appendComment(c: com.google.gson.JsonObject, fallbackParentId: String?) {
+            val cid = c.jStr("id") ?: c.jStr("pk") ?: return
+            if (!seen.add(cid)) return
+            val owner = c.jObj("owner") ?: c.jObj("user") ?: c.jObj("author")
+            val media = ProviderHttpHelper.extractCommentMedia(c)
+            val avatarUrl = ProviderHttpHelper.extractCommentAvatarUrl(c, owner)
             out.add(
                 InstagramCommentItem(
                     id = cid,
-                    parentCommentId = c.jStr("parentCommentId"),
-                    authorUsername = c.jStr("ownerUsername") ?: c.jStr("username") ?: "instagram_user",
-                    authorId = c.jStr("ownerId"),
-                    authorFullName = (c.jStr("ownerFullName") ?: "").cleanDisplayText(),
-                    isAuthorVerified = c.jBool("ownerIsVerified"),
+                    parentCommentId = c.jStr("parentCommentId") ?: c.jStr("parent_comment_id") ?: fallbackParentId,
+                    authorUsername = c.jStr("ownerUsername") ?: owner?.jStr("username") ?: c.jStr("username") ?: "instagram_user",
+                    authorId = c.jStr("ownerId") ?: owner?.jStr("id") ?: owner?.jStr("pk"),
+                    authorFullName = (c.jStr("ownerFullName") ?: owner?.jStr("full_name") ?: owner?.jStr("fullName") ?: "").cleanDisplayText(),
+                    authorAvatarUrl = avatarUrl,
+                    isAuthorVerified = c.jBool("ownerIsVerified") || owner?.jBool("is_verified") == true || owner?.jBool("isVerified") == true,
                     text = (c.jStr("text") ?: "").cleanDisplayText(),
-                    likeCount = (c.jLong("likesCount") ?: 0L).toInt().coerceAtLeast(0),
-                    replyCount = (c.jLong("repliesCount") ?: 0L).toInt().coerceAtLeast(0),
+                    likeCount = (c.jLong("likesCount") ?: c.jLong("likeCount") ?: 0L).toInt().coerceAtLeast(0),
+                    replyCount = (c.jLong("repliesCount") ?: c.jLong("replyCount") ?: 0L).toInt().coerceAtLeast(0),
                     createdAt = TimestampNormalizer.extractTimestampMillis(c, "timestamp", "createdAt", fallbackMs = System.currentTimeMillis()),
-                    hasGifOrMedia = gifUrl != null,
-                    mediaAttachmentKey = mediaKey,
-                    mediaAttachmentType = if (gifUrl != null) "gif" else null,
-                    mediaAttachmentUrl = gifUrl,
-                    mediaPreviewUrl = gifUrl
+                    hasGifOrMedia = media.hasMedia,
+                    mediaAttachmentKey = media.key,
+                    mediaAttachmentType = media.type,
+                    mediaAttachmentUrl = media.url,
+                    mediaPreviewUrl = media.previewUrl,
+                    mediaWidth = media.width,
+                    mediaHeight = media.height,
+                    mediaTitle = media.title
                 )
             )
+            c.jArr("replies")?.forEach { replyEl ->
+                if (replyEl.isJsonObject) appendComment(replyEl.asJsonObject, cid)
+            }
+        }
+        arr?.forEach { el ->
+            if (el.isJsonObject) appendComment(el.asJsonObject, null)
         }
         val status = when {
             out.isEmpty() -> GatewayCallStatus.EMPTY

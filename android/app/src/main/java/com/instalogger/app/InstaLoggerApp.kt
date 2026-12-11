@@ -130,7 +130,12 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
                 val req = chain.request()
                 val host = req.url.host.lowercase()
                 val builder = req.newBuilder()
-                if (host.contains("instagram.com") || host.contains("cdninstagram.com") || host.contains("fbcdn.net")) {
+                val isMetaHost = host.contains("instagram.com") ||
+                    host.contains("cdninstagram.com") ||
+                    host.contains("fbcdn.net") ||
+                    host.contains("fbsbx.com")
+                val isGifHost = host.contains("giphy.com") || host.contains("tenor.com")
+                if (isMetaHost || isGifHost) {
                     if (req.header("User-Agent") == null) {
                         builder.header(
                             "User-Agent",
@@ -138,7 +143,10 @@ class InstaLoggerApp : Application(), ImageLoaderFactory {
                         )
                     }
                     if (req.header("Accept") == null) {
-                        builder.header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                        builder.header("Accept", "image/gif,image/webp,image/avif,image/apng,image/*,*/*;q=0.8")
+                    }
+                    if (isMetaHost && req.header("Referer") == null) {
+                        builder.header("Referer", "https://www.instagram.com/")
                     }
                 }
                 chain.proceed(builder.build())

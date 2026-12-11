@@ -1172,6 +1172,16 @@
     <string name="comment_gif_save_failed">GIF yüklenemedi veya kaydedilemedi</string>
     <string name="comment_gif_share">Paylaş</string>
     <string name="comment_gif_cloud_hint">Buluttan ortak tek kopya önbellek ile açılır. Yalnızca İndir dediğinizde cihaza kaydedilir.</string>
+    <string name="comment_gif_retry">Tekrar Dene</string>
+    <string name="comment_gif_open_external">Tarayıcıda Aç</string>
+    <string name="comment_gif_resync_hint">Bu GIF\'i yüklemek için yorumlar yenileniyor…</string>
+    <string name="comment_author_open_instagram">Instagram\'da Aç</string>
+    <string name="comment_author_view_avatar_hd">Profil Fotoğrafını Gör (HD)</string>
+    <string name="comment_author_filter_comments">Yorumları Filtrele</string>
+    <string name="comment_author_clear_filter">Yazar Filtresini Temizle</string>
+    <string name="comment_author_track_short">Takip Et</string>
+    <string name="comment_author_copy_handle">Kullanıcı Adını Kopyala</string>
+    <string name="comment_author_copied_toast">%1$s kopyalandı</string>
 
     <!-- Per-profile controls, API quota/scope, profile verification & diagnostics -->
     <string name="dev_logs_all_targets">Tüm profiller</string>

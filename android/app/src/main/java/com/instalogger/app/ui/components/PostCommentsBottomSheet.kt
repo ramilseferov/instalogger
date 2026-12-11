@@ -149,6 +149,7 @@ fun PostCommentsBottomSheet(
         minLikes > 0 ||
         !authorFilter.isNullOrBlank()
     var activeGifComment by remember { mutableStateOf<PostCommentEntity?>(null) }
+    var activeAuthorProfile by remember { mutableStateOf<CommentAuthorSelection?>(null) }
 
     fun triggerSync() {
         if (isSyncing) return
@@ -699,8 +700,8 @@ fun PostCommentsBottomSheet(
                             onToggleExpand = {
                                 expandedMap = expandedMap + (node.comment.id to !isExpanded)
                             },
-                            onAuthorClick = { uname ->
-                                authorFilter = if (authorFilter.equals(uname, ignoreCase = true)) null else uname
+                            onAuthorClick = { comment ->
+                                activeAuthorProfile = CommentAuthorSelection.fromComment(comment)
                             },
                             onTrackAuthor = { uname ->
                                 scope.launch(Dispatchers.IO) {
@@ -734,7 +735,14 @@ fun PostCommentsBottomSheet(
                                 clipboard.setPrimaryClip(ClipData.newPlainText("Comment", "@${c.authorUsername}: ${c.text}"))
                                 Toast.makeText(context, context.getString(R.string.comments_copied_toast), Toast.LENGTH_SHORT).show()
                             },
-                            onOpenGif = { c -> activeGifComment = c }
+                            onOpenGif = { c ->
+                                if (com.instalogger.app.util.CommentMediaCacheManager.buildCandidateUrls(c).isNotEmpty()) {
+                                    activeGifComment = c
+                                } else {
+                                    Toast.makeText(context, context.getString(R.string.comment_gif_resync_hint), Toast.LENGTH_SHORT).show()
+                                    if (!isSyncing) triggerSync()
+                                }
+                            }
                         )
                     }
                 }
@@ -746,7 +754,49 @@ fun PostCommentsBottomSheet(
     activeGifComment?.let { gifComment ->
         CommentGifViewerDialog(
             comment = gifComment,
+            onOpenAuthorProfile = { c ->
+                activeGifComment = null
+                activeAuthorProfile = CommentAuthorSelection.fromComment(c)
+            },
             onDismiss = { activeGifComment = null }
+        )
+    }
+
+    activeAuthorProfile?.let { authorSel ->
+        CommentAuthorProfileDialog(
+            author = authorSel,
+            isFilteredByAuthor = authorFilter.equals(authorSel.username, ignoreCase = true),
+            onToggleFilterAuthor = { uname ->
+                authorFilter = if (authorFilter.equals(uname, ignoreCase = true)) null else uname
+            },
+            onTrackAuthor = { uname ->
+                scope.launch(Dispatchers.IO) {
+                    val cleanAuthor = uname.trim().trimStart('@').lowercase(Locale.ROOT)
+                    val exists = targetTrackers.any {
+                        it.ruleType == CommentTrackerEntity.TYPE_USER &&
+                            it.watchedUsername.equals(cleanAuthor, ignoreCase = true)
+                    }
+                    if (exists) {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(context, context.getString(R.string.comments_tracker_already_exists, "@$cleanAuthor"), Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        app.database.commentTrackerDao().upsertTracker(
+                            CommentTrackerEntity(
+                                targetUsername = post.username.trim().trimStart('@').lowercase(Locale.ROOT),
+                                ruleType = CommentTrackerEntity.TYPE_USER,
+                                watchedUsername = cleanAuthor,
+                                notifyOnNew = true,
+                                notifyOnDelete = true
+                            )
+                        )
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(context, context.getString(R.string.comments_tracker_added_toast, "@$cleanAuthor"), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+            onDismiss = { activeAuthorProfile = null }
         )
     }
 
@@ -827,7 +877,7 @@ private fun CommentThreadCard(
     searchQuery: String,
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,
-    onAuthorClick: (String) -> Unit,
+    onAuthorClick: (PostCommentEntity) -> Unit,
     onTrackAuthor: (String) -> Unit,
     onCopyText: (PostCommentEntity) -> Unit,
     onOpenGif: (PostCommentEntity) -> Unit
@@ -954,7 +1004,7 @@ private fun CommentRowContent(
     replyToUsername: String?,
     searchQuery: String,
     isReply: Boolean,
-    onAuthorClick: (String) -> Unit,
+    onAuthorClick: (PostCommentEntity) -> Unit,
     onTrackAuthor: (String) -> Unit,
     onCopyText: (PostCommentEntity) -> Unit,
     onOpenGif: (PostCommentEntity) -> Unit
@@ -969,30 +1019,12 @@ private fun CommentRowContent(
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(avatarSize)
-                .clip(CircleShape)
-                .background(AccentBlue.copy(alpha = 0.16f))
-                .clickable { onAuthorClick(comment.authorUsername) },
-            contentAlignment = Alignment.Center
-        ) {
-            if (!comment.authorAvatarUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = comment.authorAvatarUrl,
-                    contentDescription = comment.authorUsername,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Text(
-                    text = comment.authorUsername.take(1).uppercase(Locale.US),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = AccentBlue
-                )
-            }
-        }
+        CommentAuthorAvatar(
+            username = comment.authorUsername,
+            avatarUrl = comment.authorAvatarUrl,
+            size = avatarSize,
+            onClick = { onAuthorClick(comment) }
+        )
 
         Column(modifier = Modifier.weight(1f)) {
             Row(
@@ -1006,7 +1038,7 @@ private fun CommentRowContent(
                     modifier = Modifier
                         .weight(1f, fill = false)
                         .clip(RoundedCornerShape(6.dp))
-                        .clickable { onAuthorClick(comment.authorUsername) }
+                        .clickable { onAuthorClick(comment) }
                         .padding(end = 4.dp)
                 ) {
                     Text(
@@ -1163,7 +1195,8 @@ private fun CommentRowContent(
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
                             .background(AccentBlue.copy(alpha = 0.14f))
-                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                            .clickable { onOpenGif(comment) }
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
                     )
                 }
             }

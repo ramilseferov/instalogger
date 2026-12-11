@@ -1,6 +1,7 @@
 package com.instalogger.app.ui.components
 
 import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -11,10 +12,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -28,6 +31,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -47,8 +51,8 @@ import java.util.Locale
 
 /**
  * Compact, rounded inline preview card for a comment GIF / sticker attachment.
- * Streams from cloud through the shared deduplicated Coil cache (`cgif_<dedupKey>`) —
- * never auto-downloads permanent copies and never duplicates disk cache across comments.
+ * Streams from cloud through the shared deduplicated Coil cache (`cgif_<dedupKey>`)
+ * with automatic multi-URL fallback (normalized Giphy CDN, preview, etc.) and software bitmap decoding.
  */
 @Composable
 fun CommentInlineGifCard(
@@ -57,18 +61,23 @@ fun CommentInlineGifCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val remoteUrl = comment.mediaAttachmentUrl?.trim()?.takeIf { it.isNotBlank() }
-        ?: comment.mediaPreviewUrl?.trim()?.takeIf { it.isNotBlank() }
-        ?: return
-    val dedupKey = remember(comment.id, comment.mediaAttachmentKey, remoteUrl) {
+    val candidates = remember(comment.id, comment.mediaAttachmentKey, comment.mediaAttachmentUrl, comment.mediaPreviewUrl) {
+        CommentMediaCacheManager.buildCandidateUrls(comment)
+    }
+    if (candidates.isEmpty()) return
+
+    var candidateIdx by remember(comment.id, candidates) { mutableIntStateOf(0) }
+    val activeUrl = candidates.getOrElse(candidateIdx) { candidates.first() }
+    val dedupKey = remember(comment.id, comment.mediaAttachmentKey, activeUrl) {
         CommentMediaCacheManager.resolveDedupKey(comment) ?: comment.id
     }
-    val imageRequest = remember(dedupKey, remoteUrl, comment.mediaPreviewUrl) {
+    val imageRequest = remember(dedupKey, activeUrl, candidateIdx) {
         CommentMediaCacheManager.buildInlineImageRequest(
             context = context,
             dedupKey = dedupKey,
-            remoteUrl = remoteUrl,
-            previewUrl = comment.mediaPreviewUrl
+            remoteUrl = activeUrl,
+            previewUrl = comment.mediaPreviewUrl,
+            variantIndex = candidateIdx
         )
     }
     val aspectRatio = remember(comment.mediaWidth, comment.mediaHeight) {
@@ -107,6 +116,11 @@ fun CommentInlineGifCard(
                 ?: stringResource(R.string.comment_gif_viewer_title),
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
+            onError = {
+                if (candidateIdx + 1 < candidates.size) {
+                    candidateIdx += 1
+                }
+            },
             loading = {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -126,12 +140,26 @@ fun CommentInlineGifCard(
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = badgeText,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = AccentBlue
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = AccentBlue
+                        )
+                        Text(
+                            text = stringResource(R.string.comment_gif_tap_to_view),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 9.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 6.dp)
+                        )
+                    }
                 }
             }
         )
@@ -188,26 +216,33 @@ fun CommentInlineGifCard(
 
 /**
  * Full-screen animated GIF / sticker viewer lightbox.
- * Loads from cloud + single-copy shared cache by default; writes to device Downloads
- * ONLY when the user explicitly taps the Download button.
+ * Cycles automatically across normalized candidate URLs on load errors,
+ * offers Retry + Open in Browser recovery, and writes to device Downloads
+ * ONLY when the user explicitly taps Download.
  */
 @Composable
 fun CommentGifViewerDialog(
     comment: PostCommentEntity,
+    onOpenAuthorProfile: ((PostCommentEntity) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val app = remember(context) { context.applicationContext as InstaLoggerApp }
     val scope = rememberCoroutineScope()
 
-    val remoteUrl = comment.mediaAttachmentUrl?.trim()?.takeIf { it.isNotBlank() }
-        ?: comment.mediaPreviewUrl?.trim()?.takeIf { it.isNotBlank() }
-        ?: run {
-            LaunchedEffect(Unit) { onDismiss() }
-            return
-        }
+    val candidates = remember(comment.id, comment.mediaAttachmentKey, comment.mediaAttachmentUrl, comment.mediaPreviewUrl) {
+        CommentMediaCacheManager.buildCandidateUrls(comment)
+    }
+    if (candidates.isEmpty()) {
+        LaunchedEffect(Unit) { onDismiss() }
+        return
+    }
 
-    val dedupKey = remember(comment.id, comment.mediaAttachmentKey, remoteUrl) {
+    var candidateIdx by remember(comment.id, candidates) { mutableIntStateOf(0) }
+    var retryNonce by remember(comment.id) { mutableIntStateOf(0) }
+    val activeUrl = candidates.getOrElse(candidateIdx) { candidates.first() }
+
+    val dedupKey = remember(comment.id, comment.mediaAttachmentKey, activeUrl) {
         CommentMediaCacheManager.resolveDedupKey(comment) ?: comment.id
     }
 
@@ -215,11 +250,12 @@ fun CommentGifViewerDialog(
         app.database.commentMediaAssetDao().observeByKey(dedupKey)
     }.collectAsStateWithLifecycle(initialValue = null)
 
-    val imageRequest = remember(dedupKey, remoteUrl) {
+    val imageRequest = remember(dedupKey, activeUrl, candidateIdx, retryNonce) {
         CommentMediaCacheManager.buildAnimatedImageRequest(
             context = context,
             dedupKey = dedupKey,
-            remoteUrl = remoteUrl
+            remoteUrl = activeUrl,
+            variantIndex = candidateIdx + (retryNonce * 10)
         )
     }
 
@@ -278,7 +314,14 @@ fun CommentGifViewerDialog(
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .padding(end = 12.dp),
+                            .padding(end = 12.dp)
+                            .let { mod ->
+                                if (onOpenAuthorProfile != null) {
+                                    mod.clip(RoundedCornerShape(10.dp)).clickable {
+                                        onOpenAuthorProfile(comment)
+                                    }
+                                } else mod
+                            },
                         verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Row(
@@ -373,6 +416,11 @@ fun CommentGifViewerDialog(
                                     .heightIn(min = 200.dp, max = 460.dp)
                                     .padding(6.dp)
                                     .clip(RoundedCornerShape(14.dp)),
+                                onError = {
+                                    if (candidateIdx + 1 < candidates.size) {
+                                        candidateIdx += 1
+                                    }
+                                },
                                 loading = {
                                     Box(
                                         modifier = Modifier
@@ -388,17 +436,81 @@ fun CommentGifViewerDialog(
                                     }
                                 },
                                 error = {
-                                    Box(
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(220.dp),
-                                        contentAlignment = Alignment.Center
+                                            .padding(horizontal = 24.dp, vertical = 28.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
                                         Text(
                                             text = stringResource(R.string.comment_gif_save_failed),
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = Color.White.copy(alpha = 0.72f)
+                                            color = Color.White.copy(alpha = 0.78f),
+                                            textAlign = TextAlign.Center
                                         )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    candidateIdx = 0
+                                                    retryNonce += 1
+                                                },
+                                                shape = ShapeTokens.PillShape,
+                                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                                modifier = Modifier
+                                                    .height(44.dp)
+                                                    .testTag("gif_viewer_retry_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Refresh,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = stringResource(R.string.comment_gif_retry),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    runCatching {
+                                                        context.startActivity(
+                                                            Intent(Intent.ACTION_VIEW, Uri.parse(activeUrl)).apply {
+                                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                            }
+                                                        )
+                                                    }.onFailure {
+                                                        Toast.makeText(
+                                                            context,
+                                                            context.getString(R.string.comment_gif_save_failed),
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                                },
+                                                shape = ShapeTokens.PillShape,
+                                                modifier = Modifier
+                                                    .height(44.dp)
+                                                    .testTag("gif_viewer_open_browser_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = stringResource(R.string.comment_gif_open_external),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             )
@@ -438,11 +550,15 @@ fun CommentGifViewerDialog(
                                 if (isSharing) return@OutlinedButton
                                 isSharing = true
                                 scope.launch {
-                                    val prepared = app.commentMediaCacheManager.prepareShareUri(
-                                        dedupKey = dedupKey,
-                                        remoteUrl = remoteUrl,
-                                        mediaType = comment.mediaAttachmentType
-                                    )
+                                    var prepared: Pair<Uri, String>? = null
+                                    for (candUrl in candidates) {
+                                        prepared = app.commentMediaCacheManager.prepareShareUri(
+                                            dedupKey = dedupKey,
+                                            remoteUrl = candUrl,
+                                            mediaType = comment.mediaAttachmentType
+                                        )
+                                        if (prepared != null) break
+                                    }
                                     isSharing = false
                                     if (prepared != null) {
                                         val (uri, mime) = prepared
@@ -502,11 +618,15 @@ fun CommentGifViewerDialog(
                                 if (isDownloading) return@Button
                                 isDownloading = true
                                 scope.launch {
-                                    val result = app.commentMediaCacheManager.saveMediaToDeviceOnDemand(
-                                        dedupKey = dedupKey,
-                                        remoteUrl = remoteUrl,
-                                        mediaType = comment.mediaAttachmentType
-                                    )
+                                    var result = com.instalogger.app.util.SavedCommentMediaResult(success = false)
+                                    for (candUrl in candidates) {
+                                        result = app.commentMediaCacheManager.saveMediaToDeviceOnDemand(
+                                            dedupKey = dedupKey,
+                                            remoteUrl = candUrl,
+                                            mediaType = comment.mediaAttachmentType
+                                        )
+                                        if (result.success) break
+                                    }
                                     isDownloading = false
                                     if (result.success) {
                                         justSaved = true

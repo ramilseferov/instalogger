@@ -4722,6 +4722,7 @@ class InstagramEngine(
         var sawRateLimit = false
         var wasTruncated = false
         var sawExplicitEnd = false
+        var gatewayPartial = false
         var source = "none"
 
         suspend fun mergeBatch(items: List<InstagramCommentItem>) {
@@ -4739,14 +4740,20 @@ class InstagramEngine(
                     val needsUpdate = item.likeCount > prev.likeCount ||
                         item.replyCount > prev.replyCount ||
                         (prev.parentCommentId == null && item.parentCommentId != null) ||
+                        (prev.authorAvatarUrl.isNullOrBlank() && !item.authorAvatarUrl.isNullOrBlank()) ||
+                        (prev.authorFullName.isBlank() && item.authorFullName.isNotBlank()) ||
+                        (prev.authorId.isNullOrBlank() && !item.authorId.isNullOrBlank()) ||
                         (prev.mediaAttachmentUrl.isNullOrBlank() && !item.mediaAttachmentUrl.isNullOrBlank()) ||
+                        (prev.mediaPreviewUrl.isNullOrBlank() && !item.mediaPreviewUrl.isNullOrBlank()) ||
                         (prev.mediaAttachmentKey.isNullOrBlank() && !item.mediaAttachmentKey.isNullOrBlank())
                     if (needsUpdate) {
                         val merged = prev.copy(
                             parentCommentId = prev.parentCommentId ?: item.parentCommentId,
                             likeCount = maxOf(prev.likeCount, item.likeCount),
                             replyCount = maxOf(prev.replyCount, item.replyCount),
-                            authorAvatarUrl = prev.authorAvatarUrl ?: item.authorAvatarUrl,
+                            authorId = prev.authorId?.ifBlank { null } ?: item.authorId,
+                            authorFullName = prev.authorFullName.ifBlank { item.authorFullName },
+                            authorAvatarUrl = prev.authorAvatarUrl?.ifBlank { null } ?: item.authorAvatarUrl,
                             isAuthorVerified = prev.isAuthorVerified || item.isAuthorVerified,
                             hasGifOrMedia = prev.hasGifOrMedia || item.hasGifOrMedia,
                             mediaAttachmentKey = prev.mediaAttachmentKey ?: item.mediaAttachmentKey,
@@ -4792,10 +4799,18 @@ class InstagramEngine(
                 if (gwRes.data.isNotEmpty()) {
                     mergeBatch(gwRes.data)
                 }
-                if (!gwRes.hasNextPage && gwRes.status != GatewayCallStatus.PARTIAL) sawExplicitEnd = true
+                val underReportedCount = reportedTotalCount > 0 && byId.size < minOf(reportedTotalCount, effectiveMax)
+                val looksCapped = gwRes.status == GatewayCallStatus.PARTIAL ||
+                    gwRes.hasNextPage ||
+                    (underReportedCount && byId.size <= 20)
+                if (looksCapped) {
+                    gatewayPartial = true
+                } else if (gwRes.status == GatewayCallStatus.SUCCESS || (gwRes.status == GatewayCallStatus.EMPTY && reportedTotalCount == 0)) {
+                    sawExplicitEnd = true
+                }
                 diagnostics.add("T0_gateway:${gwRes.status.name}(${gwRes.data.size})")
-                val gwComplete = gwRes.status == GatewayCallStatus.EMPTY ||
-                    (gwRes.status == GatewayCallStatus.SUCCESS && !gwRes.hasNextPage) ||
+                val gwComplete = (!looksCapped && gwRes.status == GatewayCallStatus.EMPTY && reportedTotalCount == 0) ||
+                    (!looksCapped && gwRes.status == GatewayCallStatus.SUCCESS && !gwRes.hasNextPage) ||
                     byId.size >= effectiveMax
                 if (gwComplete) {
                     val finalList = byId.values.toList()
@@ -5101,7 +5116,7 @@ class InstagramEngine(
             diagnostics.add("T2A_gql_post:skipped_no_lsd")
         }
 
-        if ((byId.isEmpty() || (!sawExplicitEnd && byId.size < effectiveMax && source !in setOf("rest_v1", "guest_rest_v1", "cloud_gateway"))) && !sawRateLimit) {
+        if ((byId.isEmpty() || (!sawExplicitEnd && byId.size < effectiveMax && source !in setOf("rest_v1", "guest_rest_v1") && (source != "cloud_gateway" || gatewayPartial))) && !sawRateLimit) {
             val gqlHashes = listOf(
                 "bc3296d1ce80a24b1b6e40b1e72903f5",
                 "9f8827793ef34641b2fb195d4d41151c",
@@ -5383,7 +5398,8 @@ class InstagramEngine(
         val needWebViewFallback = byId.isEmpty() ||
             (!sawExplicitEnd && byId.size < effectiveMax &&
                 (reportedTotalCount == 0 || byId.size < minOf(reportedTotalCount, effectiveMax)) &&
-                source !in setOf("rest_v1", "guest_rest_v1", "graphql_get", "cloud_gateway"))
+                source !in setOf("rest_v1", "guest_rest_v1", "graphql_get") &&
+                (source != "cloud_gateway" || gatewayPartial))
         if (needWebViewFallback && headlessScraper != null) {
             try {
                 AppLogger.i(TAG, "fetchPostComments($cleanCode) launching Tier4-WebView fallback (hasSession=$hasSession, current=${byId.size})")

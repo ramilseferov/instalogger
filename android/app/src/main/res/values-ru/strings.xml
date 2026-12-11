@@ -1172,6 +1172,16 @@
     <string name="comment_gif_save_failed">Не удалось загрузить или сохранить GIF</string>
     <string name="comment_gif_share">Поделиться</string>
     <string name="comment_gif_cloud_hint">Загружается из облака через общий кэш без дубликатов. Сохраняется на устройство только по нажатию «Скачать».</string>
+    <string name="comment_gif_retry">Повторить</string>
+    <string name="comment_gif_open_external">Открыть в браузере</string>
+    <string name="comment_gif_resync_hint">Обновляем комментарии для загрузки GIF…</string>
+    <string name="comment_author_open_instagram">Открыть в Instagram</string>
+    <string name="comment_author_view_avatar_hd">Фото профиля (HD)</string>
+    <string name="comment_author_filter_comments">Фильтровать комментарии</string>
+    <string name="comment_author_clear_filter">Сбросить фильтр автора</string>
+    <string name="comment_author_track_short">Отслеживать</string>
+    <string name="comment_author_copy_handle">Копировать ник</string>
+    <string name="comment_author_copied_toast">Скопировано: %1$s</string>
 
     <!-- Per-profile controls, API quota/scope, profile verification & diagnostics -->
     <string name="dev_logs_all_targets">Все профили</string>

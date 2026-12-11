@@ -430,10 +430,27 @@ class MultiProviderGatewayTests(unittest.TestCase):
             self.assertEqual(t_res.status, "SUCCESS")
             self.assertEqual(t_res.data[0]["node"]["edge_media_preview_like"]["count"], 0)
 
-            # 15 comments returned when limit=50 marks PARTIAL
+            # 15 comments returned when limit=50 marks PARTIAL, extracts avatars, normalized GIFs, and nested replies
             m_req.return_value = (
                 200,
-                json.dumps([{"id": f"cm_{i}", "ownerUsername": "u", "text": "hi"} for i in range(15)]),
+                json.dumps([
+                    {
+                        "id": "cm_0",
+                        "ownerUsername": "u0",
+                        "ownerProfilePicUrl": "https://scontent.cdninstagram.com/avatar_u0.jpg",
+                        "text": "check this gif",
+                        "gifUrl": "https://giphy.com/gifs/happy-dance-3o7abKhOpu0NwenH3O",
+                        "replies": [
+                            {
+                                "id": "cm_0_r1",
+                                "ownerUsername": "u_reply",
+                                "ownerProfilePicUrl": "https://scontent.cdninstagram.com/avatar_r1.jpg",
+                                "text": "nested reply!",
+                                "stickerUrl": "https://lookaside.fbsbx.com/sticker/999.webp",
+                            }
+                        ],
+                    }
+                ] + [{"id": f"cm_{i}", "ownerUsername": "u", "text": "hi"} for i in range(1, 15)]),
                 {},
                 110,
                 None,
@@ -441,6 +458,19 @@ class MultiProviderGatewayTests(unittest.TestCase):
             c_res = adapter.fetch_comments(slot, "TAG1", limit=50)
             self.assertEqual(c_res.status, "PARTIAL")
             self.assertTrue(c_res.has_next_page)
+            called_url = m_req.call_args.kwargs.get("url") or (m_req.call_args.args[1] if len(m_req.call_args.args) > 1 else "")
+            self.assertIn("instagram-comment-scraper", called_url)
+            self.assertTrue(m_req.call_args.kwargs["json_body"]["includeNestedComments"])
+            self.assertEqual(c_res.data[0]["author_avatar_url"], "https://scontent.cdninstagram.com/avatar_u0.jpg")
+            self.assertEqual(
+                c_res.data[0]["media_url"],
+                "https://media.giphy.com/media/3o7abKhOpu0NwenH3O/giphy.gif",
+            )
+            nested = next((x for x in c_res.data if x.get("comment_id") == "cm_0_r1"), None)
+            self.assertIsNotNone(nested)
+            self.assertEqual(nested["parent_comment_id"], "cm_0")
+            self.assertEqual(nested["author_avatar_url"], "https://scontent.cdninstagram.com/avatar_r1.jpg")
+            self.assertEqual(nested["media_type"], "sticker")
 
     def test_smart_router_capability_order_priority_failover_and_cache(self):
         import json

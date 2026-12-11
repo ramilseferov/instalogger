@@ -443,29 +443,43 @@ class ApiShProvider : GatewayProviderAdapter {
 
         val out = mutableListOf<InstagramCommentItem>()
         val seen = HashSet<String>()
-        arr?.forEach { el ->
-            if (!el.isJsonObject) return@forEach
-            val c = el.asJsonObject
-            val cid = c.jStr("id") ?: c.jStr("pk") ?: return@forEach
-            if (!seen.add(cid)) return@forEach
+        fun appendComment(c: JsonObject, fallbackParentId: String?) {
+            val cid = c.jStr("id") ?: c.jStr("pk") ?: return
+            if (!seen.add(cid)) return
             val author = c.jObj("user") ?: c.jObj("owner") ?: c.jObj("author")
-            val uname = author?.jStr("username") ?: c.jStr("username") ?: "instagram_user"
+            val uname = author?.jStr("username") ?: c.jStr("ownerUsername") ?: c.jStr("username") ?: "instagram_user"
             val createdMs = TimestampNormalizer.extractTimestampMillis(c, "created_at", "timestamp", fallbackMs = System.currentTimeMillis())
+            val media = ProviderHttpHelper.extractCommentMedia(c)
+            val avatarUrl = ProviderHttpHelper.extractCommentAvatarUrl(c, author)
             out.add(
                 InstagramCommentItem(
                     id = cid,
-                    parentCommentId = c.jStr("parent_comment_id"),
+                    parentCommentId = c.jStr("parent_comment_id") ?: c.jStr("parentCommentId") ?: fallbackParentId,
                     authorUsername = uname,
-                    authorId = author?.jStr("id") ?: author?.jStr("pk"),
-                    authorFullName = (author?.jStr("full_name") ?: author?.jStr("fullName") ?: "").cleanDisplayText(),
-                    authorAvatarUrl = ProviderHttpHelper.sanitizeMediaUrl(author?.jStr("profile_pic_url") ?: author?.jStr("avatar_url")).ifBlank { null },
-                    isAuthorVerified = author?.jBool("is_verified") == true || author?.jBool("isVerified") == true,
+                    authorId = author?.jStr("id") ?: author?.jStr("pk") ?: c.jStr("ownerId"),
+                    authorFullName = (author?.jStr("full_name") ?: author?.jStr("fullName") ?: c.jStr("ownerFullName") ?: "").cleanDisplayText(),
+                    authorAvatarUrl = avatarUrl,
+                    isAuthorVerified = author?.jBool("is_verified") == true || author?.jBool("isVerified") == true || c.jBool("ownerIsVerified"),
                     text = (c.jStr("text") ?: "").cleanDisplayText(),
-                    likeCount = (c.jLong("like_count") ?: c.jLong("likes") ?: 0L).toInt().coerceAtLeast(0),
-                    replyCount = (c.jLong("reply_count") ?: c.jLong("replies_count") ?: 0L).toInt().coerceAtLeast(0),
-                    createdAt = createdMs
+                    likeCount = (c.jLong("like_count") ?: c.jLong("likes") ?: c.jLong("likesCount") ?: 0L).toInt().coerceAtLeast(0),
+                    replyCount = (c.jLong("reply_count") ?: c.jLong("replies_count") ?: c.jLong("repliesCount") ?: 0L).toInt().coerceAtLeast(0),
+                    createdAt = createdMs,
+                    hasGifOrMedia = media.hasMedia,
+                    mediaAttachmentKey = media.key,
+                    mediaAttachmentType = media.type,
+                    mediaAttachmentUrl = media.url,
+                    mediaPreviewUrl = media.previewUrl,
+                    mediaWidth = media.width,
+                    mediaHeight = media.height,
+                    mediaTitle = media.title
                 )
             )
+            (c.jArr("replies") ?: c.jArr("preview_child_comments"))?.forEach { replyEl ->
+                if (replyEl.isJsonObject) appendComment(replyEl.asJsonObject, cid)
+            }
+        }
+        arr?.forEach { el ->
+            if (el.isJsonObject) appendComment(el.asJsonObject, null)
         }
         val status = when {
             out.isEmpty() -> GatewayCallStatus.EMPTY

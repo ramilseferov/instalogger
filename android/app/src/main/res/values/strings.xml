@@ -1172,6 +1172,16 @@
     <string name="comment_gif_save_failed">Could not load or save GIF</string>
     <string name="comment_gif_share">Share</string>
     <string name="comment_gif_cloud_hint">Streamed directly. Saved to device only when downloaded.</string>
+    <string name="comment_gif_retry">Retry</string>
+    <string name="comment_gif_open_external">Open in Browser</string>
+    <string name="comment_gif_resync_hint">Re-syncing comments to load this GIF…</string>
+    <string name="comment_author_open_instagram">Open on Instagram</string>
+    <string name="comment_author_view_avatar_hd">View Profile Photo (HD)</string>
+    <string name="comment_author_filter_comments">Filter Comments</string>
+    <string name="comment_author_clear_filter">Clear Author Filter</string>
+    <string name="comment_author_track_short">Track</string>
+    <string name="comment_author_copy_handle">Copy Handle</string>
+    <string name="comment_author_copied_toast">Copied %1$s</string>
 
     <!-- Configurable Developer Logging Controls -->
     <string name="dev_logs_config_title">Log Buffer &amp; Diagnostics</string>
