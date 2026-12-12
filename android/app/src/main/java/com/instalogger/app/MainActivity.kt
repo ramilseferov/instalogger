@@ -77,6 +77,7 @@ import com.instalogger.app.ui.components.SplashOverlay
 import com.instalogger.app.ui.components.UniformSheetShape
 import com.instalogger.app.ui.components.UpdateBottomSheet
 import com.instalogger.app.ui.components.languageTransitionBlur
+import com.instalogger.app.ui.icons.InstagramIcons
 import com.instalogger.app.ui.screens.*
 import com.instalogger.app.ui.theme.InstaLoggerTheme
 import com.instalogger.app.ui.theme.StatusRed
@@ -87,16 +88,21 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 @Immutable
-sealed class Screen(val route: String, @StringRes val titleRes: Int, val icon: ImageVector) {
-    object MainTabs : Screen("main_tabs", R.string.nav_dashboard, Icons.Default.Dashboard)
-    object Dashboard : Screen("dashboard", R.string.nav_dashboard, Icons.Default.Dashboard)
-    object Notifications : Screen("notifications", R.string.nav_notifications, Icons.Default.Notifications)
-    object Session : Screen("session", R.string.nav_session, Icons.Default.AccountCircle)
-    object Settings : Screen("settings", R.string.nav_settings, Icons.Default.Settings)
+sealed class Screen(
+    val route: String,
+    @StringRes val titleRes: Int,
+    val icon: ImageVector,
+    val selectedIcon: ImageVector = icon
+) {
+    object MainTabs : Screen("main_tabs", R.string.nav_dashboard, InstagramIcons.HomeOutlined, InstagramIcons.HomeFilled)
+    object Dashboard : Screen("dashboard", R.string.nav_dashboard, InstagramIcons.HomeOutlined, InstagramIcons.HomeFilled)
+    object Notifications : Screen("notifications", R.string.nav_notifications, InstagramIcons.HeartOutlined, InstagramIcons.HeartFilled)
+    object Session : Screen("session", R.string.nav_session, InstagramIcons.ProfileOutlined, InstagramIcons.ProfileFilled)
+    object Settings : Screen("settings", R.string.nav_settings, InstagramIcons.SettingsOutlined, InstagramIcons.SettingsFilled)
     object DeveloperLogs : Screen("developer_logs", R.string.dev_logs_title, Icons.Default.Terminal)
     object RelayGateway : Screen("relay_gateway", R.string.gateway_title, Icons.Default.CloudDone)
     object NetworkShield : Screen("network_shield", R.string.shield_title, Icons.Default.Shield)
-    object TargetDetail : Screen("target/{username}?tab={tab}", R.string.target_detail_title, Icons.Default.Dashboard) {
+    object TargetDetail : Screen("target/{username}?tab={tab}", R.string.target_detail_title, InstagramIcons.ProfileOutlined, InstagramIcons.ProfileFilled) {
         fun createRoute(username: String, initialTab: Int = 0) = "target/$username?tab=$initialTab"
     }
 }

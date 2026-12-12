@@ -31,9 +31,8 @@ import com.instalogger.app.R
 import com.instalogger.app.data.local.RepostEntity
 import com.instalogger.app.engine.PostSyncStatus
 import com.instalogger.app.ui.animation.bouncyClickable
-import com.instalogger.app.ui.theme.AccentBlue
-import com.instalogger.app.ui.theme.ShapeTokens
-import com.instalogger.app.ui.theme.StatusGreen
+import com.instalogger.app.ui.icons.InstagramIcons
+import com.instalogger.app.ui.theme.*
 import com.instalogger.app.util.RepostQuickBadgeInfo
 import com.instalogger.app.util.RepostQuickSource
 import kotlinx.coroutines.Dispatchers
@@ -163,7 +162,7 @@ fun LazyListScope.repostsTabItems(
     if (!repostsEnabled && reposts.isEmpty()) {
         item(key = "reposts_disabled_card") {
             RepostInfoCard(
-                icon = Icons.Default.Repeat,
+                icon = InstagramIcons.Reposts,
                 iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
                 title = stringResource(R.string.reposts_disabled_title),
                 description = stringResource(R.string.reposts_disabled_desc),
@@ -178,7 +177,7 @@ fun LazyListScope.repostsTabItems(
     if (reposts.isEmpty() && isPrivateAccount && (!hasSession || syncStatus == PostSyncStatus.REQUIRES_SESSION)) {
         item(key = "reposts_private_card") {
             RepostInfoCard(
-                icon = Icons.Default.Lock,
+                icon = InstagramIcons.PrivateLock,
                 iconTint = AccentBlue,
                 title = stringResource(R.string.reposts_private_title),
                 description = stringResource(
@@ -212,8 +211,8 @@ fun LazyListScope.repostsTabItems(
                 SkeletonPostGrid(count = 6, showStatusCard = false)
             } else {
                 RepostInfoCard(
-                    icon = Icons.Default.Repeat,
-                    iconTint = Color(0xFF9333EA),
+                    icon = InstagramIcons.Reposts,
+                    iconTint = AccentViolet,
                     title = stringResource(R.string.reposts_empty_title),
                     description = stringResource(R.string.reposts_empty_desc),
                     actionLabel = stringResource(R.string.reposts_sync_now_btn),
@@ -224,14 +223,14 @@ fun LazyListScope.repostsTabItems(
         return
     }
 
-    // 3-Column Visual Repost Grid (chunked rows for smooth unified LazyColumn scroll)
+    // 3-Column Instagram 4:5 Visual Repost Grid
     val rows = filtered.chunked(3)
     items(rows, key = { row -> "repost_row_${row.first().id}" }) { rowItems ->
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 3.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 1.5.dp, vertical = 0.75.dp),
+            horizontalArrangement = Arrangement.spacedBy(1.5.dp)
         ) {
             rowItems.forEach { repost ->
                 RepostGridCard(
@@ -304,13 +303,11 @@ private fun RepostGridCard(
         }
     }
 
-    val shape = RoundedCornerShape(12.dp)
     Box(
         modifier = modifier
-            .aspectRatio(0.82f)
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .bouncyClickable(pressScale = 0.96f, onClick = onClick)
+            .aspectRatio(0.8f) // Modern Instagram 4:5 portrait tile
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .bouncyClickable(pressScale = 0.97f, onClick = onClick)
             .testTag("repost_card_${repost.originalShortcode}")
     ) {
         AsyncImage(
@@ -323,78 +320,81 @@ private fun RepostGridCard(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Subtle dark gradient at top & bottom for legible badges
+        // Subtle dark gradient at bottom for legible author & like count
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0.0f to Color.Black.copy(alpha = 0.42f),
-                            0.32f to Color.Transparent,
-                            0.65f to Color.Transparent,
-                            1.0f to Color.Black.copy(alpha = 0.72f)
+                            0.0f to Color.Transparent,
+                            0.62f to Color.Transparent,
+                            1.0f to Color.Black.copy(alpha = 0.68f)
                         )
                     )
                 )
         )
 
-        // Top-left media type indicator
+        // Top-right media type indicator (authentic Instagram Reels / Carousel)
         if (repost.isVideo || repost.mediaType == "carousel") {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(InstagramTileScrim),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (repost.isVideo) InstagramIcons.Reels else InstagramIcons.Carousel,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+        }
+
+        // Top-left minimal status indicator (Vanished priority, else subtle Saved bookmark)
+        if (repost.isVanished) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(6.dp)
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.55f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (repost.isVideo) Icons.Default.PlayArrow else Icons.Default.Collections,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(14.dp)
-                )
-            }
-        }
-
-        // Top-right smart status badge: Vanished ("Silindi") takes priority, else Archive / Cache badge
-        val badgePair: Pair<String, Color>? = when {
-            repost.isVanished -> stringResource(R.string.reposts_badge_vanished) to Color(0xFFEF4444)
-            badgeInfo?.source == RepostQuickSource.OWN_ARCHIVE ||
-                badgeInfo?.source == RepostQuickSource.CROSS_ARCHIVE ->
-                stringResource(R.string.reposts_badge_archive) to StatusGreen
-            badgeInfo?.source == RepostQuickSource.REPOST_CACHE ->
-                stringResource(R.string.reposts_badge_cached) to Color(0xFF9333EA)
-            else -> null
-        }
-
-        if (badgePair != null) {
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(5.dp),
-                shape = RoundedCornerShape(6.dp),
-                color = badgePair.second.copy(alpha = 0.90f)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(InstagramVanishedRose.copy(alpha = 0.92f))
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
             ) {
                 Text(
-                    text = badgePair.first,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                    text = stringResource(R.string.reposts_badge_vanished),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                    maxLines = 1
                 )
             }
+        } else if (
+            badgeInfo?.source == RepostQuickSource.OWN_ARCHIVE ||
+            badgeInfo?.source == RepostQuickSource.CROSS_ARCHIVE ||
+            badgeInfo?.source == RepostQuickSource.REPOST_CACHE
+        ) {
+            Icon(
+                imageVector = InstagramIcons.SaveFilled,
+                contentDescription = stringResource(R.string.reposts_badge_archive),
+                tint = if (badgeInfo.source == RepostQuickSource.REPOST_CACHE) AccentViolet else StatusGreen,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .size(13.dp)
+            )
         }
 
-        // Bottom author tag + likes pill
+        // Bottom author tag + likes
         Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -404,10 +404,10 @@ private fun RepostGridCard(
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.Repeat,
+                    imageVector = InstagramIcons.Reposts,
                     contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.88f),
-                    modifier = Modifier.size(11.dp)
+                    tint = Color.White.copy(alpha = 0.90f),
+                    modifier = Modifier.size(12.dp)
                 )
                 val footerText = when {
                     repost.isOwnPost -> stringResource(R.string.reposts_own_post_badge)
@@ -416,7 +416,7 @@ private fun RepostGridCard(
                 }
                 Text(
                     text = footerText,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White,
                     maxLines = 1,
@@ -430,15 +430,15 @@ private fun RepostGridCard(
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Favorite,
+                        imageVector = InstagramIcons.HeartFilled,
                         contentDescription = null,
-                        tint = Color(0xFFFF5A79),
-                        modifier = Modifier.size(10.dp)
+                        tint = InstagramLikeRed,
+                        modifier = Modifier.size(11.dp)
                     )
                     Text(
                         text = formatCompactEngagementCount(repost.likeCount),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                        fontWeight = FontWeight.SemiBold,
                         color = Color.White,
                         maxLines = 1
                     )

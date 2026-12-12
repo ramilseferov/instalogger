@@ -48,6 +48,7 @@ import com.instalogger.app.ui.components.TargetCard
 import com.instalogger.app.ui.components.TargetPoolSettingsBottomSheet
 import com.instalogger.app.ui.components.UnifiedEmptyState
 import com.instalogger.app.ui.components.UpdateAvailableBanner
+import com.instalogger.app.ui.icons.InstagramIcons
 import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.ShapeTokens
 import kotlinx.coroutines.Dispatchers
@@ -215,30 +216,16 @@ fun DashboardScreen(
                     }
                     HeaderActionButton(onClick = { showAddDialog = true }) {
                         Icon(
-                            imageVector = Icons.Default.Add,
+                            imageVector = InstagramIcons.CreateBox,
                             contentDescription = stringResource(R.string.btn_add_target),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(21.dp)
                         )
                     }
                 }
             )
         },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = { showAddDialog = true },
-                shape = ShapeTokens.MediumShape,
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = stringResource(R.string.btn_add_target),
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-        }
+        snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
         PullToRefreshBox(
             isRefreshing = isGlobalRefreshing && refreshViaPull,
@@ -255,11 +242,11 @@ fun DashboardScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     UnifiedEmptyState(
-                        icon = Icons.Default.Security,
+                        icon = InstagramIcons.ProfileOutlined,
                         title = stringResource(R.string.dashboard_empty_title),
                         description = stringResource(R.string.dashboard_empty_desc),
                         actionLabel = stringResource(R.string.btn_add_target),
-                        actionIcon = Icons.Default.Add,
+                        actionIcon = InstagramIcons.CreateBox,
                         onActionClick = { showAddDialog = true }
                     )
                 }

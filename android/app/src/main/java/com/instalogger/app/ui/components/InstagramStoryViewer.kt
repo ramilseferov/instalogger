@@ -48,10 +48,8 @@ import com.instalogger.app.R
 import com.instalogger.app.data.local.HighlightEntity
 import com.instalogger.app.data.local.HighlightMediaEntity
 import com.instalogger.app.engine.media.PostDownloadState
-import com.instalogger.app.ui.theme.AccentBlue
-import com.instalogger.app.ui.theme.ShapeTokens
-import com.instalogger.app.ui.theme.StatusAmber
-import com.instalogger.app.ui.theme.StatusGreen
+import com.instalogger.app.ui.icons.InstagramIcons
+import com.instalogger.app.ui.theme.*
 import com.instalogger.app.util.TimestampNormalizer
 import com.instalogger.app.util.VaultPlaybackBridge
 import kotlinx.coroutines.Dispatchers
@@ -449,7 +447,7 @@ private fun StoryMediaStage(
                         )
                         if (currentMedia.isVanished || (!highlight.id.startsWith("active_story:") && highlight.isVanished)) {
                             Surface(
-                                color = Color(0xFFE11D48),
+                                color = InstagramVanishedRose,
                                 shape = RoundedCornerShape(6.dp)
                             ) {
                                 Text(
@@ -512,7 +510,7 @@ private fun StoryMediaStage(
                                 }
                             }
                         },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         when {
                             isActivelyDownloading -> {
@@ -524,10 +522,10 @@ private fun StoryMediaStage(
                             }
                             isArchivedOnDisk -> {
                                 Icon(
-                                    imageVector = Icons.Default.CloudDone,
+                                    imageVector = InstagramIcons.SaveFilled,
                                     contentDescription = stringResource(R.string.story_viewer_status_archived),
                                     tint = StatusGreen,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(21.dp)
                                 )
                             }
                             isItemPaused -> {
@@ -535,15 +533,15 @@ private fun StoryMediaStage(
                                     imageVector = Icons.Default.PlayCircleOutline,
                                     contentDescription = stringResource(R.string.dl_action_resume),
                                     tint = StatusAmber,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(21.dp)
                                 )
                             }
                             else -> {
                                 Icon(
-                                    imageVector = Icons.Default.Download,
+                                    imageVector = InstagramIcons.SaveOutlined,
                                     contentDescription = stringResource(R.string.story_viewer_btn_archive),
                                     tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(21.dp)
                                 )
                             }
                         }
@@ -553,12 +551,12 @@ private fun StoryMediaStage(
                 if (onDeleteItem != null) {
                     IconButton(
                         onClick = { onDeleteItem(currentMedia) },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Delete,
                             contentDescription = stringResource(R.string.story_archive_delete_item_title),
-                            tint = Color(0xFFFF6B81),
+                            tint = InstagramVanishedSoft,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -587,13 +585,13 @@ private fun StoryMediaStage(
                                 }
                             }
                         },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Share,
+                            imageVector = InstagramIcons.SharePlane,
                             contentDescription = stringResource(R.string.action_export_media),
                             tint = Color.White,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(21.dp)
                         )
                     }
                 }

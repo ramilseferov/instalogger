@@ -598,20 +598,20 @@ private fun ProxyPoolItemCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(onClick = onTest, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Default.NetworkCheck, contentDescription = "Test proxy", modifier = Modifier.size(18.dp))
+            IconButton(onClick = onTest, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Default.NetworkCheck, contentDescription = "Test proxy", modifier = Modifier.size(19.dp))
             }
             Switch(
                 checked = node.enabled,
                 onCheckedChange = { onToggle() },
                 colors = appSwitchColors()
             )
-            IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                 Icon(
                     Icons.Default.Delete,
                     contentDescription = "Delete proxy",
                     tint = StatusRed.copy(alpha = 0.85f),
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
         }

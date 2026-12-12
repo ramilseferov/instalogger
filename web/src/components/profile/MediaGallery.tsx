@@ -1,18 +1,21 @@
 import React, { useState, useMemo } from 'react';
 import { ArchivedMedia, DownloadItem } from '../../types';
 import {
-  Film,
   EyeOff,
-  Layers,
   Folder,
   Download,
   RefreshCw,
-  CheckCircle2,
   AlertCircle,
   Trash2,
   HardDrive,
   Clock,
 } from 'lucide-react';
+import {
+  IGPostsGridIcon,
+  IGReelsIcon,
+  IGSaveBookmarkIcon,
+  IGStoriesRingIcon,
+} from '../icons/InstagramIcons';
 import { MediaViewerModal } from './MediaViewerModal';
 import { SkeletonPostGrid } from '../common/Skeleton';
 import { Button } from '../common/Button';
@@ -182,7 +185,7 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
 
           {storiesList.length === 0 ? (
             <div className="py-12 px-6 text-center bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-subtle)] space-y-2">
-              <Layers className="w-8 h-8 text-[var(--text-muted)] mx-auto" strokeWidth={1.5} />
+              <IGStoriesRingIcon size={32} className="text-[var(--text-muted)] mx-auto" strokeWidth={1.6} />
               <p className="text-sm font-medium text-[var(--text-primary)]">{t.gallery_empty_title}</p>
               <p className="text-xs text-[var(--text-muted)] max-w-sm mx-auto">{t.gallery_empty_desc}</p>
             </div>
@@ -229,8 +232,8 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
                           : t.story_status_archived}
                       </span>
                       {/\.mp4$/i.test(item.relative_file_path) && (
-                        <span className="absolute bottom-2 right-2 p-1 rounded-md bg-black/65 text-white">
-                          <Film size={12} strokeWidth={1.75} />
+                        <span className="absolute top-2 right-2 p-1 rounded-full bg-black/60 text-white">
+                          <IGReelsIcon size={13} strokeWidth={1.85} />
                         </span>
                       )}
                     </button>
@@ -308,7 +311,7 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
                       <button
                         type="button"
                         onClick={() => setSelectedMedia(item)}
-                        className="aspect-square relative group overflow-hidden"
+                        className="aspect-[4/5] relative group overflow-hidden"
                       >
                         <img
                           src={getTilePreviewUrl(item)}
@@ -324,13 +327,13 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
                           }}
                         />
                         {item.is_vanished && (
-                          <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-rose-600/90 text-white text-[9px] font-semibold">
+                          <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-rose-600/90 text-white text-[10px] font-semibold">
                             {t.story_status_deleted}
                           </span>
                         )}
                         {/\.mp4$/i.test(item.relative_file_path) && (
-                          <span className="absolute bottom-1.5 right-1.5 p-1 rounded-md bg-black/65 text-white">
-                            <Film size={12} strokeWidth={1.75} />
+                          <span className="absolute top-1.5 right-1.5 p-1 rounded-full bg-black/60 text-white">
+                            <IGReelsIcon size={12} strokeWidth={1.85} />
                           </span>
                         )}
                       </button>
@@ -358,7 +361,7 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
         </div>
       ) : filteredMedia.length === 0 ? (
         <div className="py-12 px-6 text-center bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-subtle)] space-y-3">
-          <Layers className="w-8 h-8 text-[var(--text-muted)] mx-auto" strokeWidth={1.5} />
+          <IGPostsGridIcon size={32} className="text-[var(--text-muted)] mx-auto" strokeWidth={1.6} />
           <div className="space-y-1">
             <p className="text-sm font-medium text-[var(--text-primary)]">{t.gallery_empty_title}</p>
             <p className="text-xs text-[var(--text-muted)] max-w-sm mx-auto">{t.gallery_empty_desc}</p>
@@ -378,15 +381,16 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-3 gap-1 sm:gap-1.5">
           {filteredMedia.map((item, idx) => {
             const dl = downloadMap?.[item.id];
+            const isVideo = item.media_type === 'reel' || /\.mp4$/i.test(item.relative_file_path);
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setSelectedMedia(item)}
-                className={`aspect-square relative rounded-2xl overflow-hidden bg-[var(--bg-subtle)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] group active:scale-[0.98] transition-[border-color,transform] duration-150 animate-card-enter stagger-${Math.min(
+                className={`aspect-[4/5] relative rounded-lg overflow-hidden bg-[var(--bg-subtle)] group active:scale-[0.98] transition-transform duration-150 animate-card-enter stagger-${Math.min(
                   (idx % 5) + 1,
                   5
                 )}`}
@@ -395,7 +399,7 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
                   src={getTilePreviewUrl(item)}
                   alt={item.caption || ''}
                   loading="lazy"
-                  className="w-full h-full object-cover group-hover:opacity-92 transition-opacity duration-150"
+                  className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
                   onError={(e) => {
                     const img = e.currentTarget;
                     if (item.cdn_url && !img.dataset.fallbackApplied) {
@@ -407,49 +411,39 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
 
                 {item.is_vanished && (
                   <span
-                    className="absolute top-2 left-2 p-1.5 rounded-lg bg-rose-600/90 text-white"
+                    className="absolute top-1.5 left-1.5 p-1 rounded-md bg-rose-600/90 text-white"
                     title={t.vanished_badge}
                   >
                     <EyeOff size={12} strokeWidth={1.75} />
                   </span>
                 )}
 
-                {dl && (dl.status === 'downloading' || dl.status === 'queued') && (
+                {dl && (dl.status === 'downloading' || dl.status === 'queued') ? (
                   <span
-                    className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/70 text-white"
+                    className="absolute top-1.5 right-1.5 p-1.5 rounded-full bg-black/70 text-white"
                     title={t.downloads_active}
                   >
                     <RefreshCw size={11} strokeWidth={2} className="animate-spin" />
                   </span>
-                )}
-
-                {dl && dl.status === 'completed' && (
+                ) : dl && dl.status === 'failed' ? (
                   <span
-                    className="absolute top-2 right-2 p-1 rounded-lg bg-emerald-600/85 text-white"
-                    title={t.downloads_completed}
-                  >
-                    <CheckCircle2 size={11} strokeWidth={2} />
-                  </span>
-                )}
-
-                {dl && dl.status === 'failed' && (
-                  <span
-                    className="absolute top-2 right-2 p-1 rounded-lg bg-rose-600/90 text-white"
+                    className="absolute top-1.5 right-1.5 p-1 rounded-full bg-rose-600/90 text-white"
                     title={dl.error || t.downloads_failed}
                   >
                     <AlertCircle size={11} strokeWidth={2} />
                   </span>
-                )}
-
-                {item.file_size_bytes > 0 && (
-                  <span className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded-md bg-black/65 text-white text-[10px] font-mono tabular-nums">
-                    {formatBytes(item.file_size_bytes)}
+                ) : isVideo ? (
+                  <span className="absolute top-1.5 right-1.5 p-1 rounded-full bg-black/55 text-white">
+                    <IGReelsIcon size={13} strokeWidth={1.85} />
                   </span>
-                )}
+                ) : null}
 
-                {(item.media_type === 'reel' || /\.mp4$/i.test(item.relative_file_path)) && (
-                  <span className="absolute bottom-2 right-2 p-1.5 rounded-lg bg-black/65 text-white">
-                    <Film size={13} strokeWidth={1.75} />
+                {dl && dl.status === 'completed' && (
+                  <span
+                    className="absolute bottom-1.5 right-1.5 text-emerald-400 drop-shadow"
+                    title={t.downloads_completed}
+                  >
+                    <IGSaveBookmarkIcon size={13} filled />
                   </span>
                 )}
               </button>
@@ -459,7 +453,7 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
           {Array.from({ length: pendingSkeletons }).map((_, i) => (
             <div
               key={`pending-sk-${i}`}
-              className="aspect-square rounded-2xl border border-[var(--border-subtle)] skeleton-box"
+              className="aspect-[4/5] rounded-lg border border-[var(--border-subtle)] skeleton-box"
             />
           ))}
         </div>

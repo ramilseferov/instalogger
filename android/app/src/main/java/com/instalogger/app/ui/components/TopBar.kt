@@ -50,8 +50,8 @@ fun InstaLoggerTopBar(
                 val shape = ShapeTokens.SmallShape
                 Box(
                     modifier = Modifier
-                        .padding(start = 12.dp, end = 4.dp)
-                        .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+                        .padding(start = 8.dp, end = 4.dp)
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                         .bouncyClickable(pressScale = 0.92f, onClick = onNavigationClick),
                     contentAlignment = Alignment.Center
                 ) {
@@ -65,7 +65,7 @@ fun InstaLoggerTopBar(
                     ) {
                         Icon(
                             imageVector = navigationIcon,
-                            contentDescription = null,
+                            contentDescription = title,
                             tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(20.dp)
                         )

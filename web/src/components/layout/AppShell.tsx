@@ -2,22 +2,24 @@ import React, { useState, useEffect } from 'react';
 import { Target } from '../../types';
 import { useI18n, SUPPORTED_LANGUAGES } from '../../i18n';
 import {
-  LayoutGrid,
-  Bell,
   Download,
   HardDrive,
   Terminal,
-  Settings,
   Sun,
   Moon,
   Monitor,
-  Menu,
   X,
   Lock,
-  User,
-  UserPlus,
   Shield,
 } from 'lucide-react';
+import {
+  IGHomeIcon,
+  IGHeartIcon,
+  IGMenuIcon,
+  IGCreateBoxIcon,
+  IGProfileIcon,
+  IGPrivateLockIcon,
+} from '../icons/InstagramIcons';
 
 export type NavSection =
   | 'dashboard'
@@ -77,21 +79,21 @@ export const AppShell: React.FC<AppShellProps> = ({
   const navItems: Array<{
     id: NavSection;
     label: string;
-    icon: React.ComponentType<{ size?: number; strokeWidth?: number; className?: string }>;
+    icon: React.ComponentType<{ size?: number; strokeWidth?: number; className?: string; filled?: boolean }>;
     badge?: string | number | null;
     badgeTone?: 'accent' | 'danger' | 'emerald' | 'neutral';
   }> = [
     {
       id: 'dashboard',
       label: language === 'az' ? 'Profillər' : language === 'ru' ? 'Профили' : language === 'tr' ? 'Profiller' : 'Profiles',
-      icon: LayoutGrid,
+      icon: IGHomeIcon,
       badge: targets.length > 0 ? targets.length : null,
       badgeTone: 'neutral',
     },
     {
       id: 'notifications',
       label: t.notifications_center,
-      icon: Bell,
+      icon: IGHeartIcon,
       badge: unreadNotificationsCount > 0 ? (unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount) : null,
       badgeTone: 'danger',
     },
@@ -131,7 +133,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     {
       id: 'settings',
       label: t.settings,
-      icon: Settings,
+      icon: IGMenuIcon,
       badge: updateBadgeVersion ? `v${updateBadgeVersion}` : null,
       badgeTone: 'emerald',
     },
@@ -217,9 +219,10 @@ export const AppShell: React.FC<AppShellProps> = ({
               >
                 <span className="w-5 flex items-center justify-center shrink-0">
                   <Icon
-                    size={16}
-                    strokeWidth={1.6}
-                    className={isActive ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'}
+                    size={17}
+                    filled={isActive}
+                    strokeWidth={1.8}
+                    className={isActive ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'}
                   />
                 </span>
                 <span className="flex-1 text-left truncate">{item.label}</span>
@@ -259,7 +262,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               aria-label={t.add_target}
               className="w-6 h-6 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors duration-150"
             >
-              <UserPlus size={13} strokeWidth={1.6} />
+              <IGCreateBoxIcon size={15} strokeWidth={1.85} />
             </button>
           </div>
 
@@ -305,13 +308,13 @@ export const AppShell: React.FC<AppShellProps> = ({
                             className="w-full h-full object-cover"
                           />
                         ) : (
-                          <User size={11} strokeWidth={1.6} className="text-[var(--text-muted)]" />
+                          <IGProfileIcon size={12} strokeWidth={1.7} className="text-[var(--text-muted)]" />
                         )}
                       </div>
                     </div>
                     <span className="flex-1 text-left truncate">@{tgt.username}</span>
                     {tgt.is_private && (
-                      <Lock size={12} strokeWidth={1.6} className="text-[var(--text-muted)] shrink-0" />
+                      <IGPrivateLockIcon size={12} strokeWidth={1.75} className="text-[var(--text-muted)] shrink-0" />
                     )}
                     {tgt.status === 'paused' && (
                       <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
@@ -410,7 +413,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               aria-label="Open menu"
               className="w-9 h-9 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] shrink-0"
             >
-              <Menu size={16} strokeWidth={1.6} />
+              <IGMenuIcon size={17} strokeWidth={1.85} />
             </button>
             <div className="flex items-center gap-2 min-w-0">
               <span
@@ -442,9 +445,13 @@ export const AppShell: React.FC<AppShellProps> = ({
               aria-label={t.notifications_center}
               className="relative w-9 h-9 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
-              <Bell size={16} strokeWidth={1.6} />
+              <IGHeartIcon
+                size={17}
+                filled={!selectedTarget && activeView === 'notifications'}
+                strokeWidth={1.85}
+              />
               {unreadNotificationsCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-mono font-medium tabular-nums inline-flex items-center justify-center">
+                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#ff3040] text-white text-[10px] font-mono font-medium tabular-nums inline-flex items-center justify-center">
                   {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
                 </span>
               )}
@@ -455,7 +462,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               aria-label={t.add_target}
               className="w-9 h-9 rounded-lg bg-[var(--accent)] text-white flex items-center justify-center"
             >
-              <UserPlus size={16} strokeWidth={1.6} />
+              <IGCreateBoxIcon size={17} strokeWidth={1.85} />
             </button>
           </div>
         </header>

@@ -30,12 +30,9 @@ import { AccountCardModal } from './AccountCardModal';
 import { useWebSocket } from '../../hooks/useWebSocket';
 import { useI18n } from '../../i18n';
 import {
-  ArrowLeft,
   RefreshCw,
   Zap,
   Trash2,
-  Layers,
-  History,
   User,
   SlidersHorizontal,
   AlertCircle,
@@ -46,10 +43,15 @@ import {
   Pause,
   Play,
   Clock,
-  Repeat2,
-  MessageSquare,
-  QrCode,
 } from 'lucide-react';
+import {
+  IGBackChevronIcon,
+  IGNametagQrIcon,
+  IGPostsGridIcon,
+  IGCommentBubbleIcon,
+  IGRepostsIcon,
+  IGArchiveHistoryIcon,
+} from '../icons/InstagramIcons';
 
 type ProfileDetailTab = 'gallery' | 'comments' | 'reposts' | 'timeline';
 
@@ -436,7 +438,7 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
               className="w-9 h-9 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] flex items-center justify-center active:scale-95 transition-[color,border-color,transform] duration-150 shrink-0"
               aria-label={t.back}
             >
-              <ArrowLeft size={16} strokeWidth={1.75} />
+              <IGBackChevronIcon size={18} strokeWidth={2} />
             </button>
             <div className="min-w-0">
               <h1 className="text-base font-semibold text-[var(--text-primary)] truncate">
@@ -477,11 +479,11 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
             <button
               type="button"
               onClick={() => setIsAccountCardOpen(true)}
-              className="w-9 h-9 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[#0C7FF2] dark:hover:text-[#58A6FF] hover:border-[var(--border-strong)] flex items-center justify-center active:scale-95 transition-[color,border-color,transform] duration-150"
+              className="w-9 h-9 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[#0095F6] hover:border-[var(--border-strong)] flex items-center justify-center active:scale-95 transition-[color,border-color,transform] duration-150"
               title={language === 'az' ? 'Hesab Kartı' : language === 'tr' ? 'Hesap Kartı' : language === 'ru' ? 'Карточка аккаунта' : 'Account Card'}
               aria-label="Account Card"
             >
-              <QrCode size={15} strokeWidth={1.75} />
+              <IGNametagQrIcon size={16} strokeWidth={1.85} />
             </button>
 
             <button
@@ -628,7 +630,7 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
                   onClick={() => setIsAccountCardOpen(true)}
                   className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)] transition-colors duration-150"
                 >
-                  <QrCode size={11} strokeWidth={1.8} />
+                  <IGNametagQrIcon size={12} strokeWidth={1.85} />
                   <span>{language === 'az' ? 'Hesab Kartı' : language === 'tr' ? 'Hesap Kartı' : language === 'ru' ? 'Карточка' : 'Account Card'}</span>
                 </button>
                 {pool && pool.override_mode !== 'GLOBAL' && (
@@ -920,7 +922,7 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
               value: 'gallery',
               label: t.archive_gallery,
               count: media.length,
-              icon: <Layers size={14} strokeWidth={1.75} />,
+              icon: <IGPostsGridIcon size={15} strokeWidth={1.75} />,
             },
             {
               value: 'comments',
@@ -933,19 +935,19 @@ export const ProfileDetail: React.FC<ProfileDetailProps> = ({
                   ? 'Комментарии'
                   : 'Comments',
               count: comments.length,
-              icon: <MessageSquare size={14} strokeWidth={1.75} />,
+              icon: <IGCommentBubbleIcon size={15} strokeWidth={1.85} />,
             },
             {
               value: 'reposts',
               label: t.reposts_tab_title,
               count: reposts.length,
-              icon: <Repeat2 size={14} strokeWidth={1.75} />,
+              icon: <IGRepostsIcon size={15} strokeWidth={1.9} />,
             },
             {
               value: 'timeline',
               label: t.audit_timeline,
               count: logs.length,
-              icon: <History size={14} strokeWidth={1.75} />,
+              icon: <IGArchiveHistoryIcon size={15} strokeWidth={1.85} />,
             },
           ]}
         />

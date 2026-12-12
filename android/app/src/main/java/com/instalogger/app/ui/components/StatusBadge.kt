@@ -2,13 +2,10 @@ package com.instalogger.app.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -17,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -24,6 +22,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.instalogger.app.R
+import com.instalogger.app.ui.icons.InstagramIcons
 import com.instalogger.app.ui.theme.*
 
 @Composable
@@ -62,7 +61,7 @@ fun StatusBadge(
             text = text,
             color = contentColor,
             fontSize = 11.5.sp,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.SemiBold,
             letterSpacing = 0.2.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -72,11 +71,11 @@ fun StatusBadge(
 
 @Composable
 fun PrivacyBadge(isPrivate: Boolean, modifier: Modifier = Modifier) {
-    val isDark = isSystemInDarkTheme()
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     if (isPrivate) {
         StatusBadge(
             text = stringResource(R.string.badge_private),
-            icon = Icons.Default.Lock,
+            icon = InstagramIcons.PrivateLock,
             containerColor = if (isDark) StatusAmberSubtleDark else StatusAmberLight,
             contentColor = if (isDark) StatusAmber else StatusAmberDark,
             borderColor = if (isDark) StatusAmber.copy(alpha = 0.3f) else StatusAmber.copy(alpha = 0.2f),
@@ -96,13 +95,13 @@ fun PrivacyBadge(isPrivate: Boolean, modifier: Modifier = Modifier) {
 
 @Composable
 fun ActiveStoryBadge(modifier: Modifier = Modifier) {
-    val storyPink = Color(0xFFDD2A7B)
+    val storyAccent = InstagramStoryGradientColors[2]
     StatusBadge(
         text = stringResource(R.string.badge_active_story),
-        icon = Icons.Rounded.AutoStories,
-        containerColor = storyPink.copy(alpha = 0.16f),
-        contentColor = storyPink,
-        borderColor = storyPink.copy(alpha = 0.45f),
+        icon = InstagramIcons.StoriesRing,
+        containerColor = storyAccent.copy(alpha = 0.14f),
+        contentColor = storyAccent,
+        borderColor = storyAccent.copy(alpha = 0.38f),
         modifier = modifier
     )
 }
@@ -110,7 +109,7 @@ fun ActiveStoryBadge(modifier: Modifier = Modifier) {
 @Composable
 fun TurboBadge(isTurbo: Boolean, modifier: Modifier = Modifier) {
     if (isTurbo) {
-        val isDark = isSystemInDarkTheme()
+        val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
         StatusBadge(
             text = stringResource(R.string.badge_turbo),
             icon = Icons.Default.Bolt,

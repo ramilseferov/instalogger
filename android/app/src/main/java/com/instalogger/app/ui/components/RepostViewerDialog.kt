@@ -41,10 +41,8 @@ import com.instalogger.app.data.local.PostEntity
 import com.instalogger.app.data.local.RepostEntity
 import com.instalogger.app.data.local.TargetSessionPolicy
 import com.instalogger.app.ui.animation.bouncyClickable
-import com.instalogger.app.ui.theme.AccentBlue
-import com.instalogger.app.ui.theme.ShapeTokens
-import com.instalogger.app.ui.theme.StatusGreen
-import com.instalogger.app.ui.theme.StatusRed
+import com.instalogger.app.ui.icons.InstagramIcons
+import com.instalogger.app.ui.theme.*
 import com.instalogger.app.util.LanguageManager
 import com.instalogger.app.util.RepostMediaResolution
 import com.instalogger.app.util.VaultPlaybackBridge
@@ -156,7 +154,7 @@ private fun RepostViewerDialogContent(
         modifier = Modifier
             .fillMaxSize()
             .testTag("repost_viewer_dialog"),
-        color = Color(0xFF0A0C10)
+        color = BackgroundDark
     ) {
         Column(
             modifier = Modifier
@@ -180,10 +178,10 @@ private fun RepostViewerDialogContent(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Repeat,
+                        imageVector = InstagramIcons.Reposts,
                         contentDescription = null,
                         tint = Color.White,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
 
@@ -204,22 +202,23 @@ private fun RepostViewerDialogContent(
                     Text(
                         text = dateFormatter.format(Date(liveRepost.repostedAt)),
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.65f)
+                        color = TextSecondaryDark
                     )
                 }
 
                 if (liveRepost.originalAuthorUsername.isNotBlank() && onOpenAuthorProfile != null && !liveRepost.isOwnPost) {
                     FilledTonalIconButton(
                         onClick = { onOpenAuthorProfile(liveRepost.originalAuthorUsername) },
+                        modifier = Modifier.size(48.dp),
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = Color.White.copy(alpha = 0.12f),
                             contentColor = Color.White
                         )
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Person,
+                            imageVector = InstagramIcons.ProfileOutlined,
                             contentDescription = stringResource(R.string.target_detail_title),
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -247,15 +246,15 @@ private fun RepostViewerDialogContent(
                     is RepostMediaResolution.FromCrossAccountArchive ->
                         stringResource(R.string.reposts_source_cross_archive, r.ownerUsername) to StatusGreen
                     is RepostMediaResolution.FromRepostCache ->
-                        stringResource(R.string.reposts_source_cached) to Color(0xFFA855F7)
+                        stringResource(R.string.reposts_source_cached) to AccentViolet
                     is RepostMediaResolution.StreamedOnDemand ->
                         if (r.cachedNow) stringResource(R.string.reposts_source_cached_now) to AccentBlue
                         else stringResource(R.string.reposts_source_online) to AccentBlue
                     is RepostMediaResolution.UnavailableRemoved ->
-                        stringResource(R.string.reposts_badge_vanished) to Color(0xFFEF4444)
+                        stringResource(R.string.reposts_badge_vanished) to StatusRed
                     is RepostMediaResolution.Error ->
-                        stringResource(R.string.reposts_source_error) to Color(0xFFEF4444)
-                    null -> stringResource(R.string.reposts_opening_status) to Color.White.copy(alpha = 0.6f)
+                        stringResource(R.string.reposts_source_error) to StatusRed
+                    null -> stringResource(R.string.reposts_opening_status) to TextSecondaryDark
                 }
 
                 Surface(
@@ -275,14 +274,14 @@ private fun RepostViewerDialogContent(
                 if (liveRepost.isVanished) {
                     Surface(
                         shape = CircleShape,
-                        color = Color(0xFFEF4444).copy(alpha = 0.24f),
-                        border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.65f))
+                        color = StatusRed.copy(alpha = 0.22f),
+                        border = BorderStroke(1.dp, StatusRed.copy(alpha = 0.55f))
                     ) {
                         Text(
                             text = stringResource(R.string.reposts_badge_vanished),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFFCA5A5),
+                            color = InstagramVanishedSoft,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
@@ -378,15 +377,14 @@ private fun RepostViewerDialogContent(
                 }
             }
 
-            // Bottom Engagement (Likes + Comments), Actions & Caption Drawer
+            // Bottom Engagement (Instagram Heart + Comment Bubble + Open IG) & Caption Drawer
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF11141B))
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .background(InstagramViewerChromeDark)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Likes & Comments Engagement Row (matching InstagramPostViewerDialog)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -394,17 +392,18 @@ private fun RepostViewerDialogContent(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Favorite,
-                                contentDescription = null,
-                                tint = StatusRed,
-                                modifier = Modifier.size(20.dp)
+                                imageVector = InstagramIcons.HeartFilled,
+                                contentDescription = stringResource(R.string.likes_count_format, liveRepost.likeCount),
+                                tint = InstagramLikeRed,
+                                modifier = Modifier.size(22.dp)
                             )
                             Text(
                                 text = stringResource(R.string.likes_count_format, liveRepost.likeCount),
@@ -414,46 +413,41 @@ private fun RepostViewerDialogContent(
                             )
                         }
 
-                        Surface(
-                            shape = ShapeTokens.PillShape,
-                            color = AccentBlue.copy(alpha = 0.20f),
-                            border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.45f)),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                             modifier = Modifier
-                                .clip(ShapeTokens.PillShape)
-                                .bouncyClickable(pressScale = 0.95f) { showCommentsSheet = true }
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(ShapeTokens.SmallShape)
+                                .bouncyClickable(pressScale = 0.94f) { showCommentsSheet = true }
                                 .testTag("repost_viewer_comments_button")
+                                .padding(horizontal = 8.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            ) {
+                            Icon(
+                                imageVector = InstagramIcons.CommentBubble,
+                                contentDescription = stringResource(R.string.comments_sheet_title),
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            val displayCommentCount = maxOf(liveRepost.commentCount, archivedCommentsCount)
+                            Text(
+                                text = stringResource(R.string.comments_count_format, displayCommentCount),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (archivedCommentsCount > 0) {
                                 Icon(
-                                    imageVector = Icons.Default.ChatBubbleOutline,
-                                    contentDescription = stringResource(R.string.comments_sheet_title),
-                                    tint = Color(0xFF93C5FD),
-                                    modifier = Modifier.size(16.dp)
+                                    imageVector = InstagramIcons.Verified,
+                                    contentDescription = null,
+                                    tint = StatusGreen,
+                                    modifier = Modifier.size(14.dp)
                                 )
-                                val displayCommentCount = maxOf(liveRepost.commentCount, archivedCommentsCount)
-                                Text(
-                                    text = stringResource(R.string.comments_count_format, displayCommentCount),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFFBFDBFE),
-                                    fontWeight = FontWeight.Bold
-                                )
-                                if (archivedCommentsCount > 0) {
-                                    Icon(
-                                        imageVector = Icons.Default.VerifiedUser,
-                                        contentDescription = null,
-                                        tint = StatusGreen,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                }
                             }
                         }
                     }
 
-                    // Open on Instagram action
+                    // Open on Instagram action (48dp touch target)
                     IconButton(
                         onClick = {
                             val uri = Uri.parse("https://instagram.com/p/${liveRepost.originalShortcode}")
@@ -464,13 +458,13 @@ private fun RepostViewerDialogContent(
                                 Toast.makeText(context, context.getString(R.string.error_open_instagram), Toast.LENGTH_SHORT).show()
                             }
                         },
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            imageVector = InstagramIcons.SharePlane,
                             contentDescription = stringResource(R.string.view_on_instagram),
-                            tint = Color(0xFF93C5FD),
-                            modifier = Modifier.size(20.dp)
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }

@@ -85,6 +85,7 @@ import com.instalogger.app.engine.pool.FollowerPoolEngine
 import com.instalogger.app.engine.pool.FollowerPoolMode
 import com.instalogger.app.ui.animation.bouncyClickable
 import com.instalogger.app.ui.components.*
+import com.instalogger.app.ui.icons.InstagramIcons
 import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.ShapeTokens
 import com.instalogger.app.ui.theme.StatusRed
@@ -397,81 +398,53 @@ fun ProfileDetailScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             InstaLoggerTopBar(
-                title = "@$username",
+                title = username,
                 subtitle = stringResource(R.string.target_detail_title),
-                navigationIcon = Icons.AutoMirrored.Filled.ArrowBack,
+                navigationIcon = InstagramIcons.BackChevron,
                 onNavigationClick = onBack,
                 actions = {
-                    val actionBtnShape = RoundedCornerShape(12.dp)
-                    Box(
-                        modifier = Modifier
-                            .padding(end = 8.dp)
-                            .size(38.dp)
-                            .testTag("btn_account_card_topbar")
-                            .clip(actionBtnShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, actionBtnShape)
-                            .bouncyClickable(pressScale = 0.90f, onClick = {
-                                if (target != null) showAccountCard = true
-                            }),
-                        contentAlignment = Alignment.Center
+                    HeaderActionButton(
+                        onClick = { if (target != null) showAccountCard = true },
+                        modifier = Modifier.testTag("btn_account_card_topbar")
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.QrCode2,
+                            imageVector = InstagramIcons.NametagQr,
                             contentDescription = stringResource(R.string.account_card_action),
-                            tint = AccentBlue,
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(20.dp)
                         )
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .padding(end = 8.dp)
-                            .size(38.dp)
-                            .clip(actionBtnShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, actionBtnShape),
-                        contentAlignment = Alignment.Center
+                    HeaderActionButton(
+                        enabled = !(isRefreshing && !refreshViaPull),
+                        onClick = { refreshTargetData(fromPull = false) }
                     ) {
-                        RotatingRefreshButton(
+                        RotatingRefreshIcon(
                             isRefreshing = isRefreshing && !refreshViaPull,
-                            onClick = { refreshTargetData(fromPull = false) }
+                            iconSize = 19.dp
                         )
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .padding(end = 8.dp)
-                            .size(38.dp)
-                            .clip(actionBtnShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, actionBtnShape)
-                            .bouncyClickable(pressScale = 0.90f, onClick = { showPoolSheet = true }),
-                        contentAlignment = Alignment.Center
+                    HeaderActionButton(
+                        onClick = { showPoolSheet = true }
                     ) {
                         Icon(
                             imageVector = Icons.Default.Tune,
                             contentDescription = stringResource(R.string.pool_global_title),
-                            tint = AccentBlue,
-                            modifier = Modifier.size(20.dp)
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .padding(end = 12.dp)
-                            .size(38.dp)
-                            .clip(actionBtnShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, actionBtnShape)
-                            .bouncyClickable(pressScale = 0.90f, onClick = { showDeleteDialog = true }),
-                        contentAlignment = Alignment.Center
+                    HeaderActionButton(
+                        onClick = { showDeleteDialog = true },
+                        modifier = Modifier.padding(end = 6.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Delete,
                             contentDescription = stringResource(R.string.action_delete),
                             tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
@@ -617,36 +590,36 @@ fun ProfileDetailScreen(
                 val totalPostsCount = target?.let { maxOf(it.mediaCount, activePosts.size.toLong()).toInt() } ?: activePosts.size
                 val totalStoryArchiveCount = archivedStories.size + allHighlightMedia.size
                 item(key = "tab_selector") {
-                    SlidingPillTabRow(
+                    InstagramProfileTabBar(
                         tabs = listOf(
                             TabItem(
                                 title = stringResource(R.string.tab_audit_short, logs.size),
-                                icon = Icons.Default.History
+                                icon = InstagramIcons.ArchiveHistory
                             ),
                             TabItem(
                                 title = stringResource(R.string.tab_posts_short, totalPostsCount),
-                                icon = Icons.Default.GridOn
+                                icon = InstagramIcons.PostsGrid
                             ),
                             TabItem(
                                 title = stringResource(R.string.tab_comments_short, allComments.size),
-                                icon = Icons.Default.Forum
+                                icon = InstagramIcons.CommentBubble
                             ),
                             TabItem(
                                 title = stringResource(R.string.tab_reposts_short, reposts.size),
-                                icon = Icons.Default.Repeat
+                                icon = InstagramIcons.Reposts
                             ),
                             TabItem(
                                 title = stringResource(R.string.tab_stories_short, totalStoryArchiveCount),
-                                icon = Icons.Rounded.AutoStories
+                                icon = InstagramIcons.StoriesRing
                             ),
                             TabItem(
                                 title = stringResource(R.string.tab_avatars_short, avatars.size),
-                                icon = Icons.Default.Image
+                                icon = InstagramIcons.Tagged
                             )
                         ),
                         selectedIndex = selectedTab,
                         onTabSelected = { selectedTab = it },
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        modifier = Modifier.padding(top = 6.dp, bottom = 6.dp)
                     )
                 }
 
@@ -923,7 +896,7 @@ fun ProfileDetailScreen(
                                     UnifiedEmptyState(
                                         title = stringResource(R.string.empty_target_posts),
                                         description = "",
-                                        icon = Icons.Default.GridOn,
+                                        icon = InstagramIcons.PostsGrid,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(vertical = 40.dp)
@@ -1131,8 +1104,8 @@ fun ProfileDetailScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 2.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        .padding(horizontal = 1.5.dp, vertical = 0.75.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(1.5.dp)
                                 ) {
                                     for (post in chunk) {
                                         Box(modifier = Modifier.weight(1f)) {
@@ -3045,7 +3018,7 @@ private fun AuditLogCard(
                                 IconButton(
                                     onClick = onDeleteClick,
                                     modifier = Modifier
-                                        .size(32.dp)
+                                        .size(48.dp)
                                         .testTag("delete_history_log_${log.id}")
                                 ) {
                                     Icon(

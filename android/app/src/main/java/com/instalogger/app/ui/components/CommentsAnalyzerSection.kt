@@ -200,7 +200,7 @@ fun LazyListScope.commentsAnalyzerTabItems(
                         !state.authorFilter.isNullOrBlank() ||
                         !state.postIdFilter.isNullOrBlank()
                     CommentsEmptyCard(
-                        icon = if (hasFilter) Icons.Default.SearchOff else Icons.Default.Forum,
+                        icon = if (hasFilter) Icons.Default.SearchOff else com.instalogger.app.ui.icons.InstagramIcons.CommentBubble,
                         title = stringResource(
                             if (hasFilter) R.string.comments_empty_search_title else R.string.comments_empty_title
                         ),
@@ -465,7 +465,7 @@ private fun CommentsAnalyzerHeaderCard(
                         IconButton(
                             onClick = onClearProfileComments,
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(48.dp)
                                 .testTag("comments_clear_profile_btn")
                         ) {
                             Icon(
@@ -621,7 +621,7 @@ private fun CommentsAnalyzerHeaderCard(
                                 if (!archiveJob.isRunning) {
                                     IconButton(
                                         onClick = onDismissArchiveBanner,
-                                        modifier = Modifier.size(26.dp)
+                                        modifier = Modifier.size(48.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Close,
@@ -1742,10 +1742,10 @@ private fun PostBreakdownCard(
                 }
             }
 
-            IconButton(onClick = onOpenPostSheet, modifier = Modifier.size(34.dp)) {
+            IconButton(onClick = onOpenPostSheet, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                    contentDescription = null,
+                    contentDescription = stringResource(R.string.comments_sheet_title),
                     tint = AccentBlue,
                     modifier = Modifier.size(18.dp)
                 )
@@ -1965,7 +1965,7 @@ private fun CommentTrackerRowCard(
                         label = { Text(stringResource(R.string.comments_tracker_notify_deleted), fontSize = 11.sp) }
                     )
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector = Icons.Default.DeleteOutline,
                         contentDescription = stringResource(R.string.action_delete),

@@ -119,7 +119,7 @@ fun SlidingPillTabRow(
                         .width(totalTrackWidth)
                         .fillMaxHeight()
                 ) {
-                    // Draw-phase GPU sliding indicator: ZERO layout/recomposition passes per frame
+                    // Draw-phase GPU sliding indicator: minimal crisp elevated thumb
                     Box(
                         modifier = Modifier
                             .width(slotWidth)
@@ -128,10 +128,10 @@ fun SlidingPillTabRow(
                                 translationX = indicatorAnim.value * slotWidthPx
                             }
                             .clip(pillShape)
-                            .background(AccentBlue.copy(alpha = 0.14f))
+                            .background(MaterialTheme.colorScheme.surface)
                             .border(
-                                1.5.dp,
-                                AccentBlue,
+                                ShapeTokens.BorderSubtle,
+                                MaterialTheme.colorScheme.outlineVariant,
                                 pillShape
                             )
                     )
@@ -141,14 +141,14 @@ fun SlidingPillTabRow(
                         tabs.forEachIndexed { index, tab ->
                             val isSelected = safeIndex == index
                             val contentColorState = animateColorAsState(
-                                targetValue = if (isSelected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
-                                animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                targetValue = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                animationSpec = tween(180, easing = FastOutSlowInEasing),
                                 label = "tab_content_color_$index"
                             )
                             val interactionSource = remember { MutableInteractionSource() }
                             val labelStyle = remember(baseLabelStyle, isSelected) {
                                 baseLabelStyle.copy(
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                                 )
                             }
 
@@ -177,7 +177,7 @@ fun SlidingPillTabRow(
                                         val painter = rememberVectorPainter(tab.icon)
                                         Box(
                                             modifier = Modifier
-                                                .size(16.dp)
+                                                .size(17.dp)
                                                 .drawBehind {
                                                     with(painter) {
                                                         draw(
@@ -192,6 +192,150 @@ fun SlidingPillTabRow(
                                     val titleText = if (tab.count != null) "${tab.title} (${tab.count})" else tab.title
                                     BasicText(
                                         text = titleText,
+                                        style = labelStyle,
+                                        color = { contentColorState.value },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Authentic Instagram profile tab bar: crisp bottom hairline with sliding 2dp active underline
+ * and balanced >= 48dp accessible hit targets.
+ */
+@Composable
+fun InstagramProfileTabBar(
+    tabs: List<TabItem>,
+    selectedIndex: Int,
+    onTabSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (tabs.isEmpty()) return
+    val haptic = LocalHapticFeedback.current
+    val safeIndex = selectedIndex.coerceIn(0, tabs.lastIndex)
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+        ) {
+            val count = tabs.size
+            val minScrollSlotWidth = 84.dp
+            val needsScroll = count >= 5 && (maxWidth / count) < 76.dp
+            val slotWidth = if (needsScroll) minScrollSlotWidth else (maxWidth / count)
+            val totalTrackWidth = if (needsScroll) slotWidth * count else maxWidth
+            val density = LocalDensity.current
+            val slotWidthPx = with(density) { slotWidth.toPx() }.coerceAtLeast(1f)
+            val viewportWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+            val indicatorAnim = remember { Animatable(safeIndex.toFloat()) }
+            val scrollState = rememberScrollState()
+
+            LaunchedEffect(safeIndex, needsScroll, slotWidthPx, viewportWidthPx) {
+                if (needsScroll) {
+                    val targetCenter = (safeIndex + 0.5f) * slotWidthPx
+                    val targetScroll = (targetCenter - viewportWidthPx / 2f).toInt().coerceAtLeast(0)
+                    scrollState.animateScrollTo(targetScroll)
+                }
+                indicatorAnim.animateTo(
+                    targetValue = safeIndex.toFloat(),
+                    animationSpec = SlidingPillSpring
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (needsScroll) Modifier.horizontalScroll(scrollState) else Modifier)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(totalTrackWidth)
+                        .fillMaxHeight()
+                ) {
+                    // Bottom hairline track
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .height(0.5.dp)
+                            .background(MaterialTheme.colorScheme.outlineVariant)
+                    )
+
+                    // Crisp 2dp Instagram active underline indicator
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .width(slotWidth)
+                            .height(2.dp)
+                            .graphicsLayer {
+                                translationX = indicatorAnim.value * slotWidthPx
+                            }
+                            .background(MaterialTheme.colorScheme.onSurface)
+                    )
+
+                    val baseLabelStyle = MaterialTheme.typography.labelSmall
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        tabs.forEachIndexed { index, tab ->
+                            val isSelected = safeIndex == index
+                            val contentColorState = animateColorAsState(
+                                targetValue = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                                label = "ig_tab_color_$index"
+                            )
+                            val interactionSource = remember { MutableInteractionSource() }
+                            val labelStyle = remember(baseLabelStyle, isSelected) {
+                                baseLabelStyle.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .width(slotWidth)
+                                    .fillMaxHeight()
+                                    .clickable(
+                                        interactionSource = interactionSource,
+                                        indication = null
+                                    ) {
+                                        if (!isSelected) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onTabSelected(index)
+                                        }
+                                    }
+                                    .padding(horizontal = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    if (tab.icon != null) {
+                                        val painter = rememberVectorPainter(tab.icon)
+                                        Box(
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .drawBehind {
+                                                    with(painter) {
+                                                        draw(
+                                                            size = size,
+                                                            colorFilter = ColorFilter.tint(contentColorState.value)
+                                                        )
+                                                    }
+                                                }
+                                        )
+                                    }
+                                    BasicText(
+                                        text = tab.title,
                                         style = labelStyle,
                                         color = { contentColorState.value },
                                         maxLines = 1,

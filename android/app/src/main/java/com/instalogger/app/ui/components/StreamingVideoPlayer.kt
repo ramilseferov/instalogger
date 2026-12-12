@@ -534,16 +534,20 @@ fun StreamingVideoPlayer(
                                     controlsVisible = true
                                 },
                                 modifier = Modifier
-                                    .size(32.dp)
+                                    .size(48.dp)
                                     .testTag("video_mute_button")
                             ) {
                                 Icon(
-                                    imageVector = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                    imageVector = if (isMuted) {
+                                        com.instalogger.app.ui.icons.InstagramIcons.AudioOff
+                                    } else {
+                                        com.instalogger.app.ui.icons.InstagramIcons.AudioOn
+                                    },
                                     contentDescription = stringResource(
                                         if (isMuted) R.string.video_player_unmute else R.string.video_player_mute
                                     ),
                                     tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }

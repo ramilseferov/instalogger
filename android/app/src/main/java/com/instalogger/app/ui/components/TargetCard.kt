@@ -45,6 +45,7 @@ import com.instalogger.app.data.local.TargetEntity
 import com.instalogger.app.ui.animation.bouncyClickable
 import com.instalogger.app.ui.theme.AccentBlue
 import com.instalogger.app.ui.theme.AccentBlueDark
+import com.instalogger.app.ui.theme.InstagramStoryGradientBrush
 import com.instalogger.app.ui.theme.ShapeTokens
 import com.instalogger.app.ui.theme.StatusRed
 import com.instalogger.app.util.FormatUtils
@@ -53,16 +54,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
-
-private val ActiveStoryRingBrush = Brush.linearGradient(
-    colors = listOf(
-        Color(0xFFF58529),
-        Color(0xFFFEDA77),
-        Color(0xFFDD2A7B),
-        Color(0xFF8134AF),
-        Color(0xFF515BD4)
-    )
-)
 
 private val AvatarFallbackBrush = Brush.linearGradient(
     colors = listOf(
@@ -173,7 +164,7 @@ fun TargetCard(
                             .then(
                                 if (target.hasActiveStory) {
                                     Modifier
-                                        .border(2.5.dp, ActiveStoryRingBrush, CircleShape)
+                                        .border(2.5.dp, InstagramStoryGradientBrush, CircleShape)
                                         .padding(3.dp)
                                 } else {
                                     Modifier.padding(3.dp)
@@ -187,7 +178,7 @@ fun TargetCard(
                                 .clip(CircleShape)
                                 .then(
                                     if (!target.hasActiveStory) {
-                                        Modifier.border(ShapeTokens.BorderActive, AccentBlue.copy(alpha = 0.8f), CircleShape)
+                                        Modifier.border(ShapeTokens.BorderSubtle, MaterialTheme.colorScheme.outlineVariant, CircleShape)
                                     } else {
                                         Modifier
                                     }
@@ -333,7 +324,7 @@ fun TargetCard(
 
                     Box(
                         modifier = Modifier
-                            .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                             .then(
                                 if (!isChecking) Modifier.bouncyClickable(pressScale = 0.90f, onClick = onCheckNow)
                                 else Modifier
@@ -391,7 +382,7 @@ fun TargetCard(
 
                     Box(
                         modifier = Modifier
-                            .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                             .bouncyClickable(pressScale = 0.90f) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onToggleTurbo(!isTurboActive)
@@ -427,7 +418,7 @@ fun TargetCard(
                     if (onOpenSettings != null) {
                         Box(
                             modifier = Modifier
-                                .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                 .bouncyClickable(pressScale = 0.90f, onClick = onOpenSettings),
                             contentAlignment = Alignment.Center
                         ) {
@@ -451,7 +442,7 @@ fun TargetCard(
 
                     Box(
                         modifier = Modifier
-                            .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                             .bouncyClickable(pressScale = 0.90f, onClick = onDelete),
                         contentAlignment = Alignment.Center
                     ) {

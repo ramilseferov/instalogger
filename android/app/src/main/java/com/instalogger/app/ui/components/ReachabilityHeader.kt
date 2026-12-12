@@ -134,7 +134,7 @@ fun HeaderActionButton(
     val shape = ShapeTokens.SmallShape
     Box(
         modifier = modifier
-            .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .alpha(if (enabled) 1f else 0.38f)
             .then(
                 if (enabled) Modifier.bouncyClickable(pressScale = 0.92f, onClick = onClick)

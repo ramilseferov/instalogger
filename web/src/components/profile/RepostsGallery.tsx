@@ -4,16 +4,16 @@ import { useI18n } from '../../i18n';
 import { Button } from '../common/Button';
 import { RepostViewerModal } from './RepostViewerModal';
 import {
-  Repeat2,
   RefreshCw,
-  Lock,
-  Play,
-  Archive,
-  HardDrive,
   SlidersHorizontal,
-  Film,
   Image as ImageIcon,
 } from 'lucide-react';
+import {
+  IGRepostsIcon,
+  IGPrivateLockIcon,
+  IGReelsIcon,
+  IGSaveBookmarkIcon,
+} from '../icons/InstagramIcons';
 
 interface RepostsGalleryProps {
   targetId: string;
@@ -85,7 +85,7 @@ export const RepostsGallery: React.FC<RepostsGalleryProps> = ({
     return (
       <div className="py-12 px-6 text-center bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-subtle)] space-y-3">
         <div className="w-11 h-11 rounded-2xl bg-[var(--bg-subtle)] text-[var(--text-muted)] flex items-center justify-center mx-auto">
-          <Repeat2 size={20} strokeWidth={1.75} />
+          <IGRepostsIcon size={20} strokeWidth={1.9} />
         </div>
         <p className="text-sm font-semibold text-[var(--text-primary)]">{t.reposts_disabled_title}</p>
         <p className="text-xs text-[var(--text-muted)] max-w-sm mx-auto leading-relaxed">
@@ -166,7 +166,7 @@ export const RepostsGallery: React.FC<RepostsGalleryProps> = ({
       {isPrivate && !followedByViewer && (
         <div className="rounded-2xl p-4 bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex items-start gap-3">
           <div className="w-9 h-9 rounded-xl bg-amber-500/12 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
-            <Lock size={16} strokeWidth={1.75} />
+            <IGPrivateLockIcon size={16} strokeWidth={1.9} />
           </div>
           <div className="space-y-0.5">
             <p className="text-xs font-semibold text-[var(--text-primary)]">{t.reposts_private_title}</p>
@@ -179,7 +179,7 @@ export const RepostsGallery: React.FC<RepostsGalleryProps> = ({
       {filtered.length === 0 ? (
         !isPrivate || followedByViewer || reposts.length > 0 ? (
           <div className="py-12 px-6 text-center bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-subtle)] space-y-2">
-            <Repeat2 className="w-8 h-8 text-[var(--text-muted)] mx-auto" strokeWidth={1.5} />
+            <IGRepostsIcon size={32} className="text-[var(--text-muted)] mx-auto" strokeWidth={1.7} />
             <p className="text-sm font-medium text-[var(--text-primary)]">{t.reposts_empty_title}</p>
             <p className="text-xs text-[var(--text-muted)] max-w-sm mx-auto leading-relaxed">
               {t.reposts_empty_desc}
@@ -216,44 +216,42 @@ export const RepostsGallery: React.FC<RepostsGalleryProps> = ({
                   />
                 ) : (
                   <div className="w-full h-full bg-[var(--bg-subtle)] flex items-center justify-center text-[var(--text-muted)]">
-                    {isVideo ? <Film size={28} strokeWidth={1.5} /> : <ImageIcon size={28} strokeWidth={1.5} />}
+                    {isVideo ? <IGReelsIcon size={28} strokeWidth={1.6} /> : <ImageIcon size={28} strokeWidth={1.5} />}
                   </div>
                 )}
 
-                {/* Subtle top & bottom readability gradients */}
-                <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-transparent to-black/80 pointer-events-none" />
+                {/* Subtle bottom readability gradient */}
+                <div className="absolute inset-0 bg-gradient-to-b from-transparent via-transparent to-black/75 pointer-events-none" />
 
                 {/* Top Left Status Pill */}
-                <div className="absolute top-2.5 left-2.5 flex flex-wrap gap-1">
+                <div className="absolute top-2 left-2 flex flex-wrap gap-1 items-center">
                   {item.is_vanished && (
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-600/90 text-white backdrop-blur-xs shadow-xs">
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold bg-rose-600/90 text-white">
                       {t.reposts_badge_removed}
                     </span>
                   )}
                   {isArchive ? (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-600/90 text-white backdrop-blur-xs shadow-xs">
-                      <Archive size={10} strokeWidth={2} />
-                      {t.reposts_badge_in_archive}
+                    <span className="text-emerald-400 drop-shadow" title={t.reposts_badge_in_archive}>
+                      <IGSaveBookmarkIcon size={14} filled />
                     </span>
                   ) : isCached ? (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#0C7FF2]/90 text-white backdrop-blur-xs shadow-xs">
-                      <HardDrive size={10} strokeWidth={2} />
-                      {t.reposts_badge_cached}
+                    <span className="text-[#0095F6] drop-shadow" title={t.reposts_badge_cached}>
+                      <IGSaveBookmarkIcon size={14} filled />
                     </span>
                   ) : null}
                 </div>
 
                 {/* Top Right Video Indicator */}
                 {isVideo && (
-                  <div className="absolute top-2.5 right-2.5 w-6 h-6 rounded-full bg-black/55 backdrop-blur-xs text-white flex items-center justify-center">
-                    <Play size={11} fill="currentColor" strokeWidth={1.75} className="ml-0.5" />
+                  <div className="absolute top-2.5 right-2.5 text-white drop-shadow flex items-center justify-center">
+                    <IGReelsIcon size={17} strokeWidth={1.85} />
                   </div>
                 )}
 
                 {/* Bottom Author & Caption */}
                 <div className="absolute inset-x-0 bottom-0 p-2.5 space-y-0.5">
                   <div className="flex items-center gap-1 text-white text-xs font-semibold truncate">
-                    <Repeat2 size={11} strokeWidth={2} className="shrink-0 text-white/80" />
+                    <IGRepostsIcon size={12} strokeWidth={2} className="shrink-0 text-white/85" />
                     <span className="truncate">@{item.original_author_username || 'instagram'}</span>
                   </div>
                   {item.caption && (

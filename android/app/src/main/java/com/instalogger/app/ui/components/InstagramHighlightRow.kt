@@ -6,8 +6,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -17,8 +15,6 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -27,19 +23,13 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.instalogger.app.data.local.HighlightEntity
 import com.instalogger.app.ui.animation.bouncyClickable
+import com.instalogger.app.ui.icons.InstagramIcons
+import com.instalogger.app.ui.theme.InstagramStoryGradientBrush
+import com.instalogger.app.ui.theme.InstagramVanishedGradientBrush
+import com.instalogger.app.ui.theme.InstagramVanishedRose
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-
-private val InstagramStoryGradient = Brush.linearGradient(
-    colors = listOf(
-        Color(0xFFF58529),
-        Color(0xFFFEDA77),
-        Color(0xFFDD2A7B),
-        Color(0xFF8134AF),
-        Color(0xFF515BD4)
-    )
-)
 
 @Composable
 fun InstagramHighlightRow(
@@ -97,11 +87,7 @@ private fun HighlightCircleItem(
                 .clip(CircleShape)
                 .border(
                     width = 2.dp,
-                    brush = if (highlight.isVanished) {
-                        Brush.linearGradient(listOf(Color(0xFFE11D48), Color(0xFFFB7185)))
-                    } else {
-                        InstagramStoryGradient
-                    },
+                    brush = if (highlight.isVanished) InstagramVanishedGradientBrush else InstagramStoryGradientBrush,
                     shape = CircleShape
                 )
                 .padding(3.dp),
@@ -125,16 +111,16 @@ private fun HighlightCircleItem(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.CollectionsBookmark,
-                        contentDescription = null,
-                        tint = if (highlight.isVanished) Color(0xFFE11D48) else MaterialTheme.colorScheme.primary,
+                        imageVector = InstagramIcons.StoriesRing,
+                        contentDescription = highlight.title,
+                        tint = if (highlight.isVanished) InstagramVanishedRose else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(24.dp)
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(5.dp))
 
         Text(
             text = if (highlight.isVanished) "${highlight.title} •" else highlight.title,
@@ -143,7 +129,7 @@ private fun HighlightCircleItem(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
-            color = if (highlight.isVanished) Color(0xFFE11D48) else MaterialTheme.colorScheme.onSurface
+            color = if (highlight.isVanished) InstagramVanishedRose else MaterialTheme.colorScheme.onSurface
         )
     }
 }

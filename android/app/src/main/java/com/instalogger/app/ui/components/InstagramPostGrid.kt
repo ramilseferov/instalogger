@@ -20,15 +20,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,15 +46,13 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.instalogger.app.InstaLoggerApp
 import com.instalogger.app.R
-import com.instalogger.app.data.local.MediaAssetEntity
 import com.instalogger.app.data.local.PostEntity
 import com.instalogger.app.engine.media.PostDownloadState
 import com.instalogger.app.ui.animation.bouncyClickable
-import com.instalogger.app.ui.theme.AccentBlue
-import com.instalogger.app.ui.theme.ShapeTokens
-import com.instalogger.app.ui.theme.StatusGreen
-import com.instalogger.app.ui.theme.StatusRed
+import com.instalogger.app.ui.icons.InstagramIcons
+import com.instalogger.app.ui.theme.*
 import com.instalogger.app.util.ArchiveDirectoryManager
+import com.instalogger.app.util.FormatUtils
 import com.instalogger.app.util.VaultPlaybackBridge
 import com.instalogger.app.util.cleanDisplayText
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +61,10 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
+
+private val TileBottomScrim = Brush.verticalGradient(
+    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.56f))
+)
 
 @Composable
 fun InstagramPostGrid(
@@ -70,7 +77,7 @@ fun InstagramPostGrid(
         UnifiedEmptyState(
             title = stringResource(R.string.empty_target_posts),
             description = "",
-            icon = Icons.Default.GridOn,
+            icon = InstagramIcons.PostsGrid,
             modifier = modifier.fillMaxSize()
         )
         return
@@ -79,9 +86,9 @@ fun InstagramPostGrid(
     LazyVerticalGrid(
         columns = GridCells.Fixed(3),
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(2.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+        contentPadding = PaddingValues(1.5.dp),
+        horizontalArrangement = Arrangement.spacedBy(1.5.dp),
+        verticalArrangement = Arrangement.spacedBy(1.5.dp)
     ) {
         items(posts, key = { it.id }) { post ->
             PostGridItem(
@@ -93,6 +100,13 @@ fun InstagramPostGrid(
     }
 }
 
+/**
+ * Modern Instagram 4:5 portrait grid tile with minimal, uncluttered indicators:
+ * - Top-right: crisp Reels / Carousel glyph (or compact active download ring)
+ * - Top-left: clean Vanished indicator only when removed
+ * - Bottom-left: subtle scrim + heart count (if available)
+ * - Bottom-right: subtle bookmark dot when archived offline in Vault
+ */
 @Composable
 fun PostGridItem(
     post: PostEntity,
@@ -131,7 +145,7 @@ fun PostGridItem(
     val tileImageRequest = remember(context, resolvedModel) {
         ImageRequest.Builder(context)
             .data(resolvedModel)
-            .size(360)
+            .size(400)
             .crossfade(false)
             .build()
     }
@@ -139,58 +153,70 @@ fun PostGridItem(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .aspectRatio(1f)
+            .aspectRatio(0.8f) // Authentic modern Instagram 4:5 portrait ratio
             .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-            .bouncyClickable(pressScale = 0.96f, onClick = onClick),
+            .bouncyClickable(pressScale = 0.97f, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         AsyncImage(
             model = tileImageRequest,
-            contentDescription = post.caption,
+            contentDescription = post.caption ?: post.id,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
         )
+
+        // Subtle bottom gradient only when bottom overlays are visible
+        if (post.likeCount > 0 || (isArchivedOffline && !downloadState.isActive)) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(34.dp)
+                    .background(TileBottomScrim)
+            )
+        }
 
         if (post.isVanished) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(5.dp)
-                    .clip(ShapeTokens.PillShape)
-                    .background(Color(0xFFE11D48).copy(alpha = 0.90f))
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(InstagramVanishedRose.copy(alpha = 0.92f))
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
             ) {
                 Text(
                     text = stringResource(R.string.badge_vanished),
                     color = Color.White,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
                 )
             }
         }
 
-        // Top-right indicator: Live Download Progress OR Carousel Slide Count OR Video Badge
+        // Top-right minimal Instagram media indicator (Download Ring / Carousel / Reels)
         if (downloadState.isActive) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(5.dp)
-                    .size(26.dp)
+                    .padding(6.dp)
+                    .size(24.dp)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.72f)),
+                    .background(InstagramOverlayScrim),
                 contentAlignment = Alignment.Center
             ) {
                 if (downloadState is PostDownloadState.Downloading && downloadState.progress > 0f) {
                     CircularProgressIndicator(
                         progress = { (downloadState.progress / 100f).coerceIn(0f, 1f) },
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
                         color = AccentBlue,
                         trackColor = Color.White.copy(alpha = 0.25f)
                     )
                 } else {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(14.dp),
                         strokeWidth = 2.dp,
                         color = AccentBlue
                     )
@@ -200,113 +226,74 @@ fun PostGridItem(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(5.dp)
-                    .clip(ShapeTokens.PillShape)
-                    .background(Color.Black.copy(alpha = 0.68f))
-                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                    .padding(6.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(InstagramTileScrim),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Collections,
-                        contentDescription = "Carousel",
-                        tint = Color.White,
-                        modifier = Modifier.size(11.dp)
-                    )
-                    if (post.slideCount > 1) {
-                        Text(
-                            text = "${post.slideCount}",
-                            color = Color.White,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
+                Icon(
+                    imageVector = InstagramIcons.Carousel,
+                    contentDescription = "Carousel",
+                    tint = Color.White,
+                    modifier = Modifier.size(13.dp)
+                )
             }
         } else if (post.isVideo) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(5.dp)
-                    .clip(ShapeTokens.PillShape)
-                    .background(Color.Black.copy(alpha = 0.68f))
-                    .padding(horizontal = 5.dp, vertical = 2.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = "Video",
-                        tint = Color.White,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    val dur = post.durationSeconds
-                    if (dur != null && dur > 0) {
-                        Text(
-                            text = formatDuration(dur),
-                            color = Color.White,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-        }
-
-        // Bottom-left like count badge if available
-        if (post.likeCount > 0) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(4.dp)
-                    .clip(ShapeTokens.PillShape)
-                    .background(Color.Black.copy(alpha = 0.60f))
-                    .padding(horizontal = 5.dp, vertical = 2.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Favorite,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(10.dp)
-                    )
-                    Text(
-                        text = "${post.likeCount}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-
-        // Bottom-right archived Vault indicator
-        if (isArchivedOffline && !downloadState.isActive) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(4.dp)
-                    .size(16.dp)
+                    .padding(6.dp)
+                    .size(22.dp)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.62f)),
+                    .background(InstagramTileScrim),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Default.VerifiedUser,
-                    contentDescription = "Vault Archived",
-                    tint = StatusGreen,
-                    modifier = Modifier.size(10.dp)
+                    imageVector = InstagramIcons.Reels,
+                    contentDescription = "Reel",
+                    tint = Color.White,
+                    modifier = Modifier.size(13.dp)
                 )
             }
+        }
+
+        // Bottom-left crisp minimal heart count
+        if (post.likeCount > 0) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(
+                    imageVector = InstagramIcons.HeartFilled,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(11.dp)
+                )
+                Text(
+                    text = FormatUtils.formatCompactNumber(post.likeCount.toLong()),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+        }
+
+        // Bottom-right subtle Vault Saved Bookmark glyph
+        if (isArchivedOffline && !downloadState.isActive) {
+            Icon(
+                imageVector = InstagramIcons.SaveFilled,
+                contentDescription = "Vault Archived",
+                tint = StatusGreen,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .size(13.dp)
+            )
         }
     }
 }
@@ -400,10 +387,11 @@ fun InstagramPostViewerDialog(
                     .systemBarsPadding()
                     .displayCutoutPadding()
             ) {
+                // Instagram-style Post Header
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -418,19 +406,26 @@ fun InstagramPostViewerDialog(
                                 contentDescription = post.username,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .size(36.dp)
                                     .clip(CircleShape)
-                                    .border(1.dp, AccentBlue, CircleShape)
+                                    .border(1.2.dp, InstagramStoryGradientBrush, CircleShape)
+                                    .padding(2.dp)
+                                    .clip(CircleShape)
                             )
                         } else {
                             Box(
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .size(36.dp)
                                     .clip(CircleShape)
-                                    .background(Color.DarkGray),
+                                    .background(SurfaceVariantDark),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.Person, contentDescription = null, tint = Color.LightGray, modifier = Modifier.size(22.dp))
+                                Icon(
+                                    imageVector = InstagramIcons.ProfileOutlined,
+                                    contentDescription = post.username,
+                                    tint = TextSecondaryDark,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
 
@@ -440,9 +435,9 @@ fun InstagramPostViewerDialog(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = "@${post.username}",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Bold,
+                                    text = post.username,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = Color.White,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -453,13 +448,13 @@ fun InstagramPostViewerDialog(
                                         modifier = Modifier
                                             .clip(ShapeTokens.PillShape)
                                             .background(AccentBlue.copy(alpha = 0.22f))
-                                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
                                     ) {
                                         Text(
                                             text = engineLabel,
-                                            color = AccentBlue,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold
+                                            color = AccentBlueLight,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                            fontWeight = FontWeight.Medium
                                         )
                                     }
                                 }
@@ -467,8 +462,7 @@ fun InstagramPostViewerDialog(
                             Text(
                                 text = formattedDate,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.LightGray,
-                                fontSize = 11.sp
+                                color = TextSecondaryDark
                             )
                         }
                     }
@@ -478,13 +472,13 @@ fun InstagramPostViewerDialog(
                             modifier = Modifier
                                 .clip(ShapeTokens.PillShape)
                                 .background(Color.White.copy(alpha = 0.14f))
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .padding(horizontal = 9.dp, vertical = 3.dp)
                         ) {
                             Text(
-                                text = "${pagerState.currentPage + 1} / ${slides.size}",
+                                text = "${pagerState.currentPage + 1}/${slides.size}",
                                 color = Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                         Spacer(modifier = Modifier.width(6.dp))
@@ -516,7 +510,7 @@ fun InstagramPostViewerDialog(
                         ) {
                             AsyncImage(
                                 model = slide.previewModel,
-                                contentDescription = post.caption,
+                                contentDescription = post.caption ?: post.id,
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -524,9 +518,9 @@ fun InstagramPostViewerDialog(
                             if (slide.isVideo) {
                                 Box(
                                     modifier = Modifier
-                                        .size(60.dp)
+                                        .size(62.dp)
                                         .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.68f))
+                                        .background(InstagramOverlayScrim)
                                         .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape)
                                         .bouncyClickable {
                                             val file = slide.mediaFile
@@ -546,7 +540,6 @@ fun InstagramPostViewerDialog(
                                                     Toast.makeText(context, context.getString(R.string.error_open_video_player), Toast.LENGTH_SHORT).show()
                                                 }
                                             } else {
-                                                // Auto-trigger yt-dlp download if video is not archived yet
                                                 app.mediaDownloadOrchestrator.enqueuePost(
                                                     post = post,
                                                     userInitiated = true,
@@ -557,10 +550,10 @@ fun InstagramPostViewerDialog(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        imageVector = if (slide.mediaFile != null) Icons.Default.PlayArrow else Icons.Default.Download,
+                                        imageVector = if (slide.mediaFile != null) InstagramIcons.VideoPlay else Icons.Default.Download,
                                         contentDescription = "Play Video",
                                         tint = Color.White,
-                                        modifier = Modifier.size(34.dp)
+                                        modifier = Modifier.size(30.dp)
                                     )
                                 }
                             }
@@ -575,11 +568,12 @@ fun InstagramPostViewerDialog(
                     )
                 }
 
+                // Authentic Instagram Action Chrome (Heart, Comment, Paper-Plane Share ... Save/Bookmark right-aligned)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .background(InstagramViewerChromeDark)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -588,88 +582,63 @@ fun InstagramPostViewerDialog(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            // Likes indicator
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 6.dp)
                             ) {
-                                Icon(Icons.Default.Favorite, contentDescription = null, tint = StatusRed, modifier = Modifier.size(20.dp))
+                                Icon(
+                                    imageVector = InstagramIcons.HeartFilled,
+                                    contentDescription = stringResource(R.string.likes_count_format, post.likeCount),
+                                    tint = InstagramLikeRed,
+                                    modifier = Modifier.size(22.dp)
+                                )
                                 Text(
-                                    text = stringResource(R.string.likes_count_format, post.likeCount),
+                                    text = FormatUtils.formatCompactNumber(post.likeCount.toLong()),
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = Color.White,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
 
-                            Surface(
-                                shape = ShapeTokens.PillShape,
-                                color = AccentBlue.copy(alpha = 0.12f),
+                            // Comment button (>= 48dp touch height)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 modifier = Modifier
-                                    .clip(ShapeTokens.PillShape)
-                                    .bouncyClickable(pressScale = 0.95f) { showCommentsSheet = true }
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.ChatBubbleOutline,
-                                        contentDescription = stringResource(R.string.comments_sheet_title),
-                                        tint = AccentBlue,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    val displayCommentCount = maxOf(post.commentCount, archivedCommentsCount)
-                                    Text(
-                                        text = stringResource(R.string.comments_count_format, displayCommentCount),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = AccentBlue,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    if (archivedCommentsCount > 0) {
-                                        Icon(
-                                            Icons.Default.VerifiedUser,
-                                            contentDescription = null,
-                                            tint = StatusGreen,
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Right action buttons: Download/Redownload via yt-dlp/Orchestrator, Export/Share, Open IG
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            IconButton(
-                                onClick = {
-                                    if (downloadState.isActive) {
-                                        app.mediaDownloadOrchestrator.cancelDownload(post.id)
-                                    } else {
-                                        app.mediaDownloadOrchestrator.enqueuePost(
-                                            post = post,
-                                            userInitiated = true,
-                                            forceRedownload = true
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.size(36.dp)
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(ShapeTokens.SmallShape)
+                                    .testTag("post_viewer_comments_btn")
+                                    .bouncyClickable(pressScale = 0.94f) { showCommentsSheet = true }
+                                    .padding(horizontal = 8.dp)
                             ) {
                                 Icon(
-                                    imageVector = when {
-                                        downloadState.isActive -> Icons.Default.Close
-                                        activeSlide.mediaFile != null -> Icons.Default.Refresh
-                                        else -> Icons.Default.Download
-                                    },
-                                    contentDescription = stringResource(
-                                        if (activeSlide.mediaFile != null) R.string.action_redownload_hd else R.string.action_download_hd
-                                    ),
-                                    tint = if (downloadState.isActive) StatusRed else AccentBlue,
-                                    modifier = Modifier.size(20.dp)
+                                    imageVector = InstagramIcons.CommentBubble,
+                                    contentDescription = stringResource(R.string.comments_sheet_title),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
                                 )
+                                val displayCommentCount = maxOf(post.commentCount, archivedCommentsCount)
+                                Text(
+                                    text = FormatUtils.formatCompactNumber(displayCommentCount.toLong()),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (archivedCommentsCount > 0) {
+                                    Icon(
+                                        imageVector = InstagramIcons.Verified,
+                                        contentDescription = null,
+                                        tint = StatusGreen,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
                             }
 
+                            // Instagram Paper-Plane Share / Export button (48dp touch target)
                             IconButton(
                                 onClick = {
                                     val file = activeSlide.mediaFile
@@ -694,23 +663,21 @@ fun InstagramPostViewerDialog(
                                         Toast.makeText(context, context.getString(R.string.error_media_not_local), Toast.LENGTH_SHORT).show()
                                     }
                                 },
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Icon(Icons.Default.Share, contentDescription = stringResource(R.string.action_export_media), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
-                            }
-
-                            IconButton(
-                                onClick = { showDeletePostDialog = true },
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("post_viewer_share_btn")
                             ) {
                                 Icon(
-                                    Icons.Default.DeleteOutline,
-                                    contentDescription = stringResource(R.string.action_delete_post),
-                                    tint = StatusRed,
-                                    modifier = Modifier.size(20.dp)
+                                    imageVector = InstagramIcons.SharePlane,
+                                    contentDescription = stringResource(R.string.action_export_media),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
+                        }
 
+                        // Right utility cluster: Open on Instagram, Delete, and Right-aligned Instagram Bookmark (Vault Save/Redownload)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
                                 onClick = {
                                     val uri = Uri.parse("https://instagram.com/p/${post.id}")
@@ -721,17 +688,73 @@ fun InstagramPostViewerDialog(
                                         Toast.makeText(context, context.getString(R.string.error_open_instagram), Toast.LENGTH_SHORT).show()
                                     }
                                 },
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("post_viewer_open_ig_btn")
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.view_on_instagram), tint = AccentBlue, modifier = Modifier.size(20.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = stringResource(R.string.view_on_instagram),
+                                    tint = TextSecondaryDark,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = { showDeletePostDialog = true },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("post_viewer_delete_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = stringResource(R.string.action_delete_post),
+                                    tint = StatusRed,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+
+                            // Instagram Bookmark = Vault Save / Redownload HD
+                            IconButton(
+                                onClick = {
+                                    if (downloadState.isActive) {
+                                        app.mediaDownloadOrchestrator.cancelDownload(post.id)
+                                    } else {
+                                        app.mediaDownloadOrchestrator.enqueuePost(
+                                            post = post,
+                                            userInitiated = true,
+                                            forceRedownload = true
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("post_viewer_save_btn")
+                            ) {
+                                Icon(
+                                    imageVector = when {
+                                        downloadState.isActive -> Icons.Default.Close
+                                        activeSlide.mediaFile != null -> InstagramIcons.SaveFilled
+                                        else -> InstagramIcons.SaveOutlined
+                                    },
+                                    contentDescription = stringResource(
+                                        if (activeSlide.mediaFile != null) R.string.action_redownload_hd else R.string.action_download_hd
+                                    ),
+                                    tint = when {
+                                        downloadState.isActive -> StatusRed
+                                        activeSlide.mediaFile != null -> StatusGreen
+                                        else -> Color.White
+                                    },
+                                    modifier = Modifier.size(22.dp)
+                                )
                             }
                         }
                     }
 
                     val caption = post.caption?.cleanDisplayText()
                     if (!caption.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+                        Spacer(modifier = Modifier.height(6.dp))
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
                         Spacer(modifier = Modifier.height(8.dp))
 
                         Box(
@@ -739,16 +762,17 @@ fun InstagramPostViewerDialog(
                                 .fillMaxWidth()
                                 .heightIn(max = 120.dp)
                                 .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 4.dp)
                         ) {
                             Text(
                                 text = caption,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = Color.White.copy(alpha = 0.88f),
                                 lineHeight = 18.sp
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         TextButton(
                             onClick = {
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -758,12 +782,13 @@ fun InstagramPostViewerDialog(
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             modifier = Modifier.align(Alignment.End)
                         ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = stringResource(R.string.action_copy_caption),
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                color = AccentBlue
                             )
                         }
                     }
@@ -789,7 +814,7 @@ fun InstagramPostViewerDialog(
                     onClick = {
                         showDeletePostDialog = false
                         app.mediaDownloadOrchestrator.deleteDownloadedMedia(post.id, deleteVaultFiles = true)
-                        viewerScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        viewerScope.launch(Dispatchers.IO) {
                             app.database.mediaAssetDao().deleteAssetsForPost(post.id)
                             app.database.postDao().deletePostById(post.id)
                             app.database.postCommentDao().deleteCommentsForPost(post.id)
@@ -853,15 +878,15 @@ private fun DownloadStatusStrip(
     val accent = when (state) {
         is PostDownloadState.Completed -> StatusGreen
         is PostDownloadState.Failed -> StatusRed
-        is PostDownloadState.Paused -> com.instalogger.app.ui.theme.StatusAmber
-        is PostDownloadState.Cancelled -> Color.Gray
+        is PostDownloadState.Paused -> StatusAmber
+        is PostDownloadState.Cancelled -> TextSecondaryDark
         else -> AccentBlue
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF14171D))
+            .background(InstagramViewerChromeDark)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -916,10 +941,4 @@ private fun DownloadStatusStrip(
             }
         }
     }
-}
-
-private fun formatDuration(totalSeconds: Int): String {
-    val mins = totalSeconds / 60
-    val secs = totalSeconds % 60
-    return String.format(Locale.US, "%d:%02d", mins, secs)
 }
